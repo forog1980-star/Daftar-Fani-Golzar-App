@@ -1,16 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Download,
   Edit2,
   Eye,
+  FileText,
+  FolderOpen,
   Paperclip,
   Plus,
   Search,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { ActionItem, ActionPriority, ActionStatus, AttachmentRecord } from '../../types';
+import { ActionItem, ActionPriority, ActionStatus, AttachmentRecord, Project } from '../../types';
 import { AppStore } from '../../hooks/useAppStore';
 import {
   formatFileSize,
@@ -31,19 +33,52 @@ import { JalaliDateInput } from '../common/JalaliDateInput';
 import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
 import { canPreviewAttachment } from '../../utils/attachmentPreview';
 import { indexableDateText, matchesPersianSearch } from '../../utils/searchEngine';
+import {
+  findRelatedDocumentForAction,
+  recordSmartNavigationChoice,
+} from '../../utils/smartNavigationMemory';
 
 interface ActionsViewProps {
   store: AppStore;
   onOpenHelp?: (sectionId: HelpSectionId) => void;
+  focusTarget?: { actionId: string; nonce: number } | null;
+  onJumpToDocument?: (docId: string, sourceAction?: ActionItem) => void;
+  onJumpToProject?: (project: Project, sourceAction?: ActionItem) => void;
 }
 
 type ActionFilterMode = 'همه' | 'فوری' | 'عقب‌افتاده' | 'مهلت نزدیک' | 'تکمیل‌شده';
 
-export const ActionsView: React.FC<ActionsViewProps> = ({ store, onOpenHelp }) => {
+export const ActionsView: React.FC<ActionsViewProps> = ({
+  store,
+  onOpenHelp,
+  focusTarget,
+  onJumpToDocument,
+  onJumpToProject,
+}) => {
   const [filterMode, setFilterMode] = useState<ActionFilterMode>('همه');
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<ActionItem | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ActionItem | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const handledFocusNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!focusTarget || !focusTarget.actionId) return;
+    if (handledFocusNonceRef.current === focusTarget.nonce) return;
+    const target = store.actions.find((a) => a.id === focusTarget.actionId);
+    if (!target) return;
+    handledFocusNonceRef.current = focusTarget.nonce;
+    setFilterMode('همه');
+    setSearch('');
+    setHighlightedId(target.id);
+    setEditing(target);
+    window.requestAnimationFrame(() => {
+      rowRefs.current[target.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    const timer = window.setTimeout(() => setHighlightedId(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [focusTarget, store.actions]);
 
   const [previewAtt, setPreviewAtt] = useState<AttachmentRecord | null>(null);
   const [downloadFeedback, setDownloadFeedback] = useState<{
@@ -227,7 +262,17 @@ export const ActionsView: React.FC<ActionsViewProps> = ({ store, onOpenHelp }) =
                 const overdue = act.status === 'عقب‌افتاده' || isOverdue(act.dueDate, act.status);
                 const linkedFiles = getActionAttachments(act);
                 return (
-                  <tr key={act.id} className="hover:bg-[#FAF8F3]">
+                  <tr
+                    key={act.id}
+                    ref={(el) => {
+                      rowRefs.current[act.id] = el;
+                    }}
+                    className={`transition-colors ${
+                      highlightedId === act.id
+                        ? 'bg-[#EEF4FA]'
+                        : 'hover:bg-[#FAF8F3]'
+                    }`}
+                  >
                     <td className="px-4 py-3">
                       <div className="font-medium text-[#2B3033]">{act.title}</div>
                       {act.description && (
@@ -409,6 +454,8 @@ export const ActionsView: React.FC<ActionsViewProps> = ({ store, onOpenHelp }) =
           projects={store.projects.map((p) => ({ id: p.id, title: p.title, code: p.code }))}
           deviceId={store.settings.deviceId}
           onPreviewAttachment={openAttachmentPreview}
+          onJumpToDocument={onJumpToDocument}
+          onJumpToProject={onJumpToProject}
           onClose={() => setEditing(undefined)}
           onSave={async (item, isNew) => {
             await store.saveAction(item, isNew);
@@ -449,11 +496,31 @@ const ActionEditorWindow: React.FC<{
   projects: Array<{ id: string; title: string; code: string }>;
   deviceId: string;
   onPreviewAttachment: (att: AttachmentRecord) => void;
+  onJumpToDocument?: (docId: string, sourceAction?: ActionItem) => void;
+  onJumpToProject?: (project: Project, sourceAction?: ActionItem) => void;
   onSave: (item: ActionItem, isNew: boolean) => Promise<void>;
   onClose: () => void;
-}> = ({ initial, store, projects, deviceId, onPreviewAttachment, onSave, onClose }) => {
+}> = ({
+  initial,
+  store,
+  projects,
+  deviceId,
+  onPreviewAttachment,
+  onJumpToDocument,
+  onJumpToProject,
+  onSave,
+  onClose,
+}) => {
   const isNew = !initial;
   const actionId = useMemo(() => initial?.id ?? generateId('act'), [initial]);
+  const linkedProject = useMemo(
+    () => (initial?.projectId ? store.projects.find((p) => p.id === initial.projectId) : undefined),
+    [initial?.projectId, store.projects]
+  );
+  const relatedDoc = useMemo(
+    () => (initial ? findRelatedDocumentForAction(initial, store.documents)?.doc : undefined),
+    [initial, store.documents]
+  );
   const [title, setTitle] = useState(initial?.title ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
   const [projectId, setProjectId] = useState(initial?.projectId ?? '');
@@ -546,6 +613,53 @@ const ActionEditorWindow: React.FC<{
       width={680}
     >
       <form onSubmit={handleSubmit} className="space-y-3.5">
+        {initial && ((relatedDoc && onJumpToDocument) || (linkedProject && onJumpToProject)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D4CEBF] bg-[#FAF8F3] px-3 py-2 text-xs">
+            <span className="text-[11px] font-medium text-[#5B6573]">
+              دسترسی سریع مرتبط با این موضوع:
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {relatedDoc && onJumpToDocument && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    recordSmartNavigationChoice({
+                      sourceActionId: initial.id,
+                      sourceText: `${initial.title} ${initial.description}`,
+                      targetKind: 'document',
+                      targetId: relatedDoc.id,
+                    });
+                    onClose();
+                    onJumpToDocument(relatedDoc.id, initial);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0" />
+                  <span>ورود مستقیم به {relatedDoc.category}: {relatedDoc.subject.slice(0, 34)}</span>
+                </button>
+              )}
+              {linkedProject && onJumpToProject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    recordSmartNavigationChoice({
+                      sourceActionId: initial.id,
+                      sourceText: `${initial.title} ${initial.description}`,
+                      targetKind: 'project',
+                      targetId: linkedProject.id,
+                    });
+                    onClose();
+                    onJumpToProject(linkedProject, initial);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#2E524E] hover:bg-[#E7ECEA] cursor-pointer whitespace-nowrap"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>ورود به پرونده پروژه ({linkedProject.code})</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {formError && (
           <div className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">
             {formError}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Edit2, Printer } from 'lucide-react';
+import { FolderOpen, Printer } from 'lucide-react';
 import { formatJalaliDate, toPersianDigits } from '../../utils/format';
 import { exportOrgBudgetProposalExcel } from '../../utils/orgBudgetExcelExporter';
 import { OrgBudgetProposalSheet } from '../../utils/orgBudgetForms';
@@ -50,10 +50,11 @@ export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCard
             <button
               type="button"
               onClick={onEdit}
+              title="باز کردن فهرست تک‌تک کد پروژه‌ها برای مشاهده، افزودن و ویرایش ردیف‌ها"
               className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
             >
-              <Edit2 className="h-3.5 w-3.5 shrink-0" />
-              <span>مشاهده و ویرایش ردیف‌ها</span>
+              <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+              <span>ورود به فهرست کد پروژه‌ها</span>
             </button>
           </div>
         </header>

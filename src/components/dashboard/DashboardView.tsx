@@ -14,7 +14,7 @@ import {
   Plus,
   Star,
 } from 'lucide-react';
-import { AppRoute, Project, ProjectStatus } from '../../types';
+import { ActionItem, AppRoute, DocumentItem, Project, ProjectStatus } from '../../types';
 import { AppStore } from '../../hooks/useAppStore';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
 import {
@@ -31,6 +31,7 @@ import { StatusChartPanel } from './StatusChartPanel';
 import { D3AnalyticsOverview, ProjectStatusBucketKey } from './D3AnalyticsOverview';
 import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
+import { resolveSmartDashboardActionTarget } from '../../utils/smartNavigationMemory';
 
 interface DashboardViewProps {
   store: AppStore;
@@ -39,6 +40,8 @@ interface DashboardViewProps {
   onOpenGolzarManager: () => void;
   onOpenReport: (reportType: ReportType) => void;
   onOpenHelp?: (sectionId: HelpSectionId) => void;
+  onSmartOpenAction?: (action: ActionItem) => void;
+  onOpenDocument?: (doc: DocumentItem) => void;
 }
 
 const ORDERED_STATUSES: ProjectStatus[] = [
@@ -54,6 +57,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenProject,
   onOpenHelp,
+  onSmartOpenAction,
+  onOpenDocument,
 }) => {
   const isOnline = useOnlineStatus();
   const {
@@ -341,13 +346,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ) : (
                   importantActionsTable.map((act) => {
                     const pr = priorityIndicator(act.priority);
+                    const resolved = resolveSmartDashboardActionTarget(act, {
+                      documents: store.documents,
+                      projects,
+                    });
                     return (
                       <tr
                         key={act.id}
-                        onClick={() => onNavigate('actions')}
+                        onClick={() =>
+                          onSmartOpenAction ? onSmartOpenAction(act) : onNavigate('actions')
+                        }
+                        title={resolved.label}
                         className="cursor-pointer transition-colors hover:bg-[#FAF8F3]"
                       >
-                        <td className="px-4 py-3 font-medium text-[#263448]">{act.title}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-[#263448]">{act.title}</div>
+                          <div className="mt-0.5 text-[10.5px] text-[#66717E]">
+                            {resolved.label}
+                          </div>
+                        </td>
                         <td className="px-3 py-3 tabular-nums text-[#354F73] whitespace-nowrap">
                           {formatJalaliDate(act.dueDate)}
                         </td>
@@ -361,6 +378,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </tbody>
             </table>
           </div>
+
+          {store.documents.some((d) => d.status === 'نیازمند پیگیری') && onOpenDocument && (
+            <div className="border-t border-[#EAE5DC] bg-[#FAF8F3] px-4 py-2.5 space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#243B5A]">
+                مکاتبات نیازمند پیگیری (ورود مستقیم به نامه):
+              </div>
+              <div className="divide-y divide-[#ECE7DA]">
+                {store.documents
+                  .filter((d) => d.status === 'نیازمند پیگیری')
+                  .slice(0, 3)
+                  .map((doc) => (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      onClick={() => onOpenDocument(doc)}
+                      className="flex w-full items-center justify-between gap-2 py-1.5 text-right text-[11.5px] text-[#263448] hover:text-[#243B5A] hover:underline cursor-pointer"
+                    >
+                      <span className="truncate font-medium">
+                        {doc.category}: {doc.subject}
+                      </span>
+                      <span className="shrink-0 text-[10.5px] tabular-nums text-[#5B6573]">
+                        {formatJalaliDate(doc.date)}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Left Card: مهلت نزدیک */}
@@ -398,13 +443,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ) : (
                   upcomingList.slice(0, 5).map((act) => {
                     const diff = daysUntil(act.dueDate);
+                    const resolved = resolveSmartDashboardActionTarget(act, {
+                      documents: store.documents,
+                      projects,
+                    });
                     return (
                       <tr
                         key={act.id}
-                        onClick={() => onNavigate('actions')}
+                        onClick={() =>
+                          onSmartOpenAction ? onSmartOpenAction(act) : onNavigate('actions')
+                        }
+                        title={resolved.label}
                         className="cursor-pointer transition-colors hover:bg-[#FAF8F3]"
                       >
-                        <td className="px-4 py-3 font-medium text-[#263448]">{act.title}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-[#263448]">{act.title}</div>
+                          <div className="mt-0.5 text-[10.5px] text-[#66717E]">
+                            {resolved.label}
+                          </div>
+                        </td>
                         <td className="px-3 py-3 tabular-nums text-[#354F73] whitespace-nowrap">
                           {formatJalaliDate(act.dueDate)}
                         </td>

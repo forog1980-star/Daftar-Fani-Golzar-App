@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlignRight,
   BarChart3,
   CheckCircle2,
@@ -60,6 +61,7 @@ import {
   calculateGlobalFinancialLedger,
   isPaymentConfirmedValid,
 } from '../../utils/financialLedger';
+import { OfficeActivityReportPanel } from './OfficeActivityReportPanel';
 
 export type ReportType =
   | 'projects'
@@ -68,6 +70,7 @@ export type ReportType =
   | 'proposals'
   | 'actions'
   | 'documents'
+  | 'office-activity'
   | 'single-project';
 export type ReportDisplayMode = 'table' | 'narrative' | 'chart';
 
@@ -106,6 +109,7 @@ const REPORT_CARDS: Array<{
   { key: 'proposals', title: 'گزارش پیشنهاد بودجه سالانه', icon: Lightbulb },
   { key: 'actions', title: 'گزارش اقدامات و پیگیری‌ها', icon: CheckSquare },
   { key: 'documents', title: 'گزارش اسناد و مکاتبات', icon: FileText },
+  { key: 'office-activity', title: 'گزارش عملکرد دفتر فنی', icon: Activity },
   { key: 'single-project', title: 'گزارش تفصیلی پروژه', icon: Star },
 ];
 
@@ -1094,6 +1098,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     proposals: `${toPersianDigits(store.proposals.length)} پیشنهاد`,
     actions: `${toPersianDigits(store.actions.length)} اقدام`,
     documents: `${toPersianDigits(store.documents.length)} سند`,
+    'office-activity': `${toPersianDigits(store.documents.length + store.actions.length)} فعالیت`,
     'single-project': selectedProject ? selectedProject.code : 'تک‌پروژه',
   };
 
@@ -1108,7 +1113,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           {onOpenHelp && <SectionHelpLink sectionId="reports" onOpenHelp={onOpenHelp} />}
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {REPORT_CARDS.map((card) => {
             const active = reportType === card.key;
             const Icon = card.icon;
@@ -1162,6 +1167,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* 2. Active Report Workspace (Auto-scroll target when clicking any report card) */}
       <div ref={reportWorkspaceRef} className="scroll-mt-20 space-y-4">
+        {reportType === 'office-activity' ? (
+          <OfficeActivityReportPanel
+            store={store}
+            letterhead={effectiveLetterhead}
+            reportNumber={reportNumber}
+          />
+        ) : (
+        <>
         {/* Clean Controls Bar */}
         <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-5 space-y-4">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -1493,21 +1506,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           />
         )}
       </section>
+        </>
+        )}
       </div>
 
       {/* Bottom Page Section: Standardized Word & Excel Report Export */}
-      <SectionReportExportBar
-        buildExport={() => ({
-          slug: `report-${reportType}-${todayIsoDate()}`,
-          payload: {
-            ...reportPayload,
-            narrativeParagraphs:
-              reportPayload.narrativeParagraphs && reportPayload.narrativeParagraphs.length > 0
-                ? reportPayload.narrativeParagraphs
-                : narrativeParagraphs,
-          },
-        })}
-      />
+      {reportType !== 'office-activity' && (
+        <SectionReportExportBar
+          buildExport={() => ({
+            slug: `report-${reportType}-${todayIsoDate()}`,
+            payload: {
+              ...reportPayload,
+              narrativeParagraphs:
+                reportPayload.narrativeParagraphs && reportPayload.narrativeParagraphs.length > 0
+                  ? reportPayload.narrativeParagraphs
+                  : narrativeParagraphs,
+            },
+          })}
+        />
+      )}
 
       {/* Report Settings & Export Floating Window */}
       {settingsModalOpen && (

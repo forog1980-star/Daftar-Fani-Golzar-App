@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Edit2,
-  FileDown,
+  Eye,
   FileSpreadsheet,
   FolderPlus,
   Plus,
@@ -15,12 +15,7 @@ import {
 import { AppStore } from '../../hooks/useAppStore';
 import { Project } from '../../types';
 import { formatGroupedNumericString, toPersianDigits } from '../../utils/format';
-import {
-  buildOrgBudgetLandscapePrintHtml,
-  exportOrgBudgetTrackingExcel,
-  exportOrgBudgetTrackingPdf,
-  printOrgBudgetTrackingPdf,
-} from '../../utils/orgBudgetExcelExporter';
+import { exportOrgBudgetTrackingExcel } from '../../utils/orgBudgetExcelExporter';
 import {
   createEmptyBudgetTrackingRow,
   createEmptyBudgetTrackingSheet,
@@ -40,7 +35,9 @@ import {
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { FloatingWindow } from '../layout/FloatingWindow';
-import { OrgFormExportDropdown } from './OrgFormExportDropdown';
+import { BudgetTrackingRowDetailModal } from './BudgetTrackingRowDetailModal';
+import { BudgetTrackingStatusVisualizer } from './BudgetTrackingStatusVisualizer';
+import { TrackingExportSelectorModal } from './TrackingExportSelectorModal';
 
 interface OrgBudgetTrackingFormViewProps {
   store: AppStore;
@@ -74,14 +71,22 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
     row: OrgBudgetTrackingRow;
     isNew: boolean;
   } | null>(null);
+  const [viewingRowId, setViewingRowId] = useState<string | null>(null);
   const [deletingRow, setDeletingRow] = useState<OrgBudgetTrackingRow | null>(null);
   const [deletingSheetOpen, setDeletingSheetOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [selectedImportProjectIds, setSelectedImportProjectIds] = useState<string[]>([]);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [showFullTable, setShowFullTable] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const viewingRowEntry = useMemo(() => {
+    if (!viewingRowId) return null;
+    const idx = sheet.rows.findIndex((r) => r.id === viewingRowId);
+    if (idx < 0) return null;
+    return { row: sheet.rows[idx], index: idx };
+  }, [sheet.rows, viewingRowId]);
   const relationshipListId = React.useId();
   const relationshipOptions = useMemo(() => {
     const unique = (items: Array<{ id: string; label: string }>) => Array.from(new Map(items.filter((item) => item.label.trim()).map((item) => [item.label, item] as const)).values());
@@ -172,7 +177,15 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
       sheet,
       `پیگیری-بودجه-و-اجرا-${sheet.fiscalYear || 'جدید'}`
     );
-    if (!outcome.ok && !outcome.cancelled) {
+    if (outcome.ok) {
+      setFeedback({
+        type: 'ok',
+        text:
+          outcome.method === 'electron-disk' && outcome.savedPath
+            ? `فایل اکسل کد پروژه‌های سال جاری ذخیره شد: ${outcome.savedPath}`
+            : `فایل اکسل کد پروژه‌های سال جاری (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+      });
+    } else if (!outcome.cancelled) {
       setFeedback({
         type: 'err',
         text: outcome.error || 'خروجی اکسل فرم پیگیری بودجه ناموفق بود.',
@@ -180,91 +193,50 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
     }
   };
 
-  const handleDownloadPdf = async () => {
-    setFeedback(null);
-    try {
-      const outcome = await exportOrgBudgetTrackingPdf(
-        sheet,
-        `پیگیری-بودجه-و-اجرا-${sheet.fiscalYear || 'جدید'}`
-      );
-      if (outcome.ok) {
-        setFeedback({
-          type: 'ok',
-          text:
-            outcome.method === 'electron-disk' && outcome.savedPath
-              ? `فایل PDF فرم پیگیری بودجه ذخیره شد: ${outcome.savedPath}`
-              : `فایل PDF افقی (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
-        });
-      } else if (!outcome.cancelled) {
-        setFeedback({
-          type: 'err',
-          text: outcome.error || 'تولید فایل PDF فرم پیگیری بودجه ناموفق بود.',
-        });
-      }
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'خطا در تولید فایل PDF.',
-      });
-    }
-  };
-
-  const handlePrintPdf = async () => {
-    setFeedback(null);
-    const outcome = await printOrgBudgetTrackingPdf(sheet);
-    if (outcome && !outcome.ok && !outcome.cancelled) {
-      setFeedback({
-        type: 'err',
-        text: outcome.error || 'چاپ مستقیم ناموفق بود؛ از دکمه «خروجی PDF» استفاده کنید.',
-      });
-    }
-  };
-
-  const printPreviewHtml = useMemo(
-    () =>
-      buildOrgBudgetLandscapePrintHtml({
-        title: sheet.sheetTitle || `فرم پیگیری وضعیت بودجه و اجرای پروژه‌ها (${sheet.fiscalYear})`,
-        fiscalYear: sheet.fiscalYear,
-        columns: ORG_BUDGET_TRACKING_COLUMNS,
-        rows: sheet.rows.map((r) => ORG_BUDGET_TRACKING_COLUMNS.map((c) => c.key === 'relatedEntityType' ? formatTrackingRelationType(r.relatedEntityType) : c.kind === 'money' ? formatTrackingMoney(String(r[c.key] ?? '')) : c.kind === 'progress' || c.kind === 'manual_ratio' ? formatTrackingPercent(String(r[c.key] ?? '')) : r[c.key])),
-        notes: sheet.notes,
-      }),
-    [sheet]
-  );
-
   return (
     <div className="space-y-4">
       {/* Header & Toolbar */}
       <div className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(29,50,80,0.04)] space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {onBack && (
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#E5EBF2] px-3 text-xs font-semibold text-[#243B5A] hover:bg-[#D5E0EE] cursor-pointer whitespace-nowrap"
               >
-                <ArrowRight className="h-3.5 w-3.5" />
-                <span>بازگشت</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                <span>بازگشت به صفحه بودجه</span>
               </button>
             )}
             <h2 className="text-sm font-bold text-[#1D3250]">
-              کد پروژه‌های سال جاری
+              فهرست کد پروژه‌های سال جاری
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSheet(createEmptyBudgetTrackingSheet('۱۴۰۵'));
-              setFeedback(null);
-            }}
-            title="پاک‌سازی جدول و شروع فرم جدید"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer shrink-0"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>فرم خالی جدید</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setExportModalOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#2E524E] px-3.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="h-3.5 w-3.5 shrink-0" />
+              <span>چاپ و خروجی تفکیکی</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSheet(createEmptyBudgetTrackingSheet('۱۴۰۵'));
+                setFeedback(null);
+              }}
+              title="پاک‌سازی جدول و شروع فرم جدید"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+              <span>فرم خالی جدید</span>
+            </button>
+          </div>
         </div>
 
         {/* Sheet Selector + Fiscal Year + Status */}
@@ -402,6 +374,12 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
       </div>
 
 
+      {/* Live Visual Status Summary (KPI + Donut & Bar Charts) */}
+      <BudgetTrackingStatusVisualizer
+        sheet={sheet}
+        onSelectRow={(rowId) => setViewingRowId(rowId)}
+      />
+
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] px-4 py-3">
           <h3 className="text-sm font-bold text-[#1D3250]">ردیف‌های پیگیری بودجه و اجرا</h3>
@@ -502,19 +480,31 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
         ) : (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
             {sheet.rows.map((row, idx) => (
-              <article key={row.id} className="overflow-hidden rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
+              <article
+                key={row.id}
+                className="overflow-hidden rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(29,50,80,0.04)]"
+              >
                 <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEEAE1] bg-[#F7F5EF] px-4 py-3">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-medium text-[#788290]">پروژه شماره {idx + 1}</div>
-                    <h4 className="mt-1 text-sm font-bold text-[#1D3250]">{row.delayedOrUnstartedTitle || 'عنوان پروژه ثبت نشده'}</h4>
-                    <p className="mt-1 text-[11px] text-[#66717E]">کد: {row.projectCode || '—'} <span className="mx-1">|</span> {row.department || 'معاونت ثبت نشده'}</p>
+                    <div className="text-[10px] font-medium text-[#788290]">
+                      پروژه شماره {toPersianDigits(idx + 1)}
+                    </div>
+                    <h4 className="mt-1 text-sm font-bold text-[#1D3250]">
+                      {row.delayedOrUnstartedTitle || 'عنوان پروژه ثبت نشده'}
+                    </h4>
+                    <p className="mt-1 text-[11px] text-[#66717E] tabular-nums">
+                      کد: {row.projectCode || '—'} <span className="mx-1">·</span>{' '}
+                      {row.department || 'معاونت ثبت نشده'}
+                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button type="button" onClick={() => setEditingRow({ row: { ...row }, isNew: false })} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2]" title="ویرایش ردیف">
-                      <Edit2 className="h-3.5 w-3.5" /> ویرایش
-                    </button>
-                    <button type="button" onClick={() => setDeletingRow(row)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E1C9C9] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#9E3B3B] hover:bg-[#FBF1F1]" title="حذف ردیف">
-                      <Trash2 className="h-3.5 w-3.5" /> حذف
+                  <div className="flex shrink-0 items-center">
+                    <button
+                      type="button"
+                      onClick={() => setViewingRowId(row.id)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#2E524E] px-3 text-[11px] font-medium text-[#FFFFFF] hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
+                    >
+                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                      <span>دیدن اطلاعات کامل کد پروژه</span>
                     </button>
                   </div>
                 </header>
@@ -522,33 +512,49 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
                   <section className="rounded-xl border border-[#E9E4D9] bg-[#FAF8F3] p-3">
                     <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">مشخصات و دامنه پروژه</h5>
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      <div><div className="text-[10px] text-[#788290]">تعداد زیرپروژه</div><p className="mt-1 text-xs">{toPersianDigits(row.subprojectCount || '') || '—'}</p></div>
-                      <div className="sm:col-span-2"><div className="text-[10px] text-[#788290]">وضعیت</div><p className="mt-1 text-xs font-semibold text-[#243B5A]">{row.status || 'ثبت نشده'}</p></div>
-                      {row.relatedEntityName && <div className="col-span-2 sm:col-span-3"><div className="text-[10px] text-[#788290]">{formatTrackingRelationType(row.relatedEntityType)} مرتبط</div><p className="mt-1 text-xs">{row.relatedEntityName}</p></div>}
+                      <div>
+                        <div className="text-[10px] text-[#788290]">تعداد زیرپروژه</div>
+                        <p className="mt-1 text-xs tabular-nums">
+                          {toPersianDigits(row.subprojectCount || '') || '—'}
+                        </p>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <div className="text-[10px] text-[#788290]">وضعیت</div>
+                        <p className="mt-1 text-xs font-semibold text-[#243B5A]">
+                          {row.status || 'ثبت نشده'}
+                        </p>
+                      </div>
+                      {row.relatedEntityName && (
+                        <div className="col-span-2 sm:col-span-3">
+                          <div className="text-[10px] text-[#788290]">
+                            {formatTrackingRelationType(row.relatedEntityType)} مرتبط
+                          </div>
+                          <p className="mt-1 text-xs">{row.relatedEntityName}</p>
+                        </div>
+                      )}
                     </div>
                   </section>
                   <section className="rounded-xl border border-[#E2E8E3] bg-[#F5F8F5] p-3">
                     <h5 className="mb-2 text-[11px] font-bold text-[#2E524E]">اعتبارات و تأمین اعتبار</h5>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <div><div className="text-[10px] text-[#788290]">اعتبار ابلاغی</div><p className="mt-1 text-xs font-semibold tabular-nums">{formatTrackingMoney(row.notifiedCredit) || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">اعتبار تخصیص‌یافته</div><p className="mt-1 text-xs font-semibold tabular-nums">{formatTrackingMoney(row.allocatedCredit) || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">مبلغ تأمین اعتبار سال جاری</div><p className="mt-1 text-xs font-semibold tabular-nums">{formatTrackingMoney(row.currentYearFundedAmount) || '—'}</p></div>
-                    </div>
-                  </section>
-                  <section className="rounded-xl border border-[#E9E4D9] bg-[#FFFFFF] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">پیشرفت و صورت‌وضعیت</h5>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <div><div className="text-[10px] text-[#788290]">پیشرفت فیزیکی</div><p className="mt-1 text-xs font-semibold">{formatTrackingPercent(row.physicalProgress) || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">مبلغ صورت‌وضعیت</div><p className="mt-1 text-xs tabular-nums">{formatTrackingMoney(row.statementAmount) || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">هزینه قطعی</div><p className="mt-1 text-xs tabular-nums">{formatTrackingMoney(row.finalCost) || '—'}</p></div>
-                    </div>
-                  </section>
-                  <section className="rounded-xl border border-[#E9E4D9] bg-[#FFFFFF] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">نسبت‌های ثبت‌شده — ورود دستی</h5>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <div><div className="text-[10px] text-[#788290]">نسبت تأمین اعتبار</div><p className="mt-1 text-xs">{formatTrackingPercent(row.fundingRatio) || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">نسبت ثبت صورت‌وضعیت</div><p className="mt-1 text-xs">{formatTrackingPercent(row.statementRegistrationRatio) || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">نسبت ثبت هزینه</div><p className="mt-1 text-xs">{formatTrackingPercent(row.costRegistrationRatio) || '—'}</p></div>
+                      <div>
+                        <div className="text-[10px] text-[#788290]">اعتبار ابلاغی</div>
+                        <p className="mt-1 text-xs font-semibold tabular-nums">
+                          {formatTrackingMoney(row.notifiedCredit) || '—'}
+                        </p>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#788290]">اعتبار تخصیص‌یافته</div>
+                        <p className="mt-1 text-xs font-semibold tabular-nums">
+                          {formatTrackingMoney(row.allocatedCredit) || '—'}
+                        </p>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#788290]">مبلغ تأمین اعتبار سال جاری</div>
+                        <p className="mt-1 text-xs font-semibold tabular-nums">
+                          {formatTrackingMoney(row.currentYearFundedAmount) || '—'}
+                        </p>
+                      </div>
                     </div>
                   </section>
                 </div>
@@ -572,13 +578,35 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
         />
       </div>
 
-      {/* Merged Print & Export Dropdown at the Bottom */}
-      <OrgFormExportDropdown
-        onPreview={() => setPreviewOpen(true)}
-        onDownloadPdf={() => void handleDownloadPdf()}
-        onPrintPdf={() => void handlePrintPdf()}
-        onExportExcel={() => void handleExportExcel()}
-      />
+      {/* Selective Print & Export Bar at the Bottom */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DFD8C8] bg-[#FAF8F3] p-4">
+        <div className="space-y-0.5">
+          <div className="text-xs font-bold text-[#1D3250]">چاپ و خروجی تفکیکی کد پروژه‌های سال جاری</div>
+          <div className="text-[11px] text-[#5B6573]">
+            می‌توانید انتخاب کنید فقط خلاصه و نمودارها، یا فقط جدول کامل، یا هر دو در خروجی چاپ و PDF قرار بگیرند.
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#D4CEBF] bg-[#FFFFFF] px-3.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <ArrowRight className="h-3.5 w-3.5" />
+              <span>بازگشت به صفحه بودجه</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setExportModalOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2E524E] bg-[#2E524E] px-4 text-xs font-medium text-[#FFFFFF] hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span>انتخاب بخش‌ها و چاپ / PDF</span>
+          </button>
+        </div>
+      </div>
 
       {/* Structured 14-Field Row Editor Modal */}
       {editingRow && (
@@ -867,39 +895,27 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
         </FloatingWindow>
       )}
 
-      {/* Landscape Print Preview Window */}
-      {previewOpen && (
-        <FloatingWindow
-          title="پیش‌نمایش چاپ افقی — فرم پیگیری وضعیت بودجه و اجرای پروژه‌ها"
-          onClose={() => setPreviewOpen(false)}
-          width={1060}
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => void handleDownloadPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 py-1.5 text-xs font-medium text-[#FFFFFF] cursor-pointer"
-              >
-                <FileDown className="h-3.5 w-3.5" />
-                <span>دانلود فایل PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handlePrintPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span>چاپ افقی</span>
-              </button>
-            </div>
-            <iframe
-              title="پیش‌نمایش فرم پیگیری بودجه و اجرا"
-              srcDoc={printPreviewHtml}
-              className="h-[68vh] w-full rounded-lg border border-[#D4CEBF] bg-[#FFFFFF]"
-            />
-          </div>
-        </FloatingWindow>
+      {/* Full Project-Code Detail Modal with Dedicated Single-Code Print / PDF / Edit / Delete */}
+      {viewingRowEntry && (
+        <BudgetTrackingRowDetailModal
+          sheet={sheet}
+          row={viewingRowEntry.row}
+          rowIndex={viewingRowEntry.index}
+          onClose={() => setViewingRowId(null)}
+          onEdit={(r) => setEditingRow({ row: { ...r }, isNew: false })}
+          onDelete={(r) => setDeletingRow(r)}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* Selective Print & Export Section Picker Modal */}
+      {exportModalOpen && (
+        <TrackingExportSelectorModal
+          sheet={sheet}
+          onClose={() => setExportModalOpen(false)}
+          onExportExcel={handleExportExcel}
+          onFeedback={setFeedback}
+        />
       )}
 
       <ConfirmDialog

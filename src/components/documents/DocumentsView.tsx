@@ -103,6 +103,7 @@ interface DocumentsViewProps {
   initialProjectId?: string;
   initialStatementId?: string;
   openFormNew?: boolean;
+  focusDocumentTarget?: { documentId: string; nonce: number } | null;
 }
 
 function getPartyRoleBadgeClasses(role: DocumentPartyRole): string {
@@ -126,6 +127,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   initialProjectId,
   initialStatementId,
   openFormNew,
+  focusDocumentTarget,
 }) => {
   const [sectionTab, setSectionTab] = useState<DocumentsSectionTab>(activeTab ?? 'archive');
 
@@ -154,6 +156,22 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     kind: 'error' | 'info';
     message: string;
   } | null>(null);
+
+  const handledFocusDocNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!focusDocumentTarget || !focusDocumentTarget.documentId) return;
+    if (handledFocusDocNonceRef.current === focusDocumentTarget.nonce) return;
+    const targetDoc = store.documents.find((d) => d.id === focusDocumentTarget.documentId);
+    if (!targetDoc) return;
+    handledFocusDocNonceRef.current = focusDocumentTarget.nonce;
+    setSectionTab('archive');
+    setCategoryFilter('همه');
+    setProjectFilter('همه');
+    setStatusFilter('همه');
+    setSearch('');
+    setEditingDoc(targetDoc);
+  }, [focusDocumentTarget, store.documents]);
 
   const projectObjMap = useMemo(
     () => new Map(store.projects.map((p) => [p.id, p])),

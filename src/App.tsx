@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle, CloudDownload, RefreshCw, WifiOff, X } from 'lucide-react';
-import { AppRoute, Project } from './types';
+import { ActionItem, AppRoute, DocumentItem, Project } from './types';
+import {
+  recordSmartNavigationChoice,
+  resolveSmartDashboardActionTarget,
+} from './utils/smartNavigationMemory';
 import { useAppStore } from './hooks/useAppStore';
 import { useAppUpdater } from './utils/appUpdater';
 import { useUpdateNetworkGuard } from './utils/networkStatus';
@@ -58,6 +62,7 @@ const REPORT_TITLES: Record<ReportType, string> = {
   proposals: 'گزارش پیشنهاد بودجه سالانه',
   actions: 'گزارش اقدامات و پیگیری‌ها',
   documents: 'گزارش اسناد و مکاتبات',
+  'office-activity': 'گزارش عملکرد و اقدامات دفتر فنی',
   'single-project': 'گزارش تفصیلی پروژه',
 };
 
@@ -79,6 +84,14 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [statementOpenTarget, setStatementOpenTarget] = useState<{
     projectId: string;
+    nonce: number;
+  } | null>(null);
+  const [actionFocusTarget, setActionFocusTarget] = useState<{
+    actionId: string;
+    nonce: number;
+  } | null>(null);
+  const [documentFocusTarget, setDocumentFocusTarget] = useState<{
+    documentId: string;
     nonce: number;
   } | null>(null);
   const [sessionState, setSessionState] = useState<'active' | 'exited'>('active');
@@ -216,9 +229,18 @@ export default function App() {
     }
 
     const nextStack = resolveLogicalBackHistory(prevStack);
+    const nextTop = nextStack[nextStack.length - 1];
+    const isReturningWithinBudgetFromOrgForm =
+      topRoute === 'budget' &&
+      (topEntry?.subTab === 'org-proposal' || topEntry?.subTab === 'org-tracking') &&
+      nextTop &&
+      normalizeAppRoute(nextTop.route) === 'budget';
+
     historyStackRef.current = nextStack;
     setHistoryStack(nextStack);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (!isReturningWithinBudgetFromOrgForm) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 
     if (typeof window !== 'undefined') {
       if (browserStepIndexRef.current > 0) {
@@ -1039,6 +1061,31 @@ export default function App() {
               store={store}
               onNavigate={(r) => navigate(r, { mode: 'drill' })}
               onOpenProject={handleOpenProject}
+              onSmartOpenAction={(action: ActionItem) => {
+                const resolved = resolveSmartDashboardActionTarget(action, {
+                  documents: store.documents,
+                  projects: store.projects,
+                });
+                recordSmartNavigationChoice({
+                  sourceActionId: action.id,
+                  sourceText: `${action.title} ${action.description}`,
+                  targetKind: resolved.kind,
+                  targetId: resolved.id,
+                });
+                if (resolved.kind === 'document') {
+                  setDocumentFocusTarget({ documentId: resolved.id, nonce: Date.now() });
+                  navigate('documents', { subTab: 'archive', mode: 'drill' });
+                } else if (resolved.kind === 'project' && resolved.linkedProject) {
+                  handleOpenProject(resolved.linkedProject);
+                } else {
+                  setActionFocusTarget({ actionId: action.id, nonce: Date.now() });
+                  navigate('actions', { mode: 'drill' });
+                }
+              }}
+              onOpenDocument={(doc: DocumentItem) => {
+                setDocumentFocusTarget({ documentId: doc.id, nonce: Date.now() });
+                navigate('documents', { subTab: 'archive', mode: 'drill' });
+              }}
               onOpenGolzarManager={() =>
                 navigate('support', { supportTab: 'media', mode: 'drill' })
               }
@@ -1101,7 +1148,16 @@ export default function App() {
           )}
 
           {current.route === 'actions' && (
-            <ActionsView store={store} onOpenHelp={handleOpenHelp} />
+            <ActionsView
+              store={store}
+              onOpenHelp={handleOpenHelp}
+              focusTarget={actionFocusTarget}
+              onJumpToDocument={(docId) => {
+                setDocumentFocusTarget({ documentId: docId, nonce: Date.now() });
+                navigate('documents', { subTab: 'archive', mode: 'drill' });
+              }}
+              onJumpToProject={(project) => handleOpenProject(project)}
+            />
           )}
 
           {current.route === 'documents' && (
@@ -1112,6 +1168,7 @@ export default function App() {
               initialProjectId={current.formProjectId}
               initialStatementId={current.formStatementId}
               openFormNew={current.openFormNew}
+              focusDocumentTarget={documentFocusTarget}
               onTabChange={(tab) =>
                 navigate('documents', {
                   subTab: tab,

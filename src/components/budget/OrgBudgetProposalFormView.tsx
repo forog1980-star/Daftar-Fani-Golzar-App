@@ -192,18 +192,20 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
       {/* Header & Toolbar */}
       <div className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(29,50,80,0.04)] space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {onBack && (
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#E5EBF2] px-3 text-xs font-semibold text-[#243B5A] hover:bg-[#D5E0EE] cursor-pointer whitespace-nowrap"
               >
-                <ArrowRight className="h-3.5 w-3.5" />
-                <span>بازگشت</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                <span>بازگشت به صفحه بودجه</span>
               </button>
             )}
-            <h2 className="text-sm font-bold text-[#1D3250]">فرم بودجه پیشنهادی سالانه</h2>
+            <h2 className="text-sm font-bold text-[#1D3250]">
+              فهرست کد پروژه‌ها — فرم بودجه پیشنهادی سالانه
+            </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">

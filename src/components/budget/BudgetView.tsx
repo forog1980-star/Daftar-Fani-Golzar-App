@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
@@ -104,18 +104,93 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
     () => activeTab === 'proposals'
   );
 
+  const creditsSectionRef = useRef<HTMLElement | null>(null);
+  const proposalsSectionRef = useRef<HTMLElement | null>(null);
+  const prevSubTabRef = useRef<BudgetSubTab>(activeTab ?? 'credits');
+  const savedReturnScrollRef = useRef<Record<'credits' | 'proposals', number | null>>({
+    credits: null,
+    proposals: null,
+  });
+
+  const isOrgFormSubTab = (tab: BudgetSubTab) =>
+    tab === 'org-proposal' || tab === 'org-tracking';
+
+  const captureScrollBeforeOrgForm = (targetFormTab: 'org-proposal' | 'org-tracking') => {
+    if (typeof window === 'undefined') return;
+    const originKey: 'credits' | 'proposals' =
+      targetFormTab === 'org-proposal' ? 'proposals' : 'credits';
+    const currentY = Math.round(window.scrollY);
+    savedReturnScrollRef.current[originKey] = currentY;
+    try {
+      window.sessionStorage.setItem(`daftar_fani_budget_scroll_${originKey}`, String(currentY));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   useEffect(() => {
     const resolved = activeTab ?? 'credits';
+    const prev = prevSubTabRef.current;
+
+    if (!isOrgFormSubTab(prev) && isOrgFormSubTab(resolved) && typeof window !== 'undefined') {
+      const originKey: 'credits' | 'proposals' =
+        resolved === 'org-proposal' ? 'proposals' : 'credits';
+      if (savedReturnScrollRef.current[originKey] === null) {
+        captureScrollBeforeOrgForm(resolved);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
     setSubTab(resolved);
+
     if (resolved === 'payments') {
       setCreditsSubView('payments');
       setCreditsWindowOpen(true);
     } else if (resolved === 'proposals') {
       setProposalsWindowOpen(true);
+    } else if (resolved === 'credits' && prev === 'org-tracking') {
+      setCreditsWindowOpen(true);
     }
+
+    if (isOrgFormSubTab(prev) && !isOrgFormSubTab(resolved) && typeof window !== 'undefined') {
+      const originKey: 'credits' | 'proposals' =
+        prev === 'org-proposal' ? 'proposals' : 'credits';
+      let targetY = savedReturnScrollRef.current[originKey];
+      savedReturnScrollRef.current[originKey] = null;
+      if (targetY === null) {
+        try {
+          const raw = window.sessionStorage.getItem(`daftar_fani_budget_scroll_${originKey}`);
+          if (raw !== null && Number.isFinite(Number(raw))) {
+            targetY = Number(raw);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          if (typeof targetY === 'number' && targetY > 40) {
+            window.scrollTo({ top: targetY, behavior: 'auto' });
+          } else {
+            const targetEl =
+              originKey === 'proposals'
+                ? proposalsSectionRef.current
+                : creditsSectionRef.current;
+            targetEl?.scrollIntoView({ behavior: 'auto', block: 'start' });
+          }
+        });
+      });
+    }
+
+    prevSubTabRef.current = resolved;
   }, [activeTab]);
 
   const handleSelectSubTab = (next: BudgetSubTab) => {
+    const prev = subTab;
+    if (!isOrgFormSubTab(prev) && (next === 'org-proposal' || next === 'org-tracking')) {
+      captureScrollBeforeOrgForm(next);
+    }
+
     setSubTab(next);
     if (next === 'credits') {
       setCreditsSubView('credits');
@@ -524,7 +599,10 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           )}
 
           {/* Independent Top Window 1: Project Credits, Execution Tracking & Payment History */}
-          <section className="overflow-hidden rounded-2xl border border-[#D4CEBF] bg-[#FFFFFF] shadow-[0_2px_10px_rgba(29,50,80,0.05)]">
+          <section
+            ref={creditsSectionRef}
+            className="scroll-mt-20 overflow-hidden rounded-2xl border border-[#D4CEBF] bg-[#FFFFFF] shadow-[0_2px_10px_rgba(29,50,80,0.05)]"
+          >
             <button
               type="button"
               aria-expanded={creditsWindowOpen}
@@ -957,7 +1035,10 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           </section>
 
           {/* Independent Bottom Window 2: Next-Year Budget Proposal */}
-          <section className="overflow-hidden rounded-2xl border-2 border-[#D4B46A] bg-[#FFFFFF] shadow-[0_2px_10px_rgba(179,136,52,0.08)]">
+          <section
+            ref={proposalsSectionRef}
+            className="scroll-mt-20 overflow-hidden rounded-2xl border-2 border-[#D4B46A] bg-[#FFFFFF] shadow-[0_2px_10px_rgba(179,136,52,0.08)]"
+          >
             <button
               type="button"
               aria-expanded={proposalsWindowOpen}

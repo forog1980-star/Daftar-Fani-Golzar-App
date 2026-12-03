@@ -1,0 +1,509 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #FAF8F3;
+    --bg-surface: #FFFFFF;
+    --app-card-surface: #F2EEE6;
+    --bg-warm-gray: #E8E5DE;
+    --bg-soft-blue: #E5EBF2;
+    --bg-soft-sage: #E7ECE6;
+    --border-hairline: #E6E2D8;
+    --border-hairline-subtle: rgba(36, 59, 90, 0.08);
+    --border-hairline-input: rgba(36, 59, 90, 0.14);
+    --border-strong: #CEC8BA;
+    --border-accent: #D5C39E;
+    --text-primary: #263448;
+    --text-secondary: #5B6573;
+    --text-muted: #788290;
+    --app-primary: #243B5A;
+    --app-primary-light: #354F73;
+    --app-primary-deep: #1D3250;
+    --accent-gold: #B99A62;
+    --app-radius: 12px;
+    --app-radius-inner: 8px;
+  }
+
+  html {
+    direction: rtl;
+    font-family: 'Vazirmatn', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif;
+    font-size: 15.5px;
+    line-height: 1.65;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html[data-app-density="compact"] {
+    font-size: 14.5px;
+  }
+
+  html[data-app-density="comfortable"] {
+    font-size: 15.5px;
+  }
+
+  html[data-app-density="spacious"] {
+    font-size: 16.5px;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow-x: hidden;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font-family: inherit;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  /* Accessible WCAG AA keyboard focus rings across all interactive elements */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: 2px;
+  }
+
+  /* Crisp flat administrative aesthetic on page surfaces; purposeful separation on dialogs via .app-overlay-elevation */
+  *,
+  *::before,
+  *::after {
+    box-shadow: none;
+  }
+
+  .tabular-nums,
+  td,
+  th,
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Purposeful subtle elevation strictly for floating overlays, modals, and bottom sheets */
+.app-overlay-elevation {
+  box-shadow: 0 12px 32px rgba(29, 50, 80, 0.14), 0 2px 6px rgba(29, 50, 80, 0.06);
+}
+
+/* Android / iOS notch & gesture navigation bar safe areas */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Unified radius binding so user corner-radius choice propagates cleanly across cards */
+:root[data-app-theme="active"] .rounded-2xl {
+  border-radius: var(--app-radius);
+}
+
+:root[data-app-theme="active"] .rounded-xl {
+  border-radius: var(--app-radius-inner);
+}
+
+/*
+ * Dynamic App-Wide Palette Binding
+ * Maps core administrative brand/surface tokens to live CSS variables so selecting any
+ * color palette in Settings updates every view instantaneously while keeping semantic
+ * status colors (success/warning/danger) and WCAG AA contrast intact.
+ */
+:root[data-app-theme="active"] .bg-\[\#243B5A\] {
+  background-color: var(--app-primary);
+}
+:root[data-app-theme="active"] .hover\:bg-\[\#243B5A\]:hover {
+  background-color: var(--app-primary);
+}
+:root[data-app-theme="active"] .hover\:bg-\[\#354F73\]:hover {
+  background-color: var(--app-primary-light);
+}
+:root[data-app-theme="active"] .bg-\[\#354F73\] {
+  background-color: var(--app-primary-light);
+}
+:root[data-app-theme="active"] .bg-\[\#243B5A\]\/30 {
+  background-color: color-mix(in srgb, var(--app-primary) 30%, transparent);
+}
+:root[data-app-theme="active"] .text-\[\#243B5A\] {
+  color: var(--app-primary);
+}
+:root[data-app-theme="active"] .hover\:text-\[\#243B5A\]:hover {
+  color: var(--app-primary);
+}
+:root[data-app-theme="active"] .text-\[\#1D3250\] {
+  color: var(--app-primary-deep);
+}
+:root[data-app-theme="active"] .text-\[\#354F73\],
+:root[data-app-theme="active"] .text-\[\#2F4A6F\] {
+  color: var(--app-primary-light);
+}
+:root[data-app-theme="active"] .border-\[\#243B5A\] {
+  border-color: var(--app-primary);
+}
+:root[data-app-theme="active"] .hover\:border-\[\#243B5A\]:hover,
+:root[data-app-theme="active"] .focus\:border-\[\#243B5A\]:focus {
+  border-color: var(--app-primary);
+}
+:root[data-app-theme="active"] .accent-\[\#243B5A\] {
+  accent-color: var(--app-primary);
+}
+:root[data-app-theme="active"] .text-\[\#B99A62\] {
+  color: var(--accent-gold);
+}
+:root[data-app-theme="active"] .border-\[\#D5C39E\]\/75 {
+  border-color: color-mix(in srgb, var(--border-accent) 75%, transparent);
+}
+:root[data-app-theme="active"] .border-\[\#D5C39E\] {
+  border-color: var(--border-accent);
+}
+:root[data-app-theme="active"] .bg-\[\#FAF8F3\] {
+  background-color: var(--bg-canvas);
+}
+:root[data-app-theme="active"] .bg-\[\#FAF8F3\]\/95 {
+  background-color: color-mix(in srgb, var(--bg-canvas) 95%, transparent);
+}
+:root[data-app-theme="active"] .bg-\[\#F2EEE6\],
+:root[data-app-theme="active"] .hover\:bg-\[\#F2EEE6\]:hover {
+  background-color: var(--app-card-surface);
+}
+:root[data-app-theme="active"] .bg-\[\#E5EBF2\],
+:root[data-app-theme="active"] .hover\:bg-\[\#E5EBF2\]:hover {
+  background-color: var(--bg-soft-blue);
+}
+
+@keyframes splashLogoFadeOut {
+  0% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  10% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes drawerSlideInRtl {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tableRowSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes updateProgressSlide {
+  0% {
+    transform: translateX(120%);
+  }
+  50% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-120%);
+  }
+}
+
+.animate-splash-logo {
+  animation: splashLogoFadeOut 3.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-splash-logo-fast {
+  animation: splashLogoFadeOut 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-page-in {
+  animation: pageFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-modal-in {
+  animation: modalFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-drawer-in {
+  animation: drawerSlideInRtl 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-update-progress {
+  animation: updateProgressSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-table-row-in {
+  animation: tableRowSlideIn 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.animate-table-row-in:nth-child(1) {
+  animation-delay: 30ms;
+}
+.animate-table-row-in:nth-child(2) {
+  animation-delay: 65ms;
+}
+.animate-table-row-in:nth-child(3) {
+  animation-delay: 100ms;
+}
+.animate-table-row-in:nth-child(4) {
+  animation-delay: 135ms;
+}
+.animate-table-row-in:nth-child(5) {
+  animation-delay: 170ms;
+}
+.animate-table-row-in:nth-child(6) {
+  animation-delay: 205ms;
+}
+.animate-table-row-in:nth-child(7) {
+  animation-delay: 240ms;
+}
+.animate-table-row-in:nth-child(8) {
+  animation-delay: 275ms;
+}
+.animate-table-row-in:nth-child(9) {
+  animation-delay: 310ms;
+}
+.animate-table-row-in:nth-child(10) {
+  animation-delay: 345ms;
+}
+.animate-table-row-in:nth-child(11) {
+  animation-delay: 380ms;
+}
+.animate-table-row-in:nth-child(12) {
+  animation-delay: 415ms;
+}
+.animate-table-row-in:nth-child(n + 13) {
+  animation-delay: 450ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-splash-logo,
+  .animate-splash-logo-fast,
+  .animate-page-in,
+  .animate-sheet-up,
+  .animate-modal-in,
+  .animate-drawer-in,
+  .animate-update-progress,
+  .animate-table-row-in {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--app-card-surface);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D0CABC;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B8B0A0;
+}
+
+/* ============================================================================
+ * Unified Modern Hairline & Generous Row-Spacing System
+ * Applies cleanly to all data tables and data-entry forms across the app
+ * ============================================================================ */
+
+table {
+  border-collapse: collapse;
+  line-height: 1.7;
+}
+
+table thead tr {
+  border-bottom: 1px solid rgba(36, 59, 90, 0.13);
+}
+
+table thead th {
+  padding-block: 0.875rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+table tbody > tr {
+  border-bottom: 1px solid var(--border-hairline-subtle);
+  transition: background-color 140ms ease;
+}
+
+table tbody > tr + tr {
+  border-top-width: 0;
+}
+
+table tbody > tr:last-child {
+  border-bottom-color: transparent;
+}
+
+table tbody td {
+  padding-block: 0.9rem;
+  vertical-align: middle;
+}
+
+/* Crisp hairline grid lines and comfortable vertical rhythm for dense multi-column matrices */
+table.border-collapse thead th {
+  padding-block: 0.775rem;
+  border-width: 1px;
+}
+
+table.border-collapse tbody td {
+  padding-block: 0.725rem;
+  border-width: 1px;
+  border-color: rgba(36, 59, 90, 0.09);
+}
+
+/* Modern hairline outer border on scrollable table containers */
+.overflow-x-auto.border,
+.overflow-hidden.border:has(> .overflow-x-auto > table) {
+  border-color: rgba(36, 59, 90, 0.11);
+}
+
+/* Airy vertical rhythm and hairline field chrome for all data-entry forms */
+form .grid {
+  row-gap: 1.125rem;
+}
+
+form.space-y-3 > :not([hidden]) ~ :not([hidden]),
+form.space-y-3\.5 > :not([hidden]) ~ :not([hidden]),
+form.space-y-4 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 1.2rem;
+}
+
+form label {
+  line-height: 1.55;
+}
+
+form label.block {
+  margin-bottom: 0.425rem;
+}
+
+form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]):not([type="search"]):not([data-jalali-inner]):not(.bg-transparent),
+form select,
+form textarea {
+  border-width: 1px;
+  border-color: var(--border-hairline-input);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]):not([type="search"]):not([data-jalali-inner]):not(.bg-transparent):hover,
+form select:hover,
+form textarea:hover {
+  border-color: rgba(36, 59, 90, 0.26);
+}
+
+form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]):not([type="search"]):not([data-jalali-inner]):not(.bg-transparent):focus,
+form select:focus,
+form textarea:focus {
+  border-color: var(--app-primary);
+  background-color: #FFFFFF;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-primary) 11%, transparent);
+}
+
+form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]):not([type="search"]):not([data-jalali-inner]):not(.bg-transparent),
+form select {
+  min-height: 2.5rem;
+  padding-block: 0.525rem;
+}
+
+form textarea {
+  padding-block: 0.65rem;
+  line-height: 1.7;
+}
+
+/* Keep inline editable table inputs compact and aligned */
+form table td input:not([type="checkbox"]):not([type="radio"]),
+form table td select {
+  min-height: 2.15rem;
+  padding-block: 0.35rem;
+}
+
+form .border-t,
+form .border-b {
+  border-color: rgba(36, 59, 90, 0.09);
+}
+
+/* Preserve clean print output without screen-only focus shadows */
+@media print {
+  form input,
+  form select,
+  form textarea {
+    box-shadow: none !important;
+  }
+
+  .animate-table-row-in {
+    animation: none !important;
+  }
+}

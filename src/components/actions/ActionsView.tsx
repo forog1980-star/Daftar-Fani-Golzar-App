@@ -1,0 +1,758 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Download,
+  Edit2,
+  Eye,
+  Paperclip,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { ActionItem, ActionPriority, ActionStatus, AttachmentRecord } from '../../types';
+import { AppStore } from '../../hooks/useAppStore';
+import {
+  formatFileSize,
+  formatJalaliDate,
+  generateId,
+  isOverdue,
+  isUpcomingDeadline,
+  todayIsoDate,
+  toPersianDigits,
+} from '../../utils/format';
+import { saveBinaryFile } from '../../utils/platformBridge';
+import { FloatingWindow } from '../layout/FloatingWindow';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { SectionReportExportBar } from '../layout/SectionReportExportBar';
+import { HelpSectionId } from '../help/helpContent';
+import { SectionHelpLink } from '../help/SectionHelpLink';
+import { JalaliDateInput } from '../common/JalaliDateInput';
+import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
+import { canPreviewAttachment } from '../../utils/attachmentPreview';
+import { indexableDateText, matchesPersianSearch } from '../../utils/searchEngine';
+
+interface ActionsViewProps {
+  store: AppStore;
+  onOpenHelp?: (sectionId: HelpSectionId) => void;
+}
+
+type ActionFilterMode = 'همه' | 'فوری' | 'عقب‌افتاده' | 'مهلت نزدیک' | 'تکمیل‌شده';
+
+export const ActionsView: React.FC<ActionsViewProps> = ({ store, onOpenHelp }) => {
+  const [filterMode, setFilterMode] = useState<ActionFilterMode>('همه');
+  const [search, setSearch] = useState('');
+  const [editing, setEditing] = useState<ActionItem | null | undefined>(undefined);
+  const [deleting, setDeleting] = useState<ActionItem | null>(null);
+
+  const [previewAtt, setPreviewAtt] = useState<AttachmentRecord | null>(null);
+  const [downloadFeedback, setDownloadFeedback] = useState<{
+    kind: 'error' | 'info';
+    message: string;
+  } | null>(null);
+
+  const projectMap = useMemo(
+    () => new Map(store.projects.map((p) => [p.id, p.title])),
+    [store.projects]
+  );
+
+  const projectCodeMap = useMemo(
+    () => new Map(store.projects.map((p) => [p.id, p.code])),
+    [store.projects]
+  );
+
+  const getActionAttachments = (act: ActionItem): AttachmentRecord[] => {
+    const idSet = new Set(act.attachmentIds ?? []);
+    return store.attachments.filter((att) => att.actionId === act.id || idSet.has(att.id));
+  };
+
+  const openAttachmentPreview = (att: AttachmentRecord) => {
+    setPreviewAtt(att);
+  };
+
+  const downloadAttachment = async (att: AttachmentRecord) => {
+    setDownloadFeedback(null);
+    const outcome = await saveBinaryFile(att.data, att.fileName, 'attachments', att.mimeType);
+    if (outcome.cancelled) return;
+    if (!outcome.ok) {
+      setDownloadFeedback({
+        kind: 'error',
+        message: outcome.error || `ذخیره پیوست «${att.fileName}» ناموفق بود.`,
+      });
+      return;
+    }
+    if (outcome.savedPath) {
+      setDownloadFeedback({
+        kind: 'info',
+        message: `فایل «${att.fileName}» در مسیر ${outcome.savedPath} ذخیره شد.`,
+      });
+    }
+  };
+
+  const filtered = useMemo(() => {
+    return store.actions.filter((a) => {
+      const overdue = a.status === 'عقب‌افتاده' || isOverdue(a.dueDate, a.status);
+      if (filterMode === 'فوری' && (a.priority !== 'فوری' || a.status === 'تکمیل‌شده')) return false;
+      if (filterMode === 'عقب‌افتاده' && !overdue) return false;
+      if (filterMode === 'مهلت نزدیک' && !isUpcomingDeadline(a.dueDate, a.status, 7)) return false;
+      if (filterMode === 'تکمیل‌شده' && a.status !== 'تکمیل‌شده') return false;
+      if (!search.trim()) return true;
+      const actAtts = store.attachments.filter(
+        (att) => att.actionId === a.id || (a.attachmentIds ?? []).includes(att.id)
+      );
+      return matchesPersianSearch(search, [
+        a.title,
+        a.description,
+        a.followUpResult,
+        a.notes,
+        a.priority,
+        a.status,
+        indexableDateText(a.registeredDate),
+        indexableDateText(a.dueDate),
+        indexableDateText(a.completedDate),
+        a.projectId ? projectMap.get(a.projectId) : '',
+        a.projectId ? projectCodeMap.get(a.projectId) : '',
+        ...actAtts.map((att) => `${att.fileName} ${att.documentNumber ?? ''} ${att.notes ?? ''}`),
+      ]);
+    });
+  }, [store.actions, store.attachments, filterMode, search, projectMap, projectCodeMap]);
+
+  const markCompleted = async (item: ActionItem) => {
+    await store.saveAction(
+      {
+        ...item,
+        status: 'تکمیل‌شده',
+        completedDate: todayIsoDate(),
+      },
+      false
+    );
+  };
+
+  const counts = {
+    all: store.actions.length,
+    urgent: store.actions.filter((a) => a.priority === 'فوری' && a.status !== 'تکمیل‌شده').length,
+    overdue: store.actions.filter((a) => a.status === 'عقب‌افتاده' || isOverdue(a.dueDate, a.status)).length,
+    upcoming: store.actions.filter((a) => isUpcomingDeadline(a.dueDate, a.status, 7)).length,
+    done: store.actions.filter((a) => a.status === 'تکمیل‌شده').length,
+  };
+
+  return (
+    <div className="animate-page-in mx-auto max-w-[1320px] px-3.5 py-4 sm:px-6 space-y-5">
+      {/* Filter Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:flex lg:flex-wrap">
+            {(
+              [
+                { key: 'همه', label: `همه (${toPersianDigits(counts.all)})` },
+                { key: 'فوری', label: `اقدامات فوری (${toPersianDigits(counts.urgent)})` },
+                { key: 'عقب‌افتاده', label: `عقب‌افتاده (${toPersianDigits(counts.overdue)})` },
+                { key: 'مهلت نزدیک', label: `مهلت نزدیک (${toPersianDigits(counts.upcoming)})` },
+                { key: 'تکمیل‌شده', label: `تکمیل‌شده (${toPersianDigits(counts.done)})` },
+              ] as Array<{ key: ActionFilterMode; label: string }>
+            ).map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => setFilterMode(f.key)}
+                className={`inline-flex h-10 items-center justify-center rounded-xl px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  filterMode === f.key
+                    ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
+                    : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6268] hover:bg-[#F3EFE6]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap lg:flex-none"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>ثبت اقدام جدید</span>
+            </button>
+            {onOpenHelp && <SectionHelpLink sectionId="actions" onOpenHelp={onOpenHelp} />}
+          </div>
+        </div>
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#7C8287]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="جست‌وجو در عنوان، شرح اقدام، نتیجه پیگیری یا نام پروژه..."
+            className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] pr-9 pl-3 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {downloadFeedback && (
+        <div
+          role={downloadFeedback.kind === 'error' ? 'alert' : 'status'}
+          className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+            downloadFeedback.kind === 'error'
+              ? 'border-[#D8B4B4] bg-[#FBF1F1] text-[#9E3B3B]'
+              : 'border-[#C6D5C4] bg-[#E7ECE6] text-[#263448]'
+          }`}
+        >
+          {downloadFeedback.message}
+        </div>
+      )}
+
+      {/* Actions Table */}
+      <div className="overflow-x-auto rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
+        {filtered.length === 0 ? (
+          <div className="p-8 text-center text-sm text-[#7C8287]">
+            موردی در این دسته‌بندی یافت نشد.
+          </div>
+        ) : (
+          <table className="w-full text-right text-sm">
+            <thead>
+              <tr className="border-b border-[#E2DDD0] bg-[#F3EFE6] text-xs text-[#5B6268]">
+                <th className="px-4 py-3 font-medium">عنوان و شرح اقدام</th>
+                <th className="px-4 py-3 font-medium">پروژه مرتبط</th>
+                <th className="px-4 py-3 font-medium">ثبت / مهلت</th>
+                <th className="px-4 py-3 font-medium">اولویت و وضعیت</th>
+                <th className="px-4 py-3 font-medium">نتیجه پیگیری و پیوست</th>
+                <th className="px-4 py-3 font-medium">عملیات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#ECE7DA]">
+              {filtered.map((act) => {
+                const overdue = act.status === 'عقب‌افتاده' || isOverdue(act.dueDate, act.status);
+                const linkedFiles = getActionAttachments(act);
+                return (
+                  <tr key={act.id} className="hover:bg-[#FAF8F3]">
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-[#2B3033]">{act.title}</div>
+                      {act.description && (
+                        <div className="mt-0.5 text-xs text-[#5B6268]">{act.description}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-[#5B6268]">
+                      {act.projectId ? projectMap.get(act.projectId) ?? '—' : 'عمومی دفتر فنی'}
+                    </td>
+                    <td className="px-4 py-3 text-xs tabular-nums whitespace-nowrap">
+                      <div className="text-[#7C8287]">ثبت: {formatJalaliDate(act.registeredDate)}</div>
+                      {act.dueDate ? (
+                        <div className={overdue ? 'font-medium text-[#B43E3E]' : 'text-[#2B3033]'}>
+                          مهلت: {formatJalaliDate(act.dueDate)}
+                        </div>
+                      ) : (
+                        <div className="text-[#8E959E]">مهلت: تعیین‌نشده</div>
+                      )}
+                      {act.completedDate && (
+                        <div className="text-[#2D6A4F]">
+                          انجام: {formatJalaliDate(act.completedDate)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs whitespace-nowrap">
+                      <div className={act.priority === 'فوری' ? 'font-medium text-[#B43E3E]' : 'text-[#5B6268]'}>
+                        {act.priority}
+                      </div>
+                      <div
+                        className={`mt-0.5 font-medium ${
+                          act.status === 'تکمیل‌شده'
+                            ? 'text-[#2D6A4F]'
+                            : overdue
+                              ? 'text-[#B43E3E]'
+                              : 'text-[#243B5A]'
+                        }`}
+                      >
+                        {overdue && act.status !== 'تکمیل‌شده' ? 'عقب‌افتاده' : act.status}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-[#5B6268] max-w-[260px]">
+                      <div>{act.followUpResult || '—'}</div>
+                      {linkedFiles.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {linkedFiles.map((att) => (
+                            <span
+                              key={att.id}
+                              className="inline-flex max-w-[220px] items-center gap-1 rounded border border-[#D4CEBF] bg-[#FAF8F3] px-1.5 py-0.5 text-[11px] text-[#243B5A]"
+                            >
+                              <Paperclip className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{att.fileName}</span>
+                              {canPreviewAttachment(att) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openAttachmentPreview(att)}
+                                  className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-[#E5EBF2] cursor-pointer"
+                                  title={`مشاهده ${att.fileName}`}
+                                >
+                                  <Eye className="h-3 w-3" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void downloadAttachment(att)}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-[#E5EBF2] cursor-pointer"
+                                title={`دریافت ${att.fileName}`}
+                              >
+                                <Download className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        {act.status !== 'تکمیل‌شده' && (
+                          <button
+                            type="button"
+                            onClick={() => markCompleted(act)}
+                            className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#2D6A4F] hover:border-[#2D6A4F] hover:bg-[#F2F6EE] cursor-pointer"
+                            title="تکمیل اقدام"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditing(act)}
+                          className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:text-[#243B5A] cursor-pointer"
+                          title="ویرایش و ثبت نتیجه پیگیری"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleting(act)}
+                          className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
+                          title="حذف"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Bottom Page Section: Actions Report Export (Word & Excel) */}
+      <SectionReportExportBar
+        buildExport={() => {
+          const urgentCount = filtered.filter(
+            (a) => a.priority === 'فوری' && a.status !== 'تکمیل‌شده'
+          ).length;
+          const overdueCount = filtered.filter(
+            (a) => a.status === 'عقب‌افتاده' || isOverdue(a.dueDate, a.status)
+          ).length;
+          const doneCount = filtered.filter((a) => a.status === 'تکمیل‌شده').length;
+
+          return {
+            slug: `actions-report-${todayIsoDate()}`,
+            payload: {
+              title:
+                filterMode === 'همه'
+                  ? 'گزارش اقدامات و پیگیری‌های دفتر فنی'
+                  : `گزارش اقدامات و پیگیری‌های دفتر فنی (${filterMode})`,
+              documentNumber: `اق-${Math.floor(100 + Math.random() * 899)}`,
+              date: todayIsoDate(),
+              letterhead: {
+                ...store.settings.letterhead,
+                showDateAndNumber: true,
+              },
+              narrativeParagraphs: [
+                `این گزارش فهرست ${toPersianDigits(filtered.length)} اقدام و پیگیری ثبت‌شده در دفتر فنی اداره گلزار شهدا را همراه با کد پروژه مرتبط، اولویت، مهلت انجام، وضعیت و نتیجه پیگیری ارائه می‌دهد.`,
+                `از مجموع موارد این فهرست، ${toPersianDigits(doneCount)} اقدام تکمیل‌شده، ${toPersianDigits(urgentCount)} اقدام فوری و ${toPersianDigits(overdueCount)} اقدام عقب‌افتاده از مهلت مقرر است.`,
+              ],
+              summaryRows: [
+                { label: 'تعداد کل اقدامات', value: `${toPersianDigits(filtered.length)} مورد` },
+                { label: 'تکمیل‌شده', value: `${toPersianDigits(doneCount)} مورد` },
+                { label: 'اقدامات فوری', value: `${toPersianDigits(urgentCount)} مورد` },
+                { label: 'اقدامات عقب‌افتاده', value: `${toPersianDigits(overdueCount)} مورد` },
+              ],
+              headers: [
+                'کد پروژه',
+                'عنوان اقدام',
+                'پروژه مرتبط',
+                'اولویت',
+                'وضعیت',
+                'تاریخ ثبت',
+                'مهلت انجام',
+                'نتیجه پیگیری',
+              ],
+              rows: filtered.map((act) => {
+                const overdue = act.status === 'عقب‌افتاده' || isOverdue(act.dueDate, act.status);
+                return [
+                  act.projectId ? projectCodeMap.get(act.projectId) ?? '—' : 'عمومی',
+                  act.title,
+                  act.projectId ? projectMap.get(act.projectId) ?? '—' : 'عمومی دفتر فنی',
+                  act.priority,
+                  overdue && act.status !== 'تکمیل‌شده' ? 'عقب‌افتاده' : act.status,
+                  formatJalaliDate(act.registeredDate),
+                  formatJalaliDate(act.dueDate),
+                  act.followUpResult || '—',
+                ];
+              }),
+            },
+          };
+        }}
+      />
+
+      {editing !== undefined && (
+        <ActionEditorWindow
+          initial={editing}
+          store={store}
+          projects={store.projects.map((p) => ({ id: p.id, title: p.title, code: p.code }))}
+          deviceId={store.settings.deviceId}
+          onPreviewAttachment={openAttachmentPreview}
+          onClose={() => setEditing(undefined)}
+          onSave={async (item, isNew) => {
+            await store.saveAction(item, isNew);
+            setEditing(undefined);
+          }}
+        />
+      )}
+
+      {previewAtt && (
+        <AttachmentPreviewModal
+          attachment={previewAtt}
+          onDownload={downloadAttachment}
+          onClose={() => setPreviewAtt(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title="حذف اقدام"
+        message={`آیا از حذف اقدام «${deleting?.title ?? ''}» اطمینان دارید؟`}
+        confirmLabel="حذف"
+        danger
+        onCancel={() => setDeleting(null)}
+        onConfirm={async () => {
+          if (deleting) {
+            await store.deleteAction(deleting);
+            setDeleting(null);
+          }
+        }}
+      />
+    </div>
+  );
+};
+
+const ActionEditorWindow: React.FC<{
+  initial: ActionItem | null;
+  store: AppStore;
+  projects: Array<{ id: string; title: string; code: string }>;
+  deviceId: string;
+  onPreviewAttachment: (att: AttachmentRecord) => void;
+  onSave: (item: ActionItem, isNew: boolean) => Promise<void>;
+  onClose: () => void;
+}> = ({ initial, store, projects, deviceId, onPreviewAttachment, onSave, onClose }) => {
+  const isNew = !initial;
+  const actionId = useMemo(() => initial?.id ?? generateId('act'), [initial]);
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [projectId, setProjectId] = useState(initial?.projectId ?? '');
+  const [registeredDate, setRegisteredDate] = useState(initial?.registeredDate ?? todayIsoDate());
+  const [dueDate, setDueDate] = useState(initial?.dueDate ?? '');
+  const [priority, setPriority] = useState<ActionPriority>(initial?.priority ?? 'عادی');
+  const [status, setStatus] = useState<ActionStatus>(initial?.status ?? 'در انتظار');
+  const [completedDate, setCompletedDate] = useState(initial?.completedDate ?? '');
+  const [followUpResult, setFollowUpResult] = useState(initial?.followUpResult ?? '');
+  const [notes, setNotes] = useState(initial?.notes ?? '');
+  const [attachmentIds, setAttachmentIds] = useState<string[]>(initial?.attachmentIds ?? []);
+  const [formError, setFormError] = useState('');
+
+  const linkedAttachments = store.attachments.filter(
+    (a) => a.actionId === actionId || attachmentIds.includes(a.id)
+  );
+
+  const canPreview = (att: AttachmentRecord) => canPreviewAttachment(att);
+
+  const handleFileAdd = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const addedIds: string[] = [];
+    for (const file of Array.from(files)) {
+      const rec = await store.addAttachment(file, {
+        actionId,
+        projectId: projectId || undefined,
+      });
+      addedIds.push(rec.id);
+    }
+    setAttachmentIds((prev) => Array.from(new Set([...prev, ...addedIds])));
+    e.target.value = '';
+  };
+
+  const handleRemoveAttachment = async (att: AttachmentRecord) => {
+    await store.deleteAttachment(att);
+    setAttachmentIds((prev) => prev.filter((id) => id !== att.id));
+  };
+
+  const handleDownloadAttachment = async (att: AttachmentRecord) => {
+    const outcome = await saveBinaryFile(att.data, att.fileName, 'attachments', att.mimeType);
+    if (!outcome.ok && !outcome.cancelled) {
+      setFormError(outcome.error || `ذخیره پیوست «${att.fileName}» ناموفق بود.`);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setFormError('وارد کردن «عنوان اقدام» الزامی است.');
+      return;
+    }
+    if (!registeredDate.trim()) {
+      setFormError('انتخاب «تاریخ ثبت» الزامی است.');
+      return;
+    }
+    if (!description.trim()) {
+      setFormError('وارد کردن «شرح اقدام» الزامی است.');
+      return;
+    }
+    setFormError('');
+    const now = new Date().toISOString();
+    await onSave(
+      {
+        id: actionId,
+        title: title.trim(),
+        description: description.trim(),
+        projectId: projectId || undefined,
+        registeredDate: registeredDate.trim(),
+        dueDate: dueDate.trim() || undefined,
+        priority,
+        status,
+        completedDate: status === 'تکمیل‌شده' ? completedDate || todayIsoDate() : completedDate || undefined,
+        followUpResult: followUpResult.trim(),
+        notes: notes.trim(),
+        attachmentIds,
+        isSample: initial?.isSample ?? false,
+        createdAt: initial?.createdAt ?? now,
+        updatedAt: now,
+        updatedByDevice: deviceId,
+      },
+      isNew
+    );
+  };
+
+  return (
+    <FloatingWindow
+      title={isNew ? 'ثبت اقدام و پیگیری جدید' : `ویرایش اقدام: ${initial?.title}`}
+      onClose={onClose}
+      width={680}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        {formError && (
+          <div className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">
+            {formError}
+          </div>
+        )}
+        <div>
+          <label className="mb-1 block text-xs text-[#5B6268]">عنوان اقدام *</label>
+          <input
+            type="text"
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="مثال: پیگیری تلفنی وضعیت تأمین مصالح قطعه ۲۴"
+            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-[#5B6268]">شرح اقدام *</label>
+          <textarea
+            rows={2}
+            required
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="شرح مختصر اقدام، تماس، جلسه یا پیگیری انجام‌شده..."
+            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">پروژه مرتبط (اختیاری)</label>
+            <select
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
+              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+            >
+              <option value="">عمومی دفتر فنی (بدون پروژه)</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.code} — {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">اولویت</label>
+            <select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as ActionPriority)}
+              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+            >
+              <option value="فوری">فوری</option>
+              <option value="عادی">عادی</option>
+              <option value="کم">کم</option>
+            </select>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">تاریخ ثبت *</label>
+            <JalaliDateInput
+              value={registeredDate}
+              onChange={setRegisteredDate}
+              required
+              ariaLabel="تاریخ ثبت شمسی"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">مهلت انجام (اختیاری)</label>
+            <JalaliDateInput
+              value={dueDate}
+              onChange={setDueDate}
+              placeholder="بدون مهلت اجباری"
+              ariaLabel="مهلت انجام شمسی"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">وضعیت</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as ActionStatus)}
+              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+            >
+              <option value="در انتظار">در انتظار</option>
+              <option value="در حال انجام">در حال انجام</option>
+              <option value="عقب‌افتاده">عقب‌افتاده</option>
+              <option value="تکمیل‌شده">تکمیل‌شده</option>
+              <option value="لغوشده">لغوشده</option>
+            </select>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">تاریخ انجام (اختیاری)</label>
+            <JalaliDateInput
+              value={completedDate}
+              onChange={setCompletedDate}
+              placeholder="انتخاب تاریخ انجام (شمسی)"
+              ariaLabel="تاریخ انجام شمسی"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">نتیجه پیگیری (اختیاری)</label>
+            <input
+              type="text"
+              value={followUpResult}
+              onChange={(e) => setFollowUpResult(e.target.value)}
+              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-[#5B6268]">توضیحات تکمیلی (اختیاری)</label>
+          <textarea
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+          />
+        </div>
+
+        {/* Optional Universal Multi-File Attachment Section — never mandatory */}
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2B3033]">
+                <Paperclip className="h-3.5 w-3.5 text-[#243B5A]" />
+                <span>پیوست‌های اقدام (اختیاری)</span>
+              </span>
+              <div className="text-[11px] text-[#788290]">
+                افزودن فایل اجباری نیست؛ برای پیگیری‌های تلفنی، جلسات و اقدامات شفاهی می‌توانید بدون پیوست ثبت کنید.
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap">
+              <Upload className="h-3.5 w-3.5" />
+              <span>الحاق فایل (اختیاری)</span>
+              <input
+                type="file"
+                multiple
+                onChange={handleFileAdd}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          {linkedAttachments.length > 0 && (
+            <div className="divide-y divide-[#ECE7DA] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
+              {linkedAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-[#263448]">{att.fileName}</div>
+                    <div className="text-[11px] text-[#788290]">
+                      {formatFileSize(att.size)} · {formatJalaliDate(att.createdAt)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {canPreview(att) && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewAttachment(att)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                        title="مشاهده پیش‌نمایش"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAttachment(att)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                      title="دریافت فایل"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveAttachment(att)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
+                      title="حذف پیوست"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="border border-[#CEC7B6] px-4 py-2 text-xs cursor-pointer"
+          >
+            انصراف
+          </button>
+          <button
+            type="submit"
+            className="border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs text-[#FAF8F3] cursor-pointer"
+          >
+            {isNew ? 'ثبت اقدام' : 'ذخیره تغییرات'}
+          </button>
+        </div>
+      </form>
+    </FloatingWindow>
+  );
+};

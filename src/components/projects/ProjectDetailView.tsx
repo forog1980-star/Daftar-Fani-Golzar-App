@@ -1,0 +1,2854 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Download,
+  Edit2,
+  Eye,
+  FilePlus2,
+  FileText,
+  History,
+  Image as ImageIcon,
+  Link2,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  ActionItem,
+  AppRoute,
+  AttachmentRecord,
+  ContractAmendment,
+  DocumentCategory,
+  DocumentItem,
+  ProjectScheduleHistoryEntry,
+  ProjectStage,
+} from '../../types';
+import { AppStore } from '../../hooks/useAppStore';
+import { resolveUniqueAttachments } from '../../utils/dataIntegrity';
+import { calculateContractSummary, calculateProjectFinancialLedger } from '../../utils/financialLedger';
+import {
+  formatFileSize,
+  formatGroupedNumericString,
+  formatJalaliDate,
+  formatJalaliDateTime,
+  generateId,
+  todayIsoDate,
+  toPersianDigits,
+} from '../../utils/format';
+import { generateSystemDocumentNumber } from '../../utils/systemDocNumber';
+import {
+  extractIndexableValues,
+  indexableAmountText,
+  indexableDateText,
+  matchesPersianSearch,
+} from '../../utils/searchEngine';
+import { NavigateOptions } from '../../utils/navigationHistory';
+import { ProjectFormModal } from './ProjectFormModal';
+import { ProjectImageUploader } from './ProjectImageUploader';
+import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
+import { FloatingWindow } from '../layout/FloatingWindow';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { exportToWordDocx } from '../../utils/exportEngine';
+import { saveBinaryFile } from '../../utils/platformBridge';
+import { getNeutralProjectImage } from '../../utils/officialAssets';
+import { JalaliDateInput } from '../common/JalaliDateInput';
+import { CleanNumericInput, MoneyInput } from '../common/FormattedNumberInput';
+import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
+import { canPreviewAttachment } from '../../utils/attachmentPreview';
+
+const formatProjectAmount = (amount: number | undefined | null): string =>
+  formatGroupedNumericString(String(Math.round(Number(amount) || 0)));
+
+export type ProjectDetailTab =
+  | 'overview'
+  | 'stages'
+  | 'contracts'
+  | 'minutes'
+  | 'actions'
+  | 'correspondence'
+  | 'attachments';
+
+interface ProjectDetailViewProps {
+  projectId: string;
+  store: AppStore;
+  activeTab?: ProjectDetailTab;
+  externalOpenStatementKey?: number;
+  onTabChange?: (tab: ProjectDetailTab) => void;
+  onNavigate: (route: AppRoute, options?: NavigateOptions) => void;
+}
+
+type StageFilterMode = 'همه' | 'فعال' | 'انجام‌شده' | 'در حال انجام' | 'انجام‌نشده';
+
+export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
+  projectId,
+  store,
+  activeTab,
+  externalOpenStatementKey = 0,
+  onTabChange,
+  onNavigate,
+}) => {
+  const project = store.projects.find((p) => p.id === projectId);
+  const projectImage = store.projectImages.find((img) => img.projectId === projectId);
+
+  const [tab, setTab] = useState<ProjectDetailTab>(activeTab ?? 'overview');
+  const [autoOpenStatementKey, setAutoOpenStatementKey] = useState(externalOpenStatementKey);
+
+  useEffect(() => {
+    setTab(activeTab ?? 'overview');
+  }, [activeTab, projectId]);
+
+  useEffect(() => {
+    if (externalOpenStatementKey > 0) {
+      setTab('minutes');
+      setAutoOpenStatementKey(externalOpenStatementKey);
+    }
+  }, [externalOpenStatementKey]);
+
+  const handleSelectTab = (next: ProjectDetailTab) => {
+    setTab(next);
+    onTabChange?.(next);
+  };
+
+  const [editingProject, setEditingProject] = useState(false);
+  const [newStageTitle, setNewStageTitle] = useState('');
+  const [stageFilter, setStageFilter] = useState<StageFilterMode>('همه');
+  const [stageSelectKey, setStageSelectKey] = useState<string>('همه');
+  const [showScheduleHistory, setShowScheduleHistory] = useState(false);
+
+  const [quickDocCat, setQuickDocCat] = useState<DocumentCategory | null>(null);
+  const [editingQuickDoc, setEditingQuickDoc] = useState<DocumentItem | null>(null);
+  const [quickActionOpen, setQuickActionOpen] = useState(false);
+  const [previewState, setPreviewState] = useState<{
+    att: AttachmentRecord;
+    siblings?: AttachmentRecord[];
+  } | null>(null);
+  const [deletingAtt, setDeletingAtt] = useState<AttachmentRecord | null>(null);
+  const [editingAttMeta, setEditingAttMeta] = useState<AttachmentRecord | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{
+    kind: 'error' | 'info';
+    message: string;
+  } | null>(null);
+
+  // Amendment form state
+  const [amendTitle, setAmendTitle] = useState('');
+  const [amendNumber, setAmendNumber] = useState('');
+  const [amendDate, setAmendDate] = useState(todayIsoDate());
+  const [amendType, setAmendType] = useState<ContractAmendment['type']>('افزایش');
+  const [amendAmount, setAmendAmount] = useState('');
+  const [amendDays, setAmendDays] = useState('');
+  const [amendBasis, setAmendBasis] = useState('');
+  const [amendReason, setAmendReason] = useState('');
+  const [amendApproved, setAmendApproved] = useState(true);
+
+  // Attachment upload metadata & filters
+  const [attFilterType, setAttFilterType] = useState('همه');
+  const [attLinkFilter, setAttLinkFilter] = useState<'همه' | 'صورت‌وضعیت' | 'بدون‌صورت‌وضعیت'>('همه');
+  const [upDocType, setUpDocType] = useState('سند / پیوست پروژه');
+  const [upDocNumber, setUpDocNumber] = useState('');
+  const [upDocDate, setUpDocDate] = useState(todayIsoDate());
+  const [upSender, setUpSender] = useState('');
+  const [upReceivedDate, setUpReceivedDate] = useState(todayIsoDate());
+  const [upReviewStatus, setUpReviewStatus] =
+    useState<NonNullable<AttachmentRecord['reviewStatus']>>('در انتظار بررسی');
+  const [upStatementId, setUpStatementId] = useState('');
+  const [upNotes, setUpNotes] = useState('');
+  const [linkExistingAttId, setLinkExistingAttId] = useState('');
+
+  // Quick document modal state (unified with system code & inline attachments)
+  const [docSystemNumber, setDocSystemNumber] = useState('');
+  const [docSystemCodeManual, setDocSystemCodeManual] = useState(false);
+  const [docNumber, setDocNumber] = useState('');
+  const [docDate, setDocDate] = useState(todayIsoDate());
+  const [docSubject, setDocSubject] = useState('');
+  const [docParty, setDocParty] = useState('');
+  const [docSummary, setDocSummary] = useState('');
+  const [docPendingFiles, setDocPendingFiles] = useState<File[]>([]);
+  const [docExistingAttIds, setDocExistingAttIds] = useState<string[]>([]);
+  const [docSearchQuery, setDocSearchQuery] = useState('');
+  const [dossierSearch, setDossierSearch] = useState('');
+
+  // Quick action modal state
+  const [actTitle, setActTitle] = useState('');
+  const [actDesc, setActDesc] = useState('');
+  const [actRegDate, setActRegDate] = useState(todayIsoDate());
+  const [actDue, setActDue] = useState('');
+  const [actPriority, setActPriority] = useState<'فوری' | 'عادی' | 'کم'>('عادی');
+  const [actPendingFiles, setActPendingFiles] = useState<File[]>([]);
+  const [actError, setActError] = useState('');
+
+  const projectDocs = useMemo(
+    () => store.documents.filter((d) => d.projectId === projectId),
+    [store.documents, projectId]
+  );
+  const projectActions = useMemo(
+    () => store.actions.filter((a) => a.projectId === projectId),
+    [store.actions, projectId]
+  );
+  const projectStatements = useMemo(
+    () => store.progressStatements.filter((s) => s.projectId === projectId),
+    [store.progressStatements, projectId]
+  );
+  const projectForms = useMemo(
+    () => store.formSubmissions.filter((s) => s.projectId === projectId),
+    [store.formSubmissions, projectId]
+  );
+  const projectAttachments = useMemo(
+    () =>
+      resolveUniqueAttachments(store.attachments, {
+        projectId,
+        extraIds: [
+          ...projectDocs.flatMap((d) => d.attachmentIds ?? []),
+          ...projectActions.flatMap((a) => a.attachmentIds ?? []),
+          ...projectStatements.flatMap((s) => s.attachmentIds ?? []),
+          ...projectForms.flatMap((f) => f.attachmentIds ?? []),
+        ],
+      }),
+    [store.attachments, projectId, projectDocs, projectActions, projectStatements, projectForms]
+  );
+  const unlinkedGlobalAttachments = useMemo(() => {
+    const existingIds = new Set(projectAttachments.map((a) => a.id));
+    return store.attachments.filter((a) => !existingIds.has(a.id));
+  }, [store.attachments, projectAttachments]);
+  const budget = store.budgets.find((b) => b.projectId === projectId);
+  const payments = useMemo(
+    () => store.payments.filter((p) => p.projectId === projectId),
+    [store.payments, projectId]
+  );
+  const projectEvents = useMemo(
+    () => store.financialEvents.filter((e) => e.projectId === projectId),
+    [store.financialEvents, projectId]
+  );
+
+  const ledger = useMemo(() => {
+    if (!project) return null;
+    return calculateProjectFinancialLedger(
+      project,
+      budget,
+      projectStatements,
+      payments,
+      projectEvents
+    );
+  }, [project, budget, projectStatements, payments, projectEvents]);
+
+  if (!project || !ledger) {
+    return (
+      <div className="mx-auto max-w-5xl p-8 text-center text-sm text-[#5B6573]">
+        پرونده پروژه مورد نظر یافت نشد.
+      </div>
+    );
+  }
+
+  const contractSummary = ledger.contractSummary;
+
+  const activeDossierQuery = dossierSearch.trim();
+
+  const filteredStages = project.stages.filter((st) => {
+    if (stageSelectKey !== 'همه' && st.id !== stageSelectKey) return false;
+    if (stageFilter === 'فعال' && !st.enabled) return false;
+    if (stageFilter === 'انجام‌شده' && !(st.enabled && st.status === 'انجام‌شده')) return false;
+    if (stageFilter === 'در حال انجام' && !(st.enabled && st.status === 'در حال انجام')) return false;
+    if (stageFilter === 'انجام‌نشده' && !(st.enabled && st.status === 'انجام‌نشده')) return false;
+    if (!activeDossierQuery) return true;
+    return matchesPersianSearch(activeDossierQuery, [
+      st.title,
+      st.status,
+      st.responsibleName,
+      st.delayReason,
+      st.correctiveAction,
+      st.notes,
+      indexableDateText(st.startDate),
+      indexableDateText(st.plannedEndDate),
+      indexableDateText(st.completedDate),
+    ]);
+  });
+
+  const filteredActions = activeDossierQuery
+    ? projectActions.filter((a) => {
+        const actAtts = store.attachments.filter(
+          (att) => att.actionId === a.id || (a.attachmentIds ?? []).includes(att.id)
+        );
+        return matchesPersianSearch(activeDossierQuery, [
+          a.title,
+          a.description,
+          a.followUpResult,
+          a.notes,
+          a.priority,
+          a.status,
+          indexableDateText(a.registeredDate),
+          indexableDateText(a.dueDate),
+          indexableDateText(a.completedDate),
+          ...actAtts.map((att) => `${att.fileName} ${att.documentNumber ?? ''} ${att.notes ?? ''}`),
+        ]);
+      })
+    : projectActions;
+
+  const filteredAmendments = activeDossierQuery
+    ? (project.contractAmendments ?? []).filter((am) =>
+        matchesPersianSearch(activeDossierQuery, [
+          am.title,
+          am.amendmentNumber,
+          am.type,
+          am.basisDocument,
+          am.reason,
+          am.approved ? 'مصوب' : 'در انتظار تصویب',
+          indexableAmountText(am.amountChange),
+          indexableDateText(am.date),
+        ])
+      )
+    : project.contractAmendments ?? [];
+
+  const filteredStatementsCount = activeDossierQuery
+    ? projectStatements.filter((st) =>
+        matchesPersianSearch(activeDossierQuery, [
+          'صورت وضعیت',
+          st.statementNumber,
+          st.statementType,
+          st.status,
+          st.projectCode,
+          st.projectTitle,
+          st.contractorName,
+          st.contractOrOrderNumber,
+          st.ceoOrderNumber,
+          st.budgetCode,
+          st.fiscalYear,
+          st.fundingSource,
+          st.workPeriodLabel,
+          st.technicalReviewResult,
+          st.documentReviewNotes,
+          st.supervisorReport,
+          st.discrepanciesAndDefects,
+          st.expertOpinion,
+          indexableDateText(st.receiptDate),
+          indexableAmountText(st.currentStatementAmount),
+          indexableAmountText(st.netPayableAmount),
+          ...(st.workflowStages ?? []).map(
+            (w) => `${w.title} ${w.responsibleName} ${w.notes} ${w.status}`
+          ),
+        ])
+      ).length
+    : projectStatements.length;
+
+  const filteredForms = activeDossierQuery
+    ? projectForms.filter((sub) => {
+        const subAtts = store.attachments.filter(
+          (a) => a.formSubmissionId === sub.id || (sub.attachmentIds ?? []).includes(a.id)
+        );
+        return matchesPersianSearch(activeDossierQuery, [
+          sub.templateTitle,
+          sub.templateCode,
+          sub.systemDocumentNumber,
+          sub.submissionNumber,
+          sub.status,
+          indexableDateText(sub.submissionDate),
+          extractIndexableValues(sub.values),
+          ...sub.signatures.map((s) => `${s.snapshotFullName} ${s.snapshotRoleTitle} ${s.comment}`),
+          ...subAtts.map((a) => `${a.fileName} ${a.documentNumber ?? ''} ${a.notes ?? ''}`),
+        ]);
+      })
+    : projectForms;
+
+  const updateStage = async (stageId: string, patch: Partial<ProjectStage>) => {
+    const prevStage = project.stages.find((s) => s.id === stageId);
+    const updatedStages = project.stages.map((s) =>
+      s.id === stageId ? { ...s, ...patch } : s
+    );
+
+    const historyEntries: ProjectScheduleHistoryEntry[] = [];
+    if (prevStage) {
+      const now = new Date().toISOString();
+      const trackFields: Array<{ key: keyof ProjectStage; label: string }> = [
+        { key: 'status', label: 'وضعیت اجرا' },
+        { key: 'startDate', label: 'تاریخ شروع' },
+        { key: 'plannedEndDate', label: 'تاریخ پایان برنامه‌ای' },
+        { key: 'completedDate', label: 'تاریخ اتمام واقعی' },
+        { key: 'responsibleName', label: 'مسئول مرحله' },
+        { key: 'progressPercent', label: 'درصد پیشرفت' },
+        { key: 'delayDays', label: 'تاخیر (روز)' },
+      ];
+      for (const tf of trackFields) {
+        if (patch[tf.key] !== undefined && String(patch[tf.key] ?? '') !== String(prevStage[tf.key] ?? '')) {
+          historyEntries.push({
+            id: generateId('sch'),
+            timestamp: now,
+            stageId: prevStage.id,
+            stageTitle: prevStage.title,
+            fieldChanged: tf.label,
+            previousValue: String(prevStage[tf.key] ?? '—'),
+            newValue: String(patch[tf.key] ?? '—'),
+          });
+        }
+      }
+    }
+
+    await store.saveProject(
+      {
+        ...project,
+        stages: updatedStages,
+        scheduleHistory: [...(project.scheduleHistory ?? []), ...historyEntries].slice(-120),
+      },
+      false
+    );
+  };
+
+  const addCustomStage = async () => {
+    if (!newStageTitle.trim()) return;
+    const nextStage: ProjectStage = {
+      id: generateId('stg'),
+      key: generateId('custom'),
+      title: newStageTitle.trim(),
+      order: project.stages.length + 1,
+      enabled: true,
+      status: 'انجام‌نشده',
+    };
+    await store.saveProject({ ...project, stages: [...project.stages, nextStage] }, false);
+    setNewStageTitle('');
+  };
+
+  const handleAddAmendment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!amendTitle.trim()) return;
+    const rawAmt = Number(amendAmount) || 0;
+    const signedAmt =
+      amendType === 'کاهش' ? -Math.abs(rawAmt) : amendType === 'افزایش' ? Math.abs(rawAmt) : rawAmt;
+
+    const newAmendment: ContractAmendment = {
+      id: generateId('amd'),
+      title: amendTitle.trim(),
+      amendmentNumber: amendNumber.trim() || undefined,
+      date: amendDate || todayIsoDate(),
+      type: amendType,
+      amountChange: signedAmt,
+      timeExtensionDays: Number(amendDays) || 0,
+      basisDocument: amendBasis.trim() || undefined,
+      reason: amendReason.trim() || undefined,
+      approved: amendApproved,
+      approvedDate: amendApproved ? amendDate || todayIsoDate() : undefined,
+    };
+
+    const nextAmendments = [...(project.contractAmendments ?? []), newAmendment];
+    const baseInitial = project.initialContractAmount ?? project.contractAmount ?? 0;
+    const candidate: typeof project = {
+      ...project,
+      initialContractAmount: baseInitial,
+      contractAmendments: nextAmendments,
+    };
+    const nextSummary = calculateContractSummary(candidate);
+    candidate.contractAmount = nextSummary.modifiedContractAmount;
+
+    await store.saveProject(candidate, false);
+    setAmendTitle('');
+    setAmendNumber('');
+    setAmendAmount('');
+    setAmendDays('');
+    setAmendBasis('');
+    setAmendReason('');
+  };
+
+  const handleToggleAmendmentApproved = async (amendmentId: string) => {
+    const nextAmendments = (project.contractAmendments ?? []).map((a) =>
+      a.id === amendmentId
+        ? {
+            ...a,
+            approved: !a.approved,
+            approvedDate: !a.approved ? todayIsoDate() : undefined,
+          }
+        : a
+    );
+    const baseInitial = project.initialContractAmount ?? project.contractAmount ?? 0;
+    const candidate = {
+      ...project,
+      initialContractAmount: baseInitial,
+      contractAmendments: nextAmendments,
+    };
+    candidate.contractAmount = calculateContractSummary(candidate).modifiedContractAmount;
+    await store.saveProject(candidate, false);
+  };
+
+  const handleRemoveAmendment = async (amendmentId: string) => {
+    const nextAmendments = (project.contractAmendments ?? []).filter((a) => a.id !== amendmentId);
+    const baseInitial = project.initialContractAmount ?? project.contractAmount ?? 0;
+    const candidate = {
+      ...project,
+      initialContractAmount: baseInitial,
+      contractAmendments: nextAmendments,
+    };
+    candidate.contractAmount = calculateContractSummary(candidate).modifiedContractAmount;
+    await store.saveProject(candidate, false);
+  };
+
+  const computeQuickDocAutoCode = (cat: DocumentCategory, excludeDocId?: string) =>
+    generateSystemDocumentNumber({
+      project,
+      categoryOrCode: cat,
+      existingDocuments: store.documents,
+      existingFormSubmissions: store.formSubmissions,
+      excludeId: excludeDocId,
+    });
+
+  const openQuickDocModal = (cat: DocumentCategory, existing?: DocumentItem) => {
+    setEditingQuickDoc(existing ?? null);
+    setQuickDocCat(existing?.category ?? cat);
+    if (existing) {
+      setDocSystemNumber(
+        existing.systemDocumentNumber || computeQuickDocAutoCode(existing.category, existing.id)
+      );
+      setDocSystemCodeManual(Boolean(existing.systemDocumentNumber));
+      setDocNumber(existing.documentNumber ?? '');
+      setDocDate(existing.date || todayIsoDate());
+      setDocSubject(existing.subject ?? '');
+      setDocParty(existing.senderOrReceiver ?? '');
+      setDocSummary(existing.summary ?? '');
+      setDocExistingAttIds(existing.attachmentIds ?? []);
+    } else {
+      setDocSystemNumber(computeQuickDocAutoCode(cat));
+      setDocSystemCodeManual(false);
+      setDocNumber('');
+      setDocDate(todayIsoDate());
+      setDocSubject('');
+      setDocParty('');
+      setDocSummary('');
+      setDocExistingAttIds([]);
+    }
+    setDocPendingFiles([]);
+  };
+
+  const closeQuickDocModal = () => {
+    setQuickDocCat(null);
+    setEditingQuickDoc(null);
+    setDocPendingFiles([]);
+    setDocExistingAttIds([]);
+  };
+
+  const handleQuickDocSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickDocCat || !docSubject.trim()) return;
+    const now = new Date().toISOString();
+    const isNewDoc = !editingQuickDoc;
+    const docId = editingQuickDoc?.id ?? generateId('doc');
+    const finalSystemCode =
+      docSystemNumber.trim() || computeQuickDocAutoCode(quickDocCat, docId);
+
+    const nextAttIds = new Set<string>(docExistingAttIds);
+    for (const file of docPendingFiles) {
+      const savedAtt = await store.addAttachment(file, {
+        projectId: project.id,
+        documentId: docId,
+        documentType: quickDocCat,
+        documentNumber: finalSystemCode || docNumber.trim() || undefined,
+        documentDate: docDate,
+        senderOrIssuer: docParty.trim() || undefined,
+      });
+      nextAttIds.add(savedAtt.id);
+    }
+
+    const doc: DocumentItem = {
+      id: docId,
+      category: quickDocCat,
+      systemDocumentNumber: finalSystemCode,
+      documentNumber: docNumber.trim(),
+      date: docDate,
+      subject: docSubject.trim(),
+      senderOrReceiver: docParty.trim(),
+      projectId: project.id,
+      formSubmissionId: editingQuickDoc?.formSubmissionId,
+      summary: docSummary.trim(),
+      status: editingQuickDoc?.status ?? 'جاری',
+      attachmentIds: Array.from(nextAttIds),
+      signatures: editingQuickDoc?.signatures,
+      isSample: false,
+      createdAt: editingQuickDoc?.createdAt ?? now,
+      updatedAt: now,
+      updatedByDevice: store.settings.deviceId,
+    };
+    await store.saveDocument(doc, isNewDoc);
+    closeQuickDocModal();
+    setDocNumber('');
+    setDocSubject('');
+    setDocParty('');
+    setDocSummary('');
+  };
+
+  const handleQuickActionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actTitle.trim()) {
+      setActError('وارد کردن «عنوان اقدام» الزامی است.');
+      return;
+    }
+    if (!actRegDate.trim()) {
+      setActError('انتخاب «تاریخ ثبت» الزامی است.');
+      return;
+    }
+    if (!actDesc.trim()) {
+      setActError('وارد کردن «شرح اقدام» الزامی است.');
+      return;
+    }
+    setActError('');
+    const now = new Date().toISOString();
+    const actionId = generateId('act');
+    const attachmentIds: string[] = [];
+    for (const file of actPendingFiles) {
+      const savedAtt = await store.addAttachment(file, {
+        projectId: project.id,
+        actionId,
+      });
+      attachmentIds.push(savedAtt.id);
+    }
+    const item: ActionItem = {
+      id: actionId,
+      title: actTitle.trim(),
+      description: actDesc.trim(),
+      projectId: project.id,
+      registeredDate: actRegDate.trim(),
+      dueDate: actDue.trim() || undefined,
+      priority: actPriority,
+      status: 'در انتظار',
+      followUpResult: '',
+      notes: '',
+      attachmentIds,
+      createdAt: now,
+      updatedAt: now,
+      updatedByDevice: store.settings.deviceId,
+    };
+    await store.saveAction(item, true);
+    setQuickActionOpen(false);
+    setActTitle('');
+    setActDesc('');
+    setActRegDate(todayIsoDate());
+    setActDue('');
+    setActPendingFiles([]);
+    setActError('');
+  };
+
+  const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files) return;
+    for (const file of Array.from(files)) {
+      await store.addAttachment(file, {
+        projectId: project.id,
+        documentType: upDocType.trim() || undefined,
+        documentNumber: upDocNumber.trim() || undefined,
+        documentDate: upDocDate || undefined,
+        senderOrIssuer: upSender.trim() || undefined,
+        receivedDate: upReceivedDate || undefined,
+        reviewStatus: upReviewStatus,
+        statementId: upStatementId || undefined,
+        notes: upNotes.trim() || undefined,
+      });
+    }
+    e.target.value = '';
+  };
+
+  const handleLinkExistingToProject = async () => {
+    if (!linkExistingAttId) return;
+    await store.linkExistingAttachment(linkExistingAttId, {
+      projectId: project.id,
+      statementId: upStatementId || undefined,
+    });
+    setLinkExistingAttId('');
+  };
+
+  const filteredAttachments = projectAttachments.filter((att) => {
+    if (attFilterType !== 'همه' && (att.documentType || 'سند / پیوست پروژه') !== attFilterType) {
+      return false;
+    }
+    if (attLinkFilter === 'صورت‌وضعیت' && !att.statementId) return false;
+    if (attLinkFilter === 'بدون‌صورت‌وضعیت' && Boolean(att.statementId)) return false;
+    if (!activeDossierQuery) return true;
+    const linkedStmt = att.statementId
+      ? projectStatements.find((s) => s.id === att.statementId)
+      : undefined;
+    return matchesPersianSearch(activeDossierQuery, [
+      att.fileName,
+      att.documentType,
+      att.documentNumber,
+      att.senderOrIssuer,
+      att.reviewStatus,
+      att.notes,
+      indexableDateText(att.documentDate),
+      indexableDateText(att.receivedDate),
+      linkedStmt ? `صورت وضعیت ${linkedStmt.statementNumber} ${linkedStmt.statementType}` : '',
+    ]);
+  });
+
+  const attTypes = Array.from(
+    new Set(['همه', ...projectAttachments.map((a) => a.documentType || 'سند / پیوست پروژه')])
+  );
+
+  const openAttachmentPreview = (att: AttachmentRecord, siblings?: AttachmentRecord[]) => {
+    setPreviewState({ att, siblings });
+  };
+
+  const downloadAttachment = async (att: AttachmentRecord) => {
+    setExportFeedback(null);
+    const outcome = await saveBinaryFile(att.data, att.fileName, 'attachments', att.mimeType);
+    if (outcome.cancelled) return;
+    if (!outcome.ok) {
+      setExportFeedback({
+        kind: 'error',
+        message: outcome.error || `ذخیره پیوست «${att.fileName}» ناموفق بود.`,
+      });
+      return;
+    }
+    if (outcome.savedPath) {
+      setExportFeedback({
+        kind: 'info',
+        message: `فایل «${att.fileName}» در مسیر ${outcome.savedPath} ذخیره شد.`,
+      });
+    }
+  };
+
+  const exportSingleProjectWord = async () => {
+    setExportFeedback(null);
+    const outcome = await exportToWordDocx(
+      {
+        title: `گزارش پرونده پروژه: ${project.title}`,
+        documentNumber: project.code,
+        date: todayIsoDate(),
+        letterhead: store.settings.letterhead,
+        summaryRows: [
+          { label: 'کد پروژه', value: project.code },
+          { label: 'نوع و وضعیت', value: `${project.type} — ${project.status}` },
+          { label: 'محل اجرا', value: project.location || '—' },
+          { label: 'معاونت متولی', value: project.responsibleDepartment || '—' },
+          { label: 'کارفرما / پیمانکار', value: `${project.client || '—'} / ${project.contractor || '—'}` },
+          { label: 'ناظر / مشاور / مسئول پیگیری', value: `${project.supervisorName || '—'} / ${project.consultantName || '—'} / ${project.followUpOwner || '—'}` },
+          { label: 'شماره قرارداد', value: project.contractNumber || '—' },
+          { label: 'مبلغ اولیه / اصلاح‌شده قرارداد (ریال)', value: `${formatProjectAmount(contractSummary.initialContractAmount)} / ${formatProjectAmount(contractSummary.modifiedContractAmount)}` },
+          { label: 'دستور ابلاغ مدیرعامل', value: `${project.ceoOrderNumber || '—'} (${formatJalaliDate(project.ceoOrderDate)})` },
+          { label: 'صورت‌وضعیت تأییدشده / پرداخت قطعی با سند (ریال)', value: `${formatProjectAmount(ledger.approvedPayableTotal)} / ${formatProjectAmount(ledger.confirmedPaidTotal)}` },
+          { label: 'مانده طلب قطعی پیمانکار (ریال)', value: formatProjectAmount(ledger.confirmedContractorPayableBalance) },
+        ],
+        headers: ['ردیف', 'مرحله اجرایی', 'وضعیت', 'درصد', 'تاریخ اتمام', 'توضیحات'],
+        rows: project.stages
+          .filter((s) => s.enabled)
+          .map((s, idx) => [
+            toPersianDigits(idx + 1),
+            s.title,
+            s.status,
+            s.progressPercent !== undefined ? `${toPersianDigits(s.progressPercent)}٪` : '—',
+            s.completedDate ? formatJalaliDate(s.completedDate) : '—',
+            s.notes || '—',
+          ]),
+        notes: project.description,
+      },
+      `project-${project.code}`
+    );
+    if (outcome.cancelled) return;
+    if (!outcome.ok) {
+      setExportFeedback({
+        kind: 'error',
+        message: outcome.error || 'خروجی Word پرونده پروژه ذخیره نشد.',
+      });
+      return;
+    }
+    if (outcome.savedPath) {
+      setExportFeedback({
+        kind: 'info',
+        message: `گزارش Word پروژه در مسیر ${outcome.savedPath} ذخیره شد.`,
+      });
+    }
+  };
+
+  const correspondenceDocsCount = projectDocs.filter((d) =>
+    ['نامه وارده', 'نامه صادره', 'مکاتبه داخلی', 'پیوست'].includes(d.category)
+  ).length;
+
+  const primaryTabs: Array<{
+    key: ProjectDetailTab;
+    matchTabs: ProjectDetailTab[];
+    label: string;
+  }> = [
+    {
+      key: 'overview',
+      matchTabs: ['overview'],
+      label: 'مشخصات و تصویر',
+    },
+    {
+      key: 'stages',
+      matchTabs: ['stages', 'actions'],
+      label: `مراحل و اقدامات (${toPersianDigits(projectActions.length)})`,
+    },
+    {
+      key: 'contracts',
+      matchTabs: ['contracts'],
+      label: `قرارداد و الحاقیه‌ها (${toPersianDigits((project.contractAmendments ?? []).length)})`,
+    },
+    {
+      key: 'minutes',
+      matchTabs: ['minutes'],
+      label: `صورت‌وضعیت و صورت‌جلسات (${toPersianDigits(projectStatements.length + projectForms.length)})`,
+    },
+    {
+      key: 'correspondence',
+      matchTabs: ['correspondence', 'attachments'],
+      label: `مکاتبات و پیوست‌ها (${toPersianDigits(correspondenceDocsCount + projectAttachments.length)})`,
+    },
+  ];
+
+  const docMatchesQuery = (d: DocumentItem, query: string) => {
+    const docAtts = store.attachments.filter(
+      (a) => a.documentId === d.id || (d.attachmentIds ?? []).includes(a.id)
+    );
+    return matchesPersianSearch(query, [
+      d.subject,
+      d.category,
+      d.systemDocumentNumber,
+      d.documentNumber,
+      d.senderOrReceiver,
+      d.summary,
+      d.status,
+      indexableDateText(d.date),
+      ...(d.signatures ?? []).map(
+        (s) => `${s.snapshotFullName} ${s.snapshotRoleTitle} ${s.comment}`
+      ),
+      ...docAtts.map((a) => `${a.fileName} ${a.documentNumber ?? ''} ${a.notes ?? ''}`),
+    ]);
+  };
+
+  const correspondenceMatchingCount = activeDossierQuery
+    ? projectDocs.filter(
+        (d) =>
+          ['نامه وارده', 'نامه صادره', 'مکاتبه داخلی', 'پیوست'].includes(d.category) &&
+          docMatchesQuery(d, activeDossierQuery)
+      ).length
+    : correspondenceDocsCount;
+
+  const contractDocsMatchingCount = activeDossierQuery
+    ? projectDocs.filter(
+        (d) =>
+          ['قرارداد', 'دستورکار'].includes(d.category) &&
+          docMatchesQuery(d, activeDossierQuery)
+      ).length
+    : projectDocs.filter((d) => ['قرارداد', 'دستورکار'].includes(d.category)).length;
+
+  const minutesDocsMatchingCount = activeDossierQuery
+    ? projectDocs.filter(
+        (d) =>
+          ['صورتجلسه', 'صورت‌وضعیت'].includes(d.category) &&
+          docMatchesQuery(d, activeDossierQuery)
+      ).length
+    : projectDocs.filter((d) => ['صورتجلسه', 'صورت‌وضعیت'].includes(d.category)).length;
+
+  const renderDocList = (
+    categories: DocumentCategory[],
+    emptyMsg: string,
+    createCategories: DocumentCategory[] = categories
+  ) => {
+    const rawList = projectDocs.filter((d) => categories.includes(d.category));
+    const combinedQuery = [activeDossierQuery, docSearchQuery.trim()].filter(Boolean).join(' ');
+    const list = combinedQuery
+      ? rawList.filter((d) => docMatchesQuery(d, combinedQuery))
+      : rawList;
+
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            {createCategories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => openQuickDocModal(cat)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                <span>ثبت {cat}</span>
+              </button>
+            ))}
+          </div>
+          {rawList.length > 0 && (
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-[#788290]" />
+              <input
+                type="text"
+                value={docSearchQuery}
+                onChange={(e) => setDocSearchQuery(e.target.value)}
+                placeholder="جست‌وجو با کد سامانه، شماره یا موضوع..."
+                className="h-8 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] pr-8 pl-2.5 text-xs focus:border-[#243B5A] focus:outline-none"
+              />
+            </div>
+          )}
+        </div>
+
+        {list.length === 0 ? (
+          <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-6 text-center text-sm text-[#788290]">
+            {combinedQuery ? 'سندی مطابق با عبارت جست‌وجو یافت نشد.' : emptyMsg}
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E8E5DE] rounded-lg border border-[#E2DDD2] bg-[#FFFFFF]">
+            {list.map((doc) => {
+              const docAtts = store.attachments.filter(
+                (a) => a.documentId === doc.id || (doc.attachmentIds ?? []).includes(a.id)
+              );
+              return (
+                <div key={doc.id} className="p-4 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-[#263448]">{doc.subject}</span>
+                        <span className="rounded border border-[#E2DDD0] bg-[#FAF8F3] px-1.5 py-0.5 text-[10.5px] font-medium text-[#243B5A]">
+                          {doc.category}
+                        </span>
+                        {doc.systemDocumentNumber && (
+                          <span
+                            dir="ltr"
+                            className="rounded border border-[#CAD6E6] bg-[#EEF3F9] px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-[#1D3250]"
+                            title="شماره ثبت اختصاصی سامانه"
+                          >
+                            {toPersianDigits(doc.systemDocumentNumber)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[#5B6573]">
+                        شماره اتوماسیون: {doc.documentNumber || '—'} · تاریخ {formatJalaliDate(doc.date)}
+                        {doc.senderOrReceiver
+                          ? ` · ${
+                              doc.partyRole ||
+                              (doc.category === 'نامه وارده'
+                                ? 'فرستنده'
+                                : doc.category === 'نامه صادره'
+                                  ? 'گیرنده'
+                                  : 'طرف سند')
+                            }: ${doc.senderOrReceiver}`
+                          : ''}
+                        {doc.budgetCode ? ` · کد بودجه: ${toPersianDigits(doc.budgetCode)}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openQuickDocModal(doc.category, doc)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                    >
+                      <Edit2 className="h-3 w-3" />
+                      <span>ویرایش / پیوست</span>
+                    </button>
+                  </div>
+                  {doc.summary && (
+                    <p className="text-xs leading-6 text-[#5B6573]">{doc.summary}</p>
+                  )}
+                  {docAtts.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {docAtts.map((att) => (
+                        <div
+                          key={att.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD0] bg-[#FAF8F3] px-2.5 py-1 text-[11px] text-[#263448]"
+                        >
+                          <Paperclip className="h-3 w-3 text-[#243B5A]" />
+                          {canPreviewAttachment(att) ? (
+                            <button
+                              type="button"
+                              onClick={() => openAttachmentPreview(att, docAtts)}
+                              className="max-w-[160px] truncate text-right text-[#243B5A] hover:underline cursor-pointer"
+                              title={`مشاهده ${att.fileName}`}
+                            >
+                              {att.fileName}
+                            </button>
+                          ) : (
+                            <span className="max-w-[160px] truncate">{att.fileName}</span>
+                          )}
+                          {canPreviewAttachment(att) && (
+                            <button
+                              type="button"
+                              onClick={() => openAttachmentPreview(att, docAtts)}
+                              className="text-[#243B5A] hover:underline cursor-pointer"
+                              title="مشاهده پیوست"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => downloadAttachment(att)}
+                            className="text-[#5B6573] hover:text-[#243B5A] cursor-pointer"
+                            title="دریافت پیوست"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="animate-page-in mx-auto max-w-[1320px] px-3.5 py-4 sm:px-6 space-y-5">
+      {/* Project Header Banner with Dedicated Project Image */}
+      <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+            <div className="relative h-24 w-full shrink-0 overflow-hidden rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] sm:w-32">
+              <img
+                src={projectImage ? projectImage.dataUrl : getNeutralProjectImage(project.id)}
+                alt={projectImage ? project.title : `تصویر پیش‌فرض گلزار — ${project.title}`}
+                className="h-full w-full object-cover"
+              />
+              {!projectImage && (
+                <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-[#1D3250]/75 px-1.5 py-0.5 text-[10px] text-[#FAF8F3]">
+                  <ImageIcon className="h-2.5 w-2.5 shrink-0" />
+                  <span>تصویر پیش‌فرض</span>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#5B6573]">
+                <span className="font-medium text-[#243B5A]">کد {project.code}</span>
+                <span aria-hidden="true">·</span>
+                <span>{project.type}</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    project.status === 'دارای مشکل'
+                      ? 'font-medium text-[#9E3B3B]'
+                      : 'font-medium text-[#243B5A]'
+                  }
+                >
+                  {project.status}
+                </span>
+              </div>
+              <h2 className="mt-1.5 text-lg font-semibold text-[#263448]">{project.title}</h2>
+              <p className="mt-1 text-xs text-[#5B6573]">
+                محل اجرا: {project.location || 'ثبت‌نشده'} · پیمانکار: {project.contractor || 'ثبت‌نشده'}
+                {project.supervisorName ? ` · ناظر: ${project.supervisorName}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('budget', { mode: 'drill' })}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <Wallet className="h-3.5 w-3.5 shrink-0 text-[#243B5A]" />
+              <span>بودجه</span>
+            </button>
+            <button
+              type="button"
+              onClick={exportSingleProjectWord}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0 text-[#243B5A]" />
+              <span>خروجی Word</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingProject(true)}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+            >
+              <Edit2 className="h-3.5 w-3.5 shrink-0" />
+              <span>ویرایش</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Streamlined Direct Project Dossier Action Bar */}
+        <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3">
+          <div className="mb-2 text-[11px] font-semibold text-[#5B6573]">
+            اقدامات مستقیم روی این پرونده پروژه
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
+            <button
+              type="button"
+              onClick={() => {
+                handleSelectTab('minutes');
+                setAutoOpenStatementKey((k) => k + 1);
+              }}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>تهیه صورت‌وضعیت</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onNavigate('documents', {
+                  subTab: 'forms',
+                  formTemplateId: 'ref_form_delivery_minutes',
+                  formProjectId: project.id,
+                  openFormNew: true,
+                  mode: 'drill',
+                })
+              }
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#B99A62] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#F2EEE6] cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5 text-[#9A742B]" />
+              <span>فرم تحویل خدمات و کالا (FRM-TF-02)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openQuickDocModal('نامه صادره')}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <FilePlus2 className="h-3.5 w-3.5 text-[#243B5A]" />
+              <span>ثبت نامه / صورت‌جلسه / سند</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickActionOpen(true)}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#243B5A]" />
+              <span>ثبت اقدام / گزارش بازدید</span>
+            </button>
+          </div>
+        </div>
+
+        {exportFeedback && (
+          <div
+            role={exportFeedback.kind === 'error' ? 'alert' : 'status'}
+            className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+              exportFeedback.kind === 'error'
+                ? 'border-[#D8B4B4] bg-[#FBF1F1] text-[#9E3B3B]'
+                : 'border-[#C6D5C4] bg-[#E7ECE6] text-[#263448]'
+            }`}
+          >
+            {exportFeedback.message}
+          </div>
+        )}
+
+        {/* Unified Live Word-by-Word Dossier Search Bar */}
+        <div className="space-y-2 border-t border-[#E8E5DE] pt-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute right-3 top-2.5 h-4 w-4 text-[#788290]" />
+            <input
+              type="search"
+              value={dossierSearch}
+              onChange={(e) => setDossierSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && dossierSearch) setDossierSearch('');
+              }}
+              placeholder="جست‌وجوی بلادرنگ کلمه‌به‌کلمه در کل این پرونده (مراحل، اقدامات، الحاقیه‌ها، صورت‌وضعیت‌ها، فرم‌ها، شماره نامه‌ها، اشخاص و پیوست‌ها)..."
+              aria-label="جست‌وجوی بلادرنگ در پرونده پروژه"
+              className="h-9 w-full rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] pr-9 pl-9 text-xs text-[#263448] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
+            />
+            {dossierSearch && (
+              <button
+                type="button"
+                onClick={() => setDossierSearch('')}
+                className="absolute left-2 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-[#788290] hover:bg-[#E8E5DE] hover:text-[#243B5A] cursor-pointer"
+                title="پاک کردن جست‌وجوی پرونده"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {activeDossierQuery && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] px-3 py-2 text-[11px]">
+              <span className="font-semibold text-[#1D3250] ml-1">نتایج بلادرنگ در این پرونده:</span>
+              {(
+                [
+                  { target: 'stages' as ProjectDetailTab, label: 'مراحل', count: filteredStages.length },
+                  { target: 'actions' as ProjectDetailTab, label: 'اقدامات', count: filteredActions.length },
+                  {
+                    target: 'contracts' as ProjectDetailTab,
+                    label: 'قرارداد و الحاقیه',
+                    count: filteredAmendments.length + contractDocsMatchingCount,
+                  },
+                  {
+                    target: 'minutes' as ProjectDetailTab,
+                    label: 'صورت‌وضعیت و فرم‌ها',
+                    count: filteredStatementsCount + filteredForms.length + minutesDocsMatchingCount,
+                  },
+                  {
+                    target: 'correspondence' as ProjectDetailTab,
+                    label: 'مکاتبات',
+                    count: correspondenceMatchingCount,
+                  },
+                  {
+                    target: 'attachments' as ProjectDetailTab,
+                    label: 'پیوست‌ها',
+                    count: filteredAttachments.length,
+                  },
+                ]
+              ).map((chip) => (
+                <button
+                  key={chip.target}
+                  type="button"
+                  onClick={() => handleSelectTab(chip.target)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 transition-colors cursor-pointer ${
+                    chip.count > 0
+                      ? 'border-[#243B5A] bg-[#FFFFFF] font-semibold text-[#1D3250] hover:bg-[#E5EBF2]'
+                      : 'border-[#D7DFEA] bg-[#F7F9FC] text-[#8B95A3]'
+                  }`}
+                >
+                  <span>{chip.label}:</span>
+                  <span className="tabular-nums">{toPersianDigits(chip.count)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Organized 5-Group Primary Dossier Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 border-t border-[#E8E5DE] pt-3 sm:grid-cols-3 lg:grid-cols-5">
+          {primaryTabs.map((t) => {
+            const isActive = t.matchTabs.includes(tab);
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => handleSelectTab(t.key)}
+                className={`inline-flex h-9 items-center justify-center rounded-xl px-3 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A] shadow-[0_1px_2px_rgba(29,50,80,0.06)]'
+                    : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#F2EEE6] hover:text-[#263448]'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Tab Content */}
+      <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
+        {tab === 'overview' && (
+          <div className="space-y-6">
+            <ProjectImageUploader
+              projectTitle={project.title}
+              currentImage={projectImage}
+              onSaveImage={async (processed) => {
+                await store.saveProjectImage(project.id, project.title, {
+                  fileName: processed.fileName,
+                  mimeType: processed.mimeType,
+                  sizeBytes: processed.sizeBytes,
+                  dataUrl: processed.dataUrl,
+                });
+              }}
+              onDeleteImage={async () => {
+                await store.deleteProjectImage(project.id, project.title);
+              }}
+            />
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {[
+                { label: 'حوزه / معاونت متولی', val: project.responsibleDepartment || '—' },
+                { label: 'کارفرما / واحدهای مرتبط', val: `${project.client || '—'}${project.relatedUnits ? ` (${project.relatedUnits})` : ''}` },
+                { label: 'پیمانکار / نماینده پیمانکار', val: `${project.contractor || '—'}${project.contractorRepName ? ` · نماینده: ${project.contractorRepName}` : ''}` },
+                { label: 'ناظر / مشاور پروژه', val: `${project.supervisorName || '—'} / ${project.consultantName || '—'}` },
+                { label: 'مسئول پیگیری و تماس', val: `${project.followUpOwner || '—'}${project.contactPhone ? ` (${project.contactPhone})` : ''}` },
+                { label: 'محدوده و شرح خدمات', val: project.serviceScope || '—' },
+                { label: 'شماره و تاریخ قرارداد', val: `${project.contractNumber || '—'} · ${formatJalaliDate(project.contractDate)}` },
+                { label: 'مبلغ اولیه / اصلاح‌شده قرارداد (ریال)', val: `${formatProjectAmount(contractSummary.initialContractAmount)} / ${formatProjectAmount(contractSummary.modifiedContractAmount)}` },
+                { label: 'مدت و ابلاغ قرارداد', val: `${project.contractDuration || '—'} · ابلاغ ${formatJalaliDate(project.notificationDate)}` },
+                { label: 'برنامه زمانی پروژه', val: `${formatJalaliDate(project.plannedStartDate)} تا ${formatJalaliDate(project.plannedEndDate)}` },
+                { label: 'کد بودجه، سال مالی و منبع اعتبار', val: [budget?.budgetCode || project.budgetCode, budget?.fiscalYear || project.fiscalYear, budget?.fundingSource || project.fundingSource].filter(Boolean).join(' · ') || '—' },
+                { label: 'دستور مدیرعامل و پیشرفت فیزیکی', val: `${project.ceoOrderNumber || '—'} (${formatJalaliDate(project.ceoOrderDate)}) · ${toPersianDigits(project.physicalProgress)}٪` },
+              ].map((item) => (
+                <div key={item.label} className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3.5">
+                  <div className="text-xs text-[#788290]">{item.label}</div>
+                  <div className="mt-1 text-sm font-medium text-[#263448] tabular-nums">
+                    {item.val}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Unified Project Financial Ledger Cards */}
+            <div className="border-t border-[#E8E5DE] pt-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#243B5A]">
+                  دفتر کل مالی یکپارچه پروژه <span className="font-normal text-[#5B6573]">(ارقام به ریال)</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('budget', { mode: 'drill' })}
+                  className="text-xs font-medium text-[#354F73] hover:underline cursor-pointer"
+                >
+                  مدیریت کامل در بخش بودجه و اعتبارات
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 tabular-nums">
+                <div className="rounded-lg border border-[#E8E5DE] bg-[#F2EEE6] p-3">
+                  <div className="text-xs text-[#5B6573]">قرارداد اصلاح‌شده</div>
+                  <div className="mt-1 text-sm font-semibold text-[#243B5A]">
+                    {formatProjectAmount(contractSummary.modifiedContractAmount)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#788290]">
+                    {contractSummary.has25PercentAuthorization
+                      ? `سقف با مجوز ۲۵٪: ${formatProjectAmount(contractSummary.authorizedCeilingAmount)}`
+                      : `سقف مجاز بدون مجوز ۲۵٪: ${formatProjectAmount(contractSummary.authorizedCeilingAmount)}`}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
+                  <div className="text-xs text-[#5B6573]">صورت‌وضعیت‌های تأییدشده vs در انتظار</div>
+                  <div className="mt-1 text-sm font-semibold text-[#2D6A4F]">
+                    {formatProjectAmount(ledger.approvedPayableTotal)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#785616]">
+                    در انتظار بررسی/نقص: {formatProjectAmount(ledger.unapprovedSubmittedAmount)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#C6D5C4] bg-[#E7ECE6] p-3">
+                  <div className="text-xs text-[#5B6573]">پرداخت قطعی با سند</div>
+                  <div className="mt-1 text-sm font-semibold text-[#1E4D38]">
+                    {formatProjectAmount(ledger.confirmedPaidTotal)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#5B6573]">
+                    تأمین اعتبار: {formatProjectAmount(ledger.fundedCredit)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#D4B46A] bg-[#FDF6E3] p-3">
+                  <div className="text-xs text-[#785616]">مانده طلب قطعی پیمانکار</div>
+                  <div className="mt-1 text-sm font-bold text-[#785616]">
+                    {formatProjectAmount(ledger.confirmedContractorPayableBalance)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#785616]">
+                    صرفاً از صورت‌وضعیت‌های تأییدشده
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#CAD6E6] bg-[#E5EBF2] p-3">
+                  <div className="text-xs text-[#5B6573]">مانده اعتبار قابل استفاده</div>
+                  <div className="mt-1 text-sm font-semibold text-[#243B5A]">
+                    {formatProjectAmount(ledger.usableRemainingCredit)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#5B6573]">
+                    تخصیص: {formatProjectAmount(ledger.allocatedCredit)}
+                  </div>
+                </div>
+              </div>
+
+              {(ledger.unvoucheredPaymentsTotal > 0 || ledger.creditOverrunWarning) && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {ledger.unvoucheredPaymentsTotal > 0 &&
+                      `پرداخت‌های بدون شماره سند معتبر (${formatProjectAmount(ledger.unvoucheredPaymentsTotal)} ریال) در جمع پرداخت قطعی منظور نشده‌اند. `}
+                    {ledger.creditOverrunWarning &&
+                      'هشدار: تعهدات یا پرداخت‌های تأییدشده از سقف اعتبار مصوب/تخصیص فراتر رفته است.'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {project.latestActionSummary && (
+              <div className="border-t border-[#E8E5DE] pt-4">
+                <h3 className="text-sm font-semibold text-[#243B5A]">خلاصه آخرین اقدام</h3>
+                <p className="mt-1.5 text-sm leading-6 text-[#263448]">{project.latestActionSummary}</p>
+              </div>
+            )}
+
+            <div className="border-t border-[#E8E5DE] pt-4">
+              <h3 className="text-sm font-semibold text-[#243B5A]">توضیحات و سوابق</h3>
+              <p className="mt-2 text-sm leading-7 text-[#5B6573]">
+                {project.description || 'توضیحی ثبت نشده است.'}
+              </p>
+            </div>
+
+            {projectForms.length > 0 && (
+              <div className="border-t border-[#E8E5DE] pt-4">
+                <h3 className="text-sm font-semibold text-[#243B5A]">
+                  فرم‌های سازمانی مرتبط ({toPersianDigits(projectForms.length)})
+                </h3>
+                <div className="mt-2 divide-y divide-[#E8E5DE] rounded-lg border border-[#E2DDD2]">
+                  {projectForms.map((f) => (
+                    <div key={f.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
+                      <span className="font-medium text-[#263448]">{f.templateTitle}</span>
+                      <span className="text-[#5B6573]">
+                        شماره {f.submissionNumber} · {formatJalaliDate(f.submissionDate)} · {f.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Sub-Switcher for Stages & Actions Group */}
+        {(tab === 'stages' || tab === 'actions') && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-[#ECE7DC] pb-3">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('stages')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                tab === 'stages'
+                  ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
+                  : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#EFECE4]'
+              }`}
+            >
+              جدول مراحل اجرایی ({toPersianDigits(project.stages.length)})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('actions')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                tab === 'actions'
+                  ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
+                  : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#EFECE4]'
+              }`}
+            >
+              اقدامات و پیگیری‌ها ({toPersianDigits(projectActions.length)})
+            </button>
+          </div>
+        )}
+
+        {/* Sub-Switcher for Correspondence & Attachments Group */}
+        {(tab === 'correspondence' || tab === 'attachments') && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-[#ECE7DC] pb-3">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('correspondence')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                tab === 'correspondence'
+                  ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
+                  : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#EFECE4]'
+              }`}
+            >
+              نامه‌ها و مکاتبات ({toPersianDigits(correspondenceDocsCount)})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('attachments')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                tab === 'attachments'
+                  ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
+                  : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#EFECE4]'
+              }`}
+            >
+              آرشیو فایل‌ها و پیوست‌ها ({toPersianDigits(projectAttachments.length)})
+            </button>
+          </div>
+        )}
+
+        {/* Fixed Project Execution Stages Table with Schedule Fields & History */}
+        {tab === 'stages' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-[#E2DDD2] bg-[#F2EEE6] p-3.5 space-y-3">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#243B5A]">
+                    جدول مراحل اجرایی و زمان‌بندی پروژه ({project.type})
+                  </h3>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={stageSelectKey}
+                    onChange={(e) => setStageSelectKey(e.target.value)}
+                    className="max-w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#263448] focus:border-[#243B5A] focus:outline-none"
+                    aria-label="انتخاب مستقیم مرحله اجرایی"
+                  >
+                    <option value="همه">همه مراحل ({toPersianDigits(project.stages.length)})</option>
+                    {project.stages.map((st, idx) => (
+                      <option key={st.id} value={st.id}>
+                        {toPersianDigits(idx + 1)}. {st.title}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={stageFilter}
+                    onChange={(e) => setStageFilter(e.target.value as StageFilterMode)}
+                    className="rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#263448] focus:border-[#243B5A] focus:outline-none"
+                    aria-label="فیلتر وضعیت مراحل"
+                  >
+                    <option value="همه">فیلتر: همه وضعیت‌ها</option>
+                    <option value="فعال">فقط مراحل فعال</option>
+                    <option value="انجام‌شده">انجام‌شده</option>
+                    <option value="در حال انجام">در حال انجام</option>
+                    <option value="انجام‌نشده">انجام‌نشده</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowScheduleHistory((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span>
+                      تاریخچه تغییرات ({toPersianDigits(project.scheduleHistory?.length ?? 0)})
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-[#E2DDD2] pt-2.5">
+                <input
+                  type="text"
+                  value={newStageTitle}
+                  onChange={(e) => setNewStageTitle(e.target.value)}
+                  placeholder="افزودن مرحله اختصاصی جدید به این پروژه..."
+                  className="flex-1 min-w-[200px] rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#263448] focus:border-[#243B5A] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={addCustomStage}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 py-1.5 text-xs text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>افزودن مرحله</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="w-full overflow-x-auto rounded-lg border border-[#E2DDD2]">
+              <table className="w-full min-w-[1200px] border-collapse text-right text-xs">
+                <thead>
+                  <tr className="border-b border-[#E2DDD2] bg-[#FAF8F3] text-[#5B6573]">
+                    <th className="sticky right-0 z-10 w-[220px] min-w-[190px] border-l border-[#E2DDD2] bg-[#FAF8F3] px-3.5 py-3 font-semibold text-[#243B5A]">
+                      مرحله اجرایی
+                    </th>
+                    <th className="w-[56px] px-2 py-3 text-center font-medium">فعال</th>
+                    <th className="w-[130px] px-2 py-3 font-medium">وضعیت اجرا</th>
+                    <th className="w-[140px] px-2 py-3 font-medium">شروع</th>
+                    <th className="w-[140px] px-2 py-3 font-medium">پایان برنامه‌ای</th>
+                    <th className="w-[140px] px-2 py-3 font-medium">اتمام واقعی</th>
+                    <th className="w-[135px] px-2 py-3 font-medium">مسئول</th>
+                    <th className="w-[75px] px-2 py-3 font-medium">پیشرفت٪</th>
+                    <th className="w-[75px] px-2 py-3 font-medium">تاخیر(روز)</th>
+                    <th className="min-w-[160px] px-2 py-3 font-medium">علت تاخیر</th>
+                    <th className="min-w-[160px] px-2 py-3 font-medium">اقدام جبرانی / یادداشت</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E8E5DE]">
+                  {filteredStages.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="p-6 text-center text-[#788290]">
+                        مرحله‌ای با فیلتر انتخاب‌شده یافت نشد.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredStages.map((st) => {
+                      const originalIndex = project.stages.findIndex((x) => x.id === st.id);
+                      return (
+                        <tr
+                          key={st.id}
+                          className={st.enabled ? 'bg-[#FFFFFF] hover:bg-[#FAF8F3]' : 'bg-[#FAF8F3] opacity-65'}
+                        >
+                          <td className="sticky right-0 z-10 border-l border-[#E2DDD2] bg-inherit px-3.5 py-3 font-medium text-[#263448]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                {toPersianDigits(originalIndex + 1)}. {st.title}
+                              </span>
+                              {st.enabled && st.status === 'انجام‌شده' && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#4F7765]" />
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2 py-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={st.enabled}
+                              onChange={(e) => updateStage(st.id, { enabled: e.target.checked })}
+                              className="h-4 w-4 accent-[#243B5A] cursor-pointer"
+                              aria-label={`فعال بودن مرحله ${st.title}`}
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <select
+                              disabled={!st.enabled}
+                              value={st.status}
+                              onChange={(e) => {
+                                const nextStatus = e.target.value as ProjectStage['status'];
+                                updateStage(st.id, {
+                                  status: nextStatus,
+                                  progressPercent:
+                                    nextStatus === 'انجام‌شده'
+                                      ? 100
+                                      : st.progressPercent,
+                                  completedDate:
+                                    nextStatus === 'انجام‌شده'
+                                      ? st.completedDate || todayIsoDate()
+                                      : st.completedDate,
+                                });
+                              }}
+                              className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2 py-1.5 text-xs text-[#263448] disabled:opacity-50"
+                            >
+                              <option value="انجام‌نشده">انجام‌نشده</option>
+                              <option value="در حال انجام">در حال انجام</option>
+                              <option value="انجام‌شده">انجام‌شده</option>
+                            </select>
+                          </td>
+                          <td className="px-2 py-3">
+                            <JalaliDateInput
+                              disabled={!st.enabled}
+                              value={st.startDate ?? ''}
+                              onChange={(val) => updateStage(st.id, { startDate: val })}
+                              compact
+                              placeholder="شروع"
+                              ariaLabel={`تاریخ شروع ${st.title}`}
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <JalaliDateInput
+                              disabled={!st.enabled}
+                              value={st.plannedEndDate ?? ''}
+                              onChange={(val) => updateStage(st.id, { plannedEndDate: val })}
+                              compact
+                              placeholder="برنامه‌ای"
+                              ariaLabel={`تاریخ پایان برنامه‌ای ${st.title}`}
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <JalaliDateInput
+                              disabled={!st.enabled}
+                              value={st.completedDate ?? ''}
+                              onChange={(val) => updateStage(st.id, { completedDate: val })}
+                              compact
+                              placeholder="انجام واقعی"
+                              ariaLabel={`تاریخ انجام مرحله ${st.title}`}
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <input
+                              type="text"
+                              disabled={!st.enabled}
+                              value={st.responsibleName ?? ''}
+                              onChange={(e) => updateStage(st.id, { responsibleName: e.target.value })}
+                              placeholder="نام مسئول..."
+                              className="w-full rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1.5 text-xs disabled:opacity-50"
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <CleanNumericInput
+                              compact
+                              min={0}
+                              max={100}
+                              unitLabel="درصد"
+                              disabled={!st.enabled}
+                              value={st.progressPercent}
+                              onValueChange={(num) =>
+                                updateStage(st.id, {
+                                  progressPercent: num,
+                                })
+                              }
+                              className="w-full rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1.5 text-xs disabled:opacity-50"
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <CleanNumericInput
+                              compact
+                              min={0}
+                              unitLabel="روز"
+                              disabled={!st.enabled}
+                              value={st.delayDays}
+                              onValueChange={(num) =>
+                                updateStage(st.id, {
+                                  delayDays: num,
+                                })
+                              }
+                              className="w-full rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1.5 text-xs disabled:opacity-50"
+                            />
+                          </td>
+                          <td className="px-2 py-3">
+                            <input
+                              type="text"
+                              disabled={!st.enabled}
+                              value={st.delayReason ?? ''}
+                              onChange={(e) => updateStage(st.id, { delayReason: e.target.value })}
+                              placeholder="علت تاخیر..."
+                              className="w-full rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1.5 text-xs disabled:opacity-50"
+                            />
+                          </td>
+                          <td className="px-2 py-3 space-y-1">
+                            <input
+                              type="text"
+                              disabled={!st.enabled}
+                              value={st.correctiveAction ?? ''}
+                              onChange={(e) => updateStage(st.id, { correctiveAction: e.target.value })}
+                              placeholder="اقدام جبرانی..."
+                              className="w-full rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1 text-xs disabled:opacity-50"
+                            />
+                            <input
+                              type="text"
+                              disabled={!st.enabled}
+                              value={st.notes ?? ''}
+                              onChange={(e) => updateStage(st.id, { notes: e.target.value })}
+                              placeholder="یادداشت مرحله..."
+                              className="w-full rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1 text-xs disabled:opacity-50"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {showScheduleHistory && (
+              <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 space-y-2.5">
+                <div className="text-xs font-semibold text-[#243B5A]">
+                  تاریخچه تغییرات برنامه زمانی و مراحل پروژه
+                </div>
+                {(project.scheduleHistory ?? []).length === 0 ? (
+                  <div className="text-xs text-[#788290]">هنوز تغییری ثبت نشده است.</div>
+                ) : (
+                  <div className="divide-y divide-[#E2DDD2] rounded-lg border border-[#E2DDD2] bg-[#FFFFFF]">
+                    {[...(project.scheduleHistory ?? [])].reverse().map((entry) => (
+                      <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                        <div>
+                          <span className="font-medium text-[#243B5A]">{entry.stageTitle}</span> ·{' '}
+                          <span className="text-[#5B6573]">{entry.fieldChanged}:</span>{' '}
+                          <span className="tabular-nums">{entry.previousValue} → {entry.newValue}</span>
+                        </div>
+                        <span className="text-[11px] tabular-nums text-[#788290]">
+                          {formatJalaliDateTime(entry.timestamp)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Contracts + Contract Amendments Management */}
+        {tab === 'contracts' && (
+          <div className="space-y-6">
+            <div className="rounded-xl border border-[#D4CEBF] bg-[#FAF8F3] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#243B5A]">
+                    مدیریت الحاقیه‌ها، افزایش/کاهش مبلغ و تمدید مدت قرارداد
+                  </h3>
+                  <p className="text-[11px] text-[#5B6573]">
+                    مبلغ اولیه قرارداد ثابت باقی می‌ماند و الحاقیه‌های مصوب مبلغ اصلاح‌شده قرارداد را محاسبه می‌کنند.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 text-xs tabular-nums">
+                <div className="rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] p-2.5">
+                  <div className="text-[11px] text-[#788290]">مبلغ اولیه قرارداد</div>
+                  <div className="mt-0.5 font-semibold text-[#243B5A]">
+                    {formatProjectAmount(contractSummary.initialContractAmount)} ریال
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] p-2.5">
+                  <div className="text-[11px] text-[#788290]">جمع الحاقیه‌های مصوب</div>
+                  <div className="mt-0.5 font-semibold text-[#243B5A]">
+                    {formatProjectAmount(contractSummary.approvedAmendmentsAmount)} ریال
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#C6D5C4] bg-[#E7ECE6] p-2.5">
+                  <div className="text-[11px] text-[#2D6A4F]">مبلغ اصلاح‌شده قرارداد</div>
+                  <div className="mt-0.5 font-bold text-[#1E4D38]">
+                    {formatProjectAmount(contractSummary.modifiedContractAmount)} ریال
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] p-2.5">
+                  <div className="text-[11px] text-[#788290]">افزایش مدت مصوب</div>
+                  <div className="mt-0.5 font-semibold text-[#243B5A]">
+                    {toPersianDigits(contractSummary.approvedTimeExtensionDays)} روز
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] p-2.5">
+                  <div className="text-[11px] text-[#788290]">
+                    {contractSummary.has25PercentAuthorization
+                      ? 'سقف مجاز (با مجوز ۲۵٪)'
+                      : 'سقف مجاز (بدون مجوز ۲۵٪)'}
+                  </div>
+                  <div className="mt-0.5 font-semibold text-[#243B5A]">
+                    {formatProjectAmount(contractSummary.authorizedCeilingAmount)} ریال
+                  </div>
+                </div>
+              </div>
+
+              {/* Add Amendment Form */}
+              <form onSubmit={handleAddAmendment} className="rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] p-3.5 space-y-3">
+                <div className="text-xs font-semibold text-[#243B5A]">ثبت الحاقیه یا اصلاحیه جدید</div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">عنوان الحاقیه *</label>
+                    <input
+                      type="text"
+                      required
+                      value={amendTitle}
+                      onChange={(e) => setAmendTitle(e.target.value)}
+                      placeholder="مثال: الحاقیه شماره ۱ — افزایش کار"
+                      className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">شماره الحاقیه</label>
+                    <input
+                      type="text"
+                      value={amendNumber}
+                      onChange={(e) => setAmendNumber(e.target.value)}
+                      className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">نوع تغییر</label>
+                    <select
+                      value={amendType}
+                      onChange={(e) => setAmendType(e.target.value as ContractAmendment['type'])}
+                      className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="افزایش">افزایش مبلغ</option>
+                      <option value="کاهش">کاهش مبلغ</option>
+                      <option value="تمدید مدت">تمدید مدت</option>
+                      <option value="اصلاح مشخصات">اصلاح مشخصات</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">تاریخ الحاقیه</label>
+                    <JalaliDateInput
+                      value={amendDate}
+                      onChange={setAmendDate}
+                      compact
+                      ariaLabel="تاریخ الحاقیه"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">مبلغ تغییر (ریال)</label>
+                    <MoneyInput
+                      compact
+                      value={amendAmount}
+                      onValueChange={(_num, cleanStr) => setAmendAmount(cleanStr)}
+                      placeholder=""
+                      className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">افزایش مدت (روز)</label>
+                    <CleanNumericInput
+                      compact
+                      min={0}
+                      unitLabel="روز"
+                      value={amendDays}
+                      onValueChange={(_num, cleanStr) => setAmendDays(cleanStr)}
+                      placeholder=""
+                      className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#5B6573]">سند مبنا / مجوز</label>
+                    <input
+                      type="text"
+                      value={amendBasis}
+                      onChange={(e) => setAmendBasis(e.target.value)}
+                      placeholder="شماره مصوبه یا صورتجلسه"
+                      className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <input
+                    type="text"
+                    value={amendReason}
+                    onChange={(e) => setAmendReason(e.target.value)}
+                    placeholder="علت الحاقیه یا شرح تغییرات..."
+                    className="flex-1 min-w-[220px] rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
+                  />
+                  <label className="flex items-center gap-1.5 text-xs text-[#243B5A] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={amendApproved}
+                      onChange={(e) => setAmendApproved(e.target.checked)}
+                      className="h-4 w-4 accent-[#243B5A]"
+                    />
+                    <span>تصویب و اعمال در مبلغ اصلاح‌شده قرارداد</span>
+                  </label>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 py-1.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>ثبت الحاقیه</span>
+                  </button>
+                </div>
+              </form>
+
+              {filteredAmendments.length > 0 && (
+                <div className="divide-y divide-[#E2DDD2] rounded-lg border border-[#E2DDD2] bg-[#FFFFFF]">
+                  {filteredAmendments.map((am) => (
+                    <div key={am.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-[#243B5A]">
+                          {am.title} {am.amendmentNumber ? `(شماره ${am.amendmentNumber})` : ''} · {am.type}
+                        </div>
+                        <div className="text-[11px] tabular-nums text-[#5B6573]">
+                          تاریخ: {formatJalaliDate(am.date)} · تغییر مبلغ: {formatProjectAmount(am.amountChange)} ریال
+                          {am.timeExtensionDays ? ` · تمدید: ${toPersianDigits(am.timeExtensionDays)} روز` : ''}
+                          {am.basisDocument ? ` · سند مبنا: ${am.basisDocument}` : ''}
+                        </div>
+                        {am.reason && <div className="text-[11px] text-[#788290]">علت: {am.reason}</div>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleAmendmentApproved(am.id)}
+                          className={`rounded border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                            am.approved
+                              ? 'border-[#C6D5C4] bg-[#E7ECE6] text-[#1E4D38]'
+                              : 'border-[#D4B46A] bg-[#FDF6E3] text-[#785616]'
+                          }`}
+                        >
+                          {am.approved ? 'مصوب (تأثیرگذار)' : 'در انتظار تصویب'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveAmendment(am.id)}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#5B6573] hover:border-[#9E3B3B] hover:text-[#9E3B3B] cursor-pointer"
+                          title="حذف الحاقیه"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {renderDocList(
+              ['قرارداد', 'دستورکار'],
+              'هنوز قرارداد یا دستورکاری برای این پروژه ثبت نشده است.'
+            )}
+          </div>
+        )}
+
+        {tab === 'minutes' && (
+          <div className="space-y-5">
+            <ProjectProgressStatementsSection
+              project={project}
+              store={store}
+              autoOpenCreateKey={autoOpenStatementKey}
+              searchQuery={dossierSearch}
+            />
+
+            {/* Completed Organizational Forms for this Project (e.g. Delivery Minutes FRM-TF-02) */}
+            <div className="space-y-2.5 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-[#243B5A]">
+                  فرم‌های رسمی تکمیل‌شده این پروژه ({toPersianDigits(filteredForms.length)})
+                </h4>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate('documents', {
+                      subTab: 'forms',
+                      formTemplateId: 'ref_form_delivery_minutes',
+                      formProjectId: project.id,
+                      openFormNew: true,
+                      mode: 'drill',
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#B99A62] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#243B5A] hover:bg-[#F2EEE6] cursor-pointer"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-[#9A742B]" />
+                  <span>تکمیل فرم تحویل خدمات/کالا</span>
+                </button>
+              </div>
+              {filteredForms.length === 0 ? (
+                <div className="rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] p-4 text-center text-xs text-[#788290]">
+                  {activeDossierQuery
+                    ? `فرم رسمی مطابق با عبارت «${dossierSearch}» یافت نشد.`
+                    : 'هنوز فرم رسمی (مانند صورتجلسه تحویل خدمات و کالا) برای این پروژه تکمیل نشده است.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E8E5DE] rounded-lg border border-[#E2DDD2] bg-[#FFFFFF]">
+                  {filteredForms.map((sub) => {
+                    const subAtts = store.attachments.filter(
+                      (a) =>
+                        a.formSubmissionId === sub.id ||
+                        (sub.attachmentIds ?? []).includes(a.id)
+                    );
+                    return (
+                      <div
+                        key={sub.id}
+                        className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-[#263448]">{sub.templateTitle}</span>
+                            {sub.systemDocumentNumber && (
+                              <span
+                                dir="ltr"
+                                className="rounded border border-[#CAD6E6] bg-[#EEF3F9] px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-[#1D3250]"
+                              >
+                                {toPersianDigits(sub.systemDocumentNumber)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#5B6573]">
+                            شماره فرم: {sub.submissionNumber || '—'} · تاریخ{' '}
+                            {formatJalaliDate(sub.submissionDate)} · {sub.status}
+                            {subAtts.length > 0
+                              ? ` · ${toPersianDigits(subAtts.length)} فایل پیوست`
+                              : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onNavigate('documents', {
+                              subTab: 'forms',
+                              formTemplateId: sub.templateId,
+                              formProjectId: project.id,
+                              mode: 'drill',
+                            })
+                          }
+                          className="rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                        >
+                          مشاهده در فرم‌ساز
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-[#5B6573]">
+                بایگانی صورتجلسات و اسناد ثبت‌شده این پروژه
+              </h4>
+              {renderDocList(
+                ['صورتجلسه', 'صورت‌وضعیت'],
+                'هنوز صورتجلسه یا سند صورت‌وضعیتی در بایگانی این پروژه ثبت نشده است.',
+                ['صورتجلسه']
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'correspondence' &&
+          renderDocList(
+            ['نامه وارده', 'نامه صادره', 'مکاتبه داخلی', 'پیوست'],
+            'هنوز مکاتبه‌ای برای این پروژه ثبت نشده است.',
+            ['نامه وارده', 'نامه صادره', 'مکاتبه داخلی']
+          )}
+
+        {tab === 'actions' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#243B5A]">اقدامات و پیگیری‌های این پروژه</h3>
+              <button
+                type="button"
+                onClick={() => setQuickActionOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 py-1.5 text-xs text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>ثبت اقدام برای این پروژه</span>
+              </button>
+            </div>
+            {filteredActions.length === 0 ? (
+              <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-6 text-center text-sm text-[#788290]">
+                {activeDossierQuery
+                  ? `اقدامی مطابق با عبارت «${dossierSearch}» یافت نشد.`
+                  : 'اقدامی به این پروژه متصل نشده است.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E8E5DE] rounded-lg border border-[#E2DDD2]">
+                {filteredActions.map((a) => (
+                  <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+                    <div>
+                      <div className="text-sm font-medium text-[#263448]">{a.title}</div>
+                      {a.description && (
+                        <div className="mt-0.5 text-xs text-[#5B6573]">{a.description}</div>
+                      )}
+                      <div className="mt-1 text-xs text-[#5B6573]">
+                        ثبت: {formatJalaliDate(a.registeredDate)} · اولویت: {a.priority} · وضعیت: {a.status} · مهلت:{' '}
+                        {a.dueDate ? formatJalaliDate(a.dueDate) : 'تعیین‌نشده'}
+                      </div>
+                      {a.followUpResult && (
+                        <div className="mt-1 text-xs text-[#243B5A]">
+                          نتیجه پیگیری: {a.followUpResult}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Attachments with Full Document Metadata, Filters & Linking Without Duplicate Blobs */}
+        {tab === 'attachments' && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#243B5A]">
+                    بارگذاری و شناسنامه‌دار کردن فایل‌های پیوست پرونده
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#5B6573]">
+                    فرمت‌های مجاز: تصویر، PDF، Word، Excel و سایر فایل‌ها (ذخیره‌سازی محلی بدون تکرار فایل)
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>افزودن فایل پیوست</span>
+                  <input
+                    type="file"
+                    multiple
+                    onChange={handleAttachmentUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 text-xs">
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">نوع سند</label>
+                  <input
+                    type="text"
+                    value={upDocType}
+                    onChange={(e) => setUpDocType(e.target.value)}
+                    placeholder="مثال: نامه پیمانکار، ریز متره، صورتجلسه"
+                    className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">شماره سند</label>
+                  <input
+                    type="text"
+                    value={upDocNumber}
+                    onChange={(e) => setUpDocNumber(e.target.value)}
+                    className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">تاریخ سند</label>
+                  <JalaliDateInput value={upDocDate} onChange={setUpDocDate} compact ariaLabel="تاریخ سند پیوست" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">تاریخ دریافت</label>
+                  <JalaliDateInput value={upReceivedDate} onChange={setUpReceivedDate} compact ariaLabel="تاریخ دریافت پیوست" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">ارسال‌کننده / مرجع صادرکننده</label>
+                  <input
+                    type="text"
+                    value={upSender}
+                    onChange={(e) => setUpSender(e.target.value)}
+                    className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">وضعیت بررسی</label>
+                  <select
+                    value={upReviewStatus}
+                    onChange={(e) =>
+                      setUpReviewStatus(e.target.value as NonNullable<AttachmentRecord['reviewStatus']>)
+                    }
+                    className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="در انتظار بررسی">در انتظار بررسی</option>
+                    <option value="تأییدشده">تأییدشده</option>
+                    <option value="نیازمند اصلاح">نیازمند اصلاح</option>
+                    <option value="بایگانی‌شده">بایگانی‌شده</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">اتصال به صورت‌وضعیت</label>
+                  <select
+                    value={upStatementId}
+                    onChange={(e) => setUpStatementId(e.target.value)}
+                    className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">بدون اتصال خاص به صورت‌وضعیت</option>
+                    {projectStatements.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        صورت‌وضعیت شماره {toPersianDigits(st.statementNumber)} ({st.statementType})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#5B6573]">توضیحات</label>
+                  <input
+                    type="text"
+                    value={upNotes}
+                    onChange={(e) => setUpNotes(e.target.value)}
+                    className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              {unlinkedGlobalAttachments.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-[#E2DDD2] pt-2.5 text-xs">
+                  <Link2 className="h-3.5 w-3.5 text-[#243B5A]" />
+                  <span className="text-[#5B6573]">اتصال فایل موجود در حافظه به این پروژه (بدون تکرار):</span>
+                  <select
+                    value={linkExistingAttId}
+                    onChange={(e) => setLinkExistingAttId(e.target.value)}
+                    className="rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-1 text-xs"
+                  >
+                    <option value="">انتخاب فایل موجود...</option>
+                    {unlinkedGlobalAttachments.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.fileName} ({formatFileSize(a.size)})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!linkExistingAttId}
+                    onClick={() => void handleLinkExistingToProject()}
+                    className="rounded border border-[#243B5A] bg-[#FFFFFF] px-3 py-1 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer"
+                  >
+                    اتصال به پرونده
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Filters */}
+            {projectAttachments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={attFilterType}
+                  onChange={(e) => setAttFilterType(e.target.value)}
+                  className="rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-1.5 text-xs"
+                >
+                  {attTypes.map((t) => (
+                    <option key={t} value={t}>
+                      نوع سند: {t}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={attLinkFilter}
+                  onChange={(e) =>
+                    setAttLinkFilter(e.target.value as 'همه' | 'صورت‌وضعیت' | 'بدون‌صورت‌وضعیت')
+                  }
+                  className="rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-1.5 text-xs"
+                >
+                  <option value="همه">همه پیوست‌ها</option>
+                  <option value="صورت‌وضعیت">فقط متصل به صورت‌وضعیت</option>
+                  <option value="بدون‌صورت‌وضعیت">فقط پیوست‌های عمومی پرونده</option>
+                </select>
+              </div>
+            )}
+
+            {filteredAttachments.length === 0 ? (
+              <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-6 text-center text-sm text-[#788290]">
+                فایل پیوستی با این شرایط یافت نشد.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E8E5DE] rounded-lg border border-[#E2DDD2]">
+                {filteredAttachments.map((att) => {
+                  const linkedStmt = att.statementId
+                    ? projectStatements.find((s) => s.id === att.statementId)
+                    : undefined;
+                  return (
+                    <div key={att.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="truncate text-sm font-medium text-[#263448]">{att.fileName}</div>
+                        <div className="text-xs text-[#788290]">
+                          {att.documentType || 'سند عمومی'}
+                          {att.documentNumber ? ` · شماره ${att.documentNumber}` : ''}
+                          {att.documentDate ? ` · تاریخ ${formatJalaliDate(att.documentDate)}` : ''}
+                          {att.senderOrIssuer ? ` · مرجع: ${att.senderOrIssuer}` : ''}
+                          {att.reviewStatus ? ` · ${att.reviewStatus}` : ''}
+                          {linkedStmt ? ` · متصل به ص‌وض ${toPersianDigits(linkedStmt.statementNumber)}` : ''}
+                          {` · ${formatFileSize(att.size)}`}
+                        </div>
+                        {att.notes && <div className="text-[11px] text-[#5B6573]">{att.notes}</div>}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setEditingAttMeta(att)}
+                          className="inline-flex items-center gap-1 rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1 text-xs text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                          <span>مشخصات / اتصال</span>
+                        </button>
+                        {canPreviewAttachment(att) && (
+                          <button
+                            type="button"
+                            onClick={() => openAttachmentPreview(att, filteredAttachments)}
+                            className="inline-flex items-center gap-1 rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1 text-xs text-[#263448] hover:bg-[#E5EBF2] cursor-pointer"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>مشاهده</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => downloadAttachment(att)}
+                          className="inline-flex items-center gap-1 rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1 text-xs text-[#263448] hover:bg-[#E5EBF2] cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>دریافت</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingAtt(att)}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#5B6573] hover:border-[#9E3B3B] hover:text-[#9E3B3B] cursor-pointer"
+                          title="حذف پیوست"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {editingProject && (
+        <ProjectFormModal
+          initial={project}
+          processTemplates={store.settings.processTemplates}
+          deviceId={store.settings.deviceId}
+          people={store.people}
+          onEnsurePerson={store.findOrCreatePerson}
+          onSave={async (proj, isNew) => {
+            await store.saveProject(proj, isNew);
+          }}
+          onClose={() => setEditingProject(false)}
+        />
+      )}
+
+      {editingAttMeta && (
+        <FloatingWindow
+          title={`ویرایش مشخصات و اتصال پیوست: ${editingAttMeta.fileName}`}
+          onClose={() => setEditingAttMeta(null)}
+          width={560}
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await store.linkExistingAttachment(editingAttMeta.id, {
+                documentType: editingAttMeta.documentType,
+                documentNumber: editingAttMeta.documentNumber,
+                documentDate: editingAttMeta.documentDate,
+                senderOrIssuer: editingAttMeta.senderOrIssuer,
+                receivedDate: editingAttMeta.receivedDate,
+                reviewStatus: editingAttMeta.reviewStatus,
+                statementId: editingAttMeta.statementId || undefined,
+                notes: editingAttMeta.notes,
+              });
+              setEditingAttMeta(null);
+            }}
+            className="space-y-3 text-xs"
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[#5B6573]">نوع سند</label>
+                <input
+                  type="text"
+                  value={editingAttMeta.documentType ?? ''}
+                  onChange={(e) => setEditingAttMeta({ ...editingAttMeta, documentType: e.target.value })}
+                  className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[#5B6573]">شماره سند</label>
+                <input
+                  type="text"
+                  value={editingAttMeta.documentNumber ?? ''}
+                  onChange={(e) => setEditingAttMeta({ ...editingAttMeta, documentNumber: e.target.value })}
+                  className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[#5B6573]">تاریخ سند</label>
+                <JalaliDateInput
+                  value={editingAttMeta.documentDate ?? ''}
+                  onChange={(v) => setEditingAttMeta({ ...editingAttMeta, documentDate: v })}
+                  compact
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[#5B6573]">وضعیت بررسی</label>
+                <select
+                  value={editingAttMeta.reviewStatus ?? 'در انتظار بررسی'}
+                  onChange={(e) =>
+                    setEditingAttMeta({
+                      ...editingAttMeta,
+                      reviewStatus: e.target.value as AttachmentRecord['reviewStatus'],
+                    })
+                  }
+                  className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5"
+                >
+                  <option value="در انتظار بررسی">در انتظار بررسی</option>
+                  <option value="تأییدشده">تأییدشده</option>
+                  <option value="نیازمند اصلاح">نیازمند اصلاح</option>
+                  <option value="بایگانی‌شده">بایگانی‌شده</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[#5B6573]">اتصال به صورت‌وضعیت</label>
+              <select
+                value={editingAttMeta.statementId ?? ''}
+                onChange={(e) => setEditingAttMeta({ ...editingAttMeta, statementId: e.target.value || undefined })}
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5"
+              >
+                <option value="">بدون اتصال به صورت‌وضعیت خاص</option>
+                {projectStatements.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    صورت‌وضعیت شماره {toPersianDigits(st.statementNumber)} ({st.statementType})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[#5B6573]">توضیحات</label>
+              <textarea
+                rows={2}
+                value={editingAttMeta.notes ?? ''}
+                onChange={(e) => setEditingAttMeta({ ...editingAttMeta, notes: e.target.value })}
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 py-1.5"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingAttMeta(null)}
+                className="rounded border border-[#CEC8BA] px-4 py-1.5 text-xs cursor-pointer"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                className="rounded border border-[#243B5A] bg-[#243B5A] px-4 py-1.5 text-xs text-[#FAF8F3] cursor-pointer"
+              >
+                ذخیره مشخصات
+              </button>
+            </div>
+          </form>
+        </FloatingWindow>
+      )}
+
+      {quickDocCat && (
+        <FloatingWindow
+          title={
+            editingQuickDoc
+              ? `ویرایش ${quickDocCat} — پروژه ${project.code}`
+              : `ثبت ${quickDocCat} برای پروژه ${project.code}`
+          }
+          onClose={closeQuickDocModal}
+          width={680}
+        >
+          <form onSubmit={handleQuickDocSubmit} className="space-y-3.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs text-[#5B6573]">نوع سند / مکاتبه</label>
+                <select
+                  value={quickDocCat}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as DocumentCategory;
+                    setQuickDocCat(nextCat);
+                    if (!editingQuickDoc && !docSystemCodeManual) {
+                      setDocSystemNumber(computeQuickDocAutoCode(nextCat));
+                    }
+                  }}
+                  className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+                >
+                  {(
+                    [
+                      'نامه وارده',
+                      'نامه صادره',
+                      'مکاتبه داخلی',
+                      'صورتجلسه',
+                      'قرارداد',
+                      'دستورکار',
+                    ] as DocumentCategory[]
+                  ).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                  {editingQuickDoc?.category === 'پیوست' && (
+                    <option value="پیوست">پیوست</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#5B6573]">تاریخ</label>
+                <JalaliDateInput
+                  value={docDate}
+                  onChange={setDocDate}
+                  required
+                  className="rounded border-[#CEC8BA]"
+                  ariaLabel="تاریخ سند شمسی"
+                />
+              </div>
+            </div>
+
+            {/* Dual Document Numbers: Internal App Code (from Project) + External Automation Number */}
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#DCE5F0] bg-[#F5F8FC] p-3 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-1">
+                  <label className="text-xs font-semibold text-[#1D3250]">
+                    شماره ثبت اختصاصی سامانه (خودکار)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocSystemCodeManual(false);
+                      setDocSystemNumber(computeQuickDocAutoCode(quickDocCat, editingQuickDoc?.id));
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[10.5px] text-[#243B5A] hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>تولید مجدد</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={docSystemNumber}
+                  onChange={(e) => {
+                    setDocSystemCodeManual(true);
+                    setDocSystemNumber(e.target.value);
+                  }}
+                  className="w-full rounded border border-[#BAC9DC] bg-[#FFFFFF] px-3 py-1.5 text-right text-xs font-semibold tabular-nums text-[#1D3250] focus:border-[#243B5A] focus:outline-none"
+                />
+                <div className="mt-1 text-[10px] text-[#5B6573]">
+                  ملهم از کد و نوع این پرونده برای جست‌وجو و ردیابی سریع در سامانه
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#5B6573]">
+                  شماره نامه / اتوماسیون اداری (اختیاری)
+                </label>
+                <input
+                  type="text"
+                  value={docNumber}
+                  onChange={(e) => setDocNumber(e.target.value)}
+                  placeholder="شماره روی نامه یا سامانه اتوماسیون..."
+                  className="w-full rounded border border-[#CEC8BA] bg-[#FFFFFF] px-3 py-1.5 text-xs tabular-nums focus:border-[#243B5A] focus:outline-none"
+                />
+                <div className="mt-1 text-[10px] text-[#788290]">
+                  در صورت داشتن شماره اتوماسیون بیرونی اینجا ثبت کنید
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6573]">موضوع *</label>
+              <input
+                type="text"
+                required
+                value={docSubject}
+                onChange={(e) => setDocSubject(e.target.value)}
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6573]">فرستنده / گیرنده / طرف سند</label>
+              <input
+                type="text"
+                value={docParty}
+                onChange={(e) => setDocParty(e.target.value)}
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6573]">شرح و خلاصه</label>
+              <textarea
+                rows={3}
+                value={docSummary}
+                onChange={(e) => setDocSummary(e.target.value)}
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+              />
+            </div>
+
+            {/* Inline Multi-File Attachments Directly Inside Letter/Minute/Document Window */}
+            <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[#243B5A]">
+                    پیوست‌های سند (عکس، Word، Excel، PDF یا هر فایل دیگر)
+                  </div>
+                  <div className="text-[10.5px] text-[#5B6573]">
+                    فایل‌های انتخاب‌شده مستقیماً به همین نامه/سند و آرشیو پروژه الحاق می‌شوند.
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>الحاق فایل پیوست</span>
+                  <input
+                    type="file"
+                    multiple
+                    onChange={(e) => {
+                      const list = e.target.files ? Array.from(e.target.files) : [];
+                      if (list.length > 0) setDocPendingFiles((prev) => [...prev, ...list]);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {(() => {
+                const currentDocAtts = editingQuickDoc
+                  ? store.attachments.filter(
+                      (a) =>
+                        a.documentId === editingQuickDoc.id || docExistingAttIds.includes(a.id)
+                    )
+                  : [];
+                if (currentDocAtts.length === 0 && docPendingFiles.length === 0) {
+                  return (
+                    <div className="text-[11px] text-[#788290]">
+                      هنوز فایلی برای پیوست انتخاب نشده است (اختیاری).
+                    </div>
+                  );
+                }
+                return (
+                  <div className="divide-y divide-[#E2DDD0] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
+                    {currentDocAtts.map((att) => (
+                      <div
+                        key={att.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Paperclip className="h-3.5 w-3.5 shrink-0 text-[#243B5A]" />
+                          <span className="truncate font-medium text-[#263448]">
+                            {att.fileName}
+                          </span>
+                          <span className="text-[10.5px] text-[#788290]">
+                            ({formatFileSize(att.size)})
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {canPreviewAttachment(att) && (
+                            <button
+                              type="button"
+                              onClick={() => openAttachmentPreview(att, currentDocAtts)}
+                              className="rounded p-0.5 text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                              title="مشاهده پیوست"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setDocExistingAttIds((prev) => prev.filter((id) => id !== att.id));
+                              await store.deleteAttachment(att);
+                            }}
+                            className="rounded p-0.5 text-[#9E3B3B] hover:bg-[#FBF1F1] cursor-pointer"
+                            title="حذف پیوست"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {docPendingFiles.map((file, idx) => (
+                      <div
+                        key={`${file.name}-${idx}`}
+                        className="flex items-center justify-between gap-2 bg-[#F5F8FC] px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Paperclip className="h-3.5 w-3.5 shrink-0 text-[#2D6A4F]" />
+                          <span className="truncate font-medium text-[#1D3250]">{file.name}</span>
+                          <span className="text-[10.5px] text-[#2D6A4F]">
+                            ({formatFileSize(file.size)} · جدید)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDocPendingFiles((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="rounded p-0.5 text-[#9E3B3B] hover:bg-[#FBF1F1] cursor-pointer"
+                          title="حذف از فهرست"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeQuickDocModal}
+                className="rounded-lg border border-[#CEC8BA] px-4 py-2 text-xs cursor-pointer"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg border border-[#243B5A] bg-[#243B5A] px-5 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+              >
+                {editingQuickDoc ? 'ذخیره تغییرات سند' : 'ثبت در پرونده'}
+              </button>
+            </div>
+          </form>
+        </FloatingWindow>
+      )}
+
+      {quickActionOpen && (
+        <FloatingWindow
+          title={`ثبت اقدام جدید برای ${project.code}`}
+          onClose={() => setQuickActionOpen(false)}
+          width={560}
+        >
+          <form onSubmit={handleQuickActionSubmit} className="space-y-3.5">
+            {actError && (
+              <div className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">
+                {actError}
+              </div>
+            )}
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6573]">عنوان اقدام *</label>
+              <input
+                type="text"
+                required
+                value={actTitle}
+                onChange={(e) => setActTitle(e.target.value)}
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6573]">شرح اقدام *</label>
+              <textarea
+                rows={3}
+                required
+                value={actDesc}
+                onChange={(e) => setActDesc(e.target.value)}
+                placeholder="شرح تماس، جلسه، بازدید یا پیگیری انجام‌شده..."
+                className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs text-[#5B6573]">تاریخ ثبت *</label>
+                <JalaliDateInput
+                  value={actRegDate}
+                  onChange={setActRegDate}
+                  required
+                  className="rounded border-[#CEC8BA]"
+                  ariaLabel="تاریخ ثبت شمسی"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#5B6573]">مهلت انجام (اختیاری)</label>
+                <JalaliDateInput
+                  value={actDue}
+                  onChange={setActDue}
+                  placeholder="بدون مهلت اجباری"
+                  className="rounded border-[#CEC8BA]"
+                  ariaLabel="مهلت انجام شمسی"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#5B6573]">اولویت</label>
+                <select
+                  value={actPriority}
+                  onChange={(e) => setActPriority(e.target.value as 'فوری' | 'عادی' | 'کم')}
+                  className="w-full rounded border border-[#CEC8BA] bg-[#FAF8F3] px-3 py-2 text-sm"
+                >
+                  <option value="فوری">فوری</option>
+                  <option value="عادی">عادی</option>
+                  <option value="کم">کم</option>
+                </select>
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#E2DDD0] bg-[#FAF8F3] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-[#5B6573]">
+                  پیوست فایل (اختیاری — ثبت بدون پیوست مجاز است)
+                </span>
+                <label className="inline-flex items-center gap-1 rounded border border-[#243B5A] bg-[#FFFFFF] px-2.5 py-1 text-[11px] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer">
+                  <Upload className="h-3 w-3" />
+                  <span>انتخاب فایل</span>
+                  <input
+                    type="file"
+                    multiple
+                    onChange={(e) => {
+                      const list = e.target.files ? Array.from(e.target.files) : [];
+                      if (list.length > 0) setActPendingFiles((prev) => [...prev, ...list]);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {actPendingFiles.length > 0 && (
+                <div className="space-y-1 text-[11px] text-[#263448]">
+                  {actPendingFiles.map((f, i) => (
+                    <div key={`${f.name}-${i}`} className="flex items-center justify-between rounded bg-[#FFFFFF] px-2 py-1 border border-[#E2DDD0]">
+                      <span className="truncate">{f.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setActPendingFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="text-[#B43E3E] hover:underline cursor-pointer"
+                      >
+                        حذف
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setQuickActionOpen(false)}
+                className="rounded border border-[#CEC8BA] px-4 py-2 text-xs cursor-pointer"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                className="rounded border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs text-[#FAF8F3] cursor-pointer"
+              >
+                ثبت اقدام
+              </button>
+            </div>
+          </form>
+        </FloatingWindow>
+      )}
+
+      {previewState && (
+        <AttachmentPreviewModal
+          attachment={previewState.att}
+          siblings={previewState.siblings}
+          onSelectAttachment={(next) =>
+            setPreviewState((prev) => (prev ? { ...prev, att: next } : null))
+          }
+          onDownload={downloadAttachment}
+          onClose={() => setPreviewState(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deletingAtt)}
+        title="حذف فایل پیوست"
+        message={`آیا از حذف فایل «${deletingAtt?.fileName ?? ''}» از حافظه محلی اطمینان دارید؟`}
+        confirmLabel="حذف فایل"
+        danger
+        onCancel={() => setDeletingAtt(null)}
+        onConfirm={async () => {
+          if (deletingAtt) {
+            await store.deleteAttachment(deletingAtt);
+            setDeletingAtt(null);
+          }
+        }}
+      />
+    </div>
+  );
+};

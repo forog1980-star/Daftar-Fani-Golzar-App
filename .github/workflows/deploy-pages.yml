@@ -1,0 +1,83 @@
+name: Deploy Daftar Fani Golzar PWA to GitHub Pages
+
+on:
+  push:
+    branches: ['main']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages-${{ github.ref }}'
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install frozen root dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify D3 transition runtime extension
+        run: bun run test:d3-runtime
+
+      - name: Run type and integrity checks
+        run: |
+          bun run lint
+          bun run test:navigation
+          bun run test:ota-exports
+          bun run test:ota-lifecycle
+          node scripts/verify-network-diagnostics.cjs
+          bun run test:storage-backup
+          bun run test:integrity-dossier
+
+      - name: Build PWA for GitHub Pages
+        env:
+          GITHUB_PAGES: 'true'
+        run: bun run build
+
+      - name: Build Native OTA Bundle (Windows & Android live self-update)
+        env:
+          NATIVE_BUILD: 'true'
+        run: |
+          bun run vite build --outDir dist/native-bundle
+          test -f dist/version.json
+          test -f dist/native-bundle/version.json
+          test -f dist/native-bundle/update-manifest.json
+          node --input-type=module -e "import fs from 'node:fs'; import path from 'node:path'; import { createHash } from 'node:crypto'; const web=JSON.parse(fs.readFileSync('dist/version.json','utf8')); const nat=JSON.parse(fs.readFileSync('dist/native-bundle/version.json','utf8')); const man=JSON.parse(fs.readFileSync('dist/native-bundle/update-manifest.json','utf8')); if(!web.buildId||web.buildId==='dev-local') throw new Error('Invalid web buildId: '+web.buildId); if(web.version!==nat.version||web.version!==man.version) throw new Error('Version mismatch across web and native OTA manifests'); if(web.buildId!==nat.buildId||web.buildId!==man.buildId) throw new Error('BuildId mismatch across web and native OTA manifests'); for(const rel of man.files){ const actual=createHash('sha256').update(fs.readFileSync(path.resolve('dist/native-bundle',rel))).digest('hex'); if(actual!==man.fileHashes?.[rel]) throw new Error('SHA-256 mismatch for '+rel); } console.log('Verified deployment manifests & '+man.files.length+' OTA files for '+web.version+' ('+web.buildId+').');"
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

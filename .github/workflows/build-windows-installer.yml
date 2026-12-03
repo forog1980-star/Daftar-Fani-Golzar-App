@@ -1,0 +1,44 @@
+name: Build Windows Installer (Coordinated OTA Pipeline)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'برچسب نسخه انتشار (مثال: v1.4.2)'
+        required: false
+        default: 'v1.4.2'
+        type: string
+      publish_release:
+        description: 'انتشار نصاب در GitHub Releases پس از Deploy موفق OTA'
+        required: true
+        default: false
+        type: boolean
+      is_prerelease:
+        description: 'انتشار به‌صورت نسخه آزمایشی'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: coordinated-windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  coordinated-release:
+    name: Build Windows, deploy matching OTA, then publish
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      release_tag: ${{ inputs.release_tag }}
+      publish_release: ${{ inputs.publish_release }}
+      is_prerelease: ${{ inputs.is_prerelease }}
+    permissions:
+      contents: write
+      actions: read
+      pages: write
+      id-token: write

@@ -1,0 +1,217 @@
+name: Validate Pull Request
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: TypeScript, navigation tests, and web/OTA builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install locked root dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify navigation history
+        run: bun run test:navigation
+
+      - name: Verify D3 transition runtime extension
+        run: bun run test:d3-runtime
+
+      - name: Verify OTA update, rollback, Windows D:\ policy, Android Scoped Storage/SAF, and export generation
+        run: bun run test:ota-exports
+
+      - name: Verify persisted OTA activation and rollback lifecycle
+        run: bun run test:ota-lifecycle
+
+      - name: Verify Windows proxy diagnostics without external network access
+        run: node scripts/verify-network-diagnostics.cjs
+
+      - name: Verify three organizational forms and official statement exports
+        run: bun run tsx scripts/verify-three-org-forms.ts
+
+      - name: Verify current-year project codes, percentages, and relationships
+        run: bun run test:budget-tracking
+
+      - name: Verify Windows first-run folder selection, 2-generation backup, safe exit, and README
+        run: bun run test:storage-backup
+
+      - name: Verify pinned Capacitor dependency versions in Bun lockfile
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; const pkg=JSON.parse(fs.readFileSync('package.json','utf8')); const text=fs.readFileSync('bun.lock','utf8'); const start=text.indexOf('\"workspaces\"'); const end=text.indexOf('\"packages\"',start); if(start<0||end<0) throw new Error('bun.lock workspace section missing'); const root=text.slice(start,end); const required=['@capacitor/android','@capacitor/browser','@capacitor/cli','@capacitor/core','@capacitor/filesystem','@capacitor/share','@capacitor/splash-screen']; for(const name of required){ const v=pkg.dependencies?.[name]; if(!v||!/^\d+\.\d+\.\d+$/.test(v)) throw new Error('Capacitor dependency '+name+' must be exactly pinned'); if(!root.includes('\"'+name+'\": \"'+v+'\"')) throw new Error('bun.lock mismatch for '+name+': expected '+v); } console.log('Verified '+required.length+' pinned Capacitor dependencies in bun.lock.');"
+
+      - name: TypeScript validation
+        run: bun run lint
+
+      - name: Production web & native OTA builds
+        run: |
+          bun run build
+          GITHUB_PAGES=true bun run build
+          NATIVE_BUILD=true bun run vite build --outDir dist/native-bundle
+
+      - name: Verify single-source version metadata
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; const root=JSON.parse(fs.readFileSync('package.json','utf8')).version; const electron=JSON.parse(fs.readFileSync('electron/package.json','utf8')).version; const web=JSON.parse(fs.readFileSync('public/version.json','utf8')).version; const distVer=JSON.parse(fs.readFileSync('dist/version.json','utf8')).version; const otaVer=JSON.parse(fs.readFileSync('dist/native-bundle/version.json','utf8')).version; if(root!==electron||root!==web||root!==distVer||root!==otaVer) throw new Error('Version mismatch: root='+root+', electron='+electron+', public='+web+', dist='+distVer+', ota='+otaVer); console.log('Version metadata aligned: '+root);"
+
+      - name: Verify OTA manifest hashes and required UI assets
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; import path from 'node:path'; import { createHash } from 'node:crypto'; const m=JSON.parse(fs.readFileSync('dist/native-bundle/update-manifest.json','utf8')); if(!Array.isArray(m.files)||!m.fileHashes) throw new Error('OTA manifest has no file list or SHA-256 map'); const requiredAssets=['assets/aistudio/_______________300x_15082119.png','assets/aistudio/1399010310022700199606710_b718659f.jpg','assets/aistudio/13990103100351813199607010_346d4cc5.jpg','assets/aistudio/610385_760_03f433ca.jpg','assets/aistudio/610270_243_c9627e8e.jpg']; for(const req of requiredAssets){ if(!m.files.includes(req)) throw new Error('Missing required UI asset in OTA manifest: '+req); } const forbiddenAssets=['assets/aistudio/b4e83694-1e37-429b-ac5d-ffcac2bc4ec2_f458747c.png','assets/aistudio/Screenshot_________________com_hihonor_hnoffice_AppFrameActivity_WP0_0b897c3f.jpg','assets/aistudio/1795814635832_1369c5be.jpg','assets/aistudio/golzar-icon-512_2e04a155.png']; for(const forb of forbiddenAssets){ if(m.files.includes(forb)) throw new Error('Forbidden oversized asset leaked into OTA manifest: '+forb); } for(const rel of m.files){ const file=path.resolve('dist/native-bundle',rel); if(!file.startsWith(path.resolve('dist/native-bundle')+path.sep)) throw new Error('Unsafe path '+rel); const actual=createHash('sha256').update(fs.readFileSync(file)).digest('hex'); if(actual!==m.fileHashes[rel]) throw new Error('Hash mismatch '+rel); } console.log('Verified '+m.files.length+' OTA file hashes and required UI assets.');"
+
+  build-windows-installer:
+    name: Trial Windows EXE build (compile only; no release)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: electron/package-lock.json
+
+      - name: Install locked root dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build native web assets
+        shell: pwsh
+        run: |
+          $env:NATIVE_BUILD = 'true'
+          bun run build
+
+      - name: Install locked Electron builder dependencies
+        working-directory: electron
+        run: npm ci
+
+      - name: Build Windows installer
+        working-directory: electron
+        run: npm run dist:win
+
+      - name: Verify Windows EXE size, PE header, and SHA-256
+        shell: pwsh
+        run: |
+          $exe = "release-desktop/Daftar-Fani-Golzar-Setup.exe"
+          if (!(Test-Path $exe)) {
+            Write-Error "Windows installer was not generated."
+            exit 1
+          }
+          $item = Get-Item $exe
+          if ($item.Length -lt 1048576) {
+            Write-Error "Windows installer size too small: $($item.Length)"
+            exit 1
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            Write-Error "Invalid Windows PE MZ header."
+            exit 1
+          }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "EXE Size: $($item.Length) bytes | PE=MZ | SHA256=$hash"
+
+  build-android-apk:
+    name: Trial Android APK compile (unsigned check; no release)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install locked root dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build native web assets
+        env:
+          NATIVE_BUILD: 'true'
+        run: bun run build
+
+      - name: Initialize and sync Android project (using locked Capacitor packages)
+        run: |
+          bunx cap add android
+          node scripts/prepare-android-resources.mjs
+          bunx cap sync android
+
+      - name: Optional permanent keystore preflight (never generates fake release keys)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ]; then
+              echo "::error::Android signing secrets are partially configured; refusing to generate a temporary keystore."
+              exit 1
+            fi
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            if printf '%s' "$KS_PASS$KEY_PASS" | LC_ALL=C grep -q '[^ -~]'; then
+              echo "::error::Android signing passwords must contain ASCII characters only. Secret values are not printed."
+              exit 1
+            fi
+            KEYSTORE_PATH="/tmp/pr-validate-check.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KS_PASS" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1
+            rm -f "$KEYSTORE_PATH"
+            echo "Permanent Android signing keystore verified."
+          else
+            echo "No Android signing secrets present on PR workflow; running unsigned compile check only."
+          fi
+
+      - name: Compile Android release APK and verify output
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease
+          APK_PATH="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          fi
+          test -s "$APK_PATH"
+          sha256sum "$APK_PATH"

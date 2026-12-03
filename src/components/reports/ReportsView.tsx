@@ -30,6 +30,7 @@ import {
   formatRial,
   isOverdue,
   todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from '../../utils/format';
 import {
@@ -227,7 +228,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   );
 
   const selectedProjectImage = selectedProject
-    ? store.projectImages.find((img) => img.projectId === selectedProject.id)
+    ? store.projectImages.find(
+        (img) => img.projectId === selectedProject.id && img.role !== 'gallery'
+      )
     : undefined;
 
   const selectedProjectActions = useMemo(
@@ -1014,7 +1017,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleExport = async (format: 'word' | 'excel' | 'pdf' | 'json') => {
-    const slug = `report-${reportType}-${todayIsoDate()}`;
+    const slug = `report-${reportType}-${todayJalaliFileStamp()}`;
     try {
       if (format === 'word') {
         const outcome = await exportToWordDocx(reportPayload, slug);
@@ -1052,7 +1055,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (detectRuntimePlatform() === 'android') {
       const outcome = await downloadPrintableReportHtml(
         landscapePayload,
-        `report-${reportType}-landscape-${todayIsoDate()}`,
+        `report-${reportType}-landscape-${todayJalaliFileStamp()}`,
         { orientation: 'landscape' }
       );
       reportOutcomeToNotice('چاپ افقی', outcome);
@@ -1066,7 +1069,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (detectRuntimePlatform() === 'android') {
       const outcome = await downloadPrintableReportHtml(
         reportPayload,
-        `report-${reportType}-${todayIsoDate()}`
+        `report-${reportType}-${todayJalaliFileStamp()}`
       );
       reportOutcomeToNotice('نسخه قابل چاپ', outcome);
       return;
@@ -1514,7 +1517,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {reportType !== 'office-activity' && (
         <SectionReportExportBar
           buildExport={() => ({
-            slug: `report-${reportType}-${todayIsoDate()}`,
+            slug: `report-${reportType}-${todayJalaliFileStamp()}`,
             payload: {
               ...reportPayload,
               narrativeParagraphs:
@@ -1727,7 +1730,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   onClick={async () => {
                     const outcome = await downloadPrintableReportHtml(
                       reportPayload,
-                      `report-${reportType}-${todayIsoDate()}`
+                      `report-${reportType}-${todayJalaliFileStamp()}`
                     );
                     reportOutcomeToNotice('نسخه قابل چاپ', outcome);
                   }}

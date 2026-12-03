@@ -22,6 +22,7 @@ import {
   formatJalaliDate,
   sanitizeCsvOrXml,
   sanitizeNumericInputString,
+  splitRtlTextWithLtrTokens,
   toPersianDigits,
 } from './format';
 import { triggerImmediateIframePrint } from './pdfExporter';
@@ -391,20 +392,23 @@ const MARGIN_TB = 900;
 const MARGIN_LR = 1020;
 const CONTENT_W = A4_W - MARGIN_LR * 2;
 
-function run(text: string, opts?: { bold?: boolean; size?: number }) {
-  return new TextRun({
-    text: toPersianDigits(text),
-    font: { name: BZAR, cs: BZAR, ascii: BZAR, hAnsi: BZAR, eastAsia: BZAR },
-    bold: opts?.bold ?? false,
-    size: opts?.size ?? 25,
-    color: '000000',
-    rightToLeft: true,
-    language: { bidirectional: 'fa-IR' },
-  });
+function run(text: string, opts?: { bold?: boolean; size?: number }): TextRun[] {
+  return splitRtlTextWithLtrTokens(toPersianDigits(text)).map(
+    (seg) =>
+      new TextRun({
+        text: seg.text,
+        font: { name: BZAR, cs: BZAR, ascii: BZAR, hAnsi: BZAR, eastAsia: BZAR },
+        bold: opts?.bold ?? false,
+        size: opts?.size ?? 25,
+        color: '000000',
+        rightToLeft: !seg.isLtr,
+        language: { bidirectional: 'fa-IR' },
+      })
+  );
 }
 
 function para(
-  runs: TextRun[],
+  runs: Array<TextRun | TextRun[]>,
   opts?: {
     align?: (typeof AlignmentType)[keyof typeof AlignmentType];
     before?: number;
@@ -420,7 +424,7 @@ function para(
       after: opts?.after ?? 80,
       line: opts?.line ?? 340,
     },
-    children: runs,
+    children: runs.flat(),
   });
 }
 

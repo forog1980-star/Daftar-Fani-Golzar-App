@@ -51,6 +51,7 @@ import {
 import { NavigateOptions } from '../../utils/navigationHistory';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectImageUploader } from './ProjectImageUploader';
+import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
 import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -94,7 +95,16 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   onNavigate,
 }) => {
   const project = store.projects.find((p) => p.id === projectId);
-  const projectImage = store.projectImages.find((img) => img.projectId === projectId);
+  const projectImage = store.projectImages.find(
+    (img) => img.projectId === projectId && img.role !== 'gallery'
+  );
+  const projectGalleryImages = useMemo(
+    () =>
+      store.projectImages
+        .filter((img) => img.projectId === projectId && img.role === 'gallery')
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.updatedAt.localeCompare(b.updatedAt)),
+    [store.projectImages, projectId]
+  );
 
   const [tab, setTab] = useState<ProjectDetailTab>(activeTab ?? 'overview');
   const [autoOpenStatementKey, setAutoOpenStatementKey] = useState(externalOpenStatementKey);
@@ -1223,6 +1233,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <ProjectImageUploader
               projectTitle={project.title}
               currentImage={projectImage}
+              libraryImages={store.golzarImages}
               onSaveImage={async (processed) => {
                 await store.saveProjectImage(project.id, project.title, {
                   fileName: processed.fileName,
@@ -1233,6 +1244,21 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               }}
               onDeleteImage={async () => {
                 await store.deleteProjectImage(project.id, project.title);
+              }}
+            />
+
+            <ProjectPhotoGallerySection
+              projectTitle={project.title}
+              photos={projectGalleryImages}
+              libraryImages={store.golzarImages}
+              onAddPhoto={async (photo) =>
+                store.saveProjectGalleryImage(project.id, project.title, photo)
+              }
+              onUpdateCaption={async (photo, caption) =>
+                store.updateProjectGalleryImage(photo, { caption })
+              }
+              onDeletePhoto={async (photo) => {
+                await store.deleteProjectGalleryImage(photo, project.title);
               }}
             />
 

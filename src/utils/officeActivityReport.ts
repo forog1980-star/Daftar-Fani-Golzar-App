@@ -7,7 +7,14 @@ import {
   ProgressStatement,
   Project,
 } from '../types';
-import { formatJalaliDate, formatJalaliDateTime, sanitizeCsvOrXml, todayIsoDate, toPersianDigits } from './format';
+import {
+  formatJalaliDate,
+  formatJalaliDateTime,
+  sanitizeCsvOrXml,
+  todayIsoDate,
+  todayJalaliFileStamp,
+  toPersianDigits,
+} from './format';
 import {
   gregorianToJalali,
   JALALI_MONTH_NAMES,
@@ -1033,7 +1040,7 @@ export async function exportOfficeActivityPdf(
 
   const blob = buildPdfBlobFromRasterPages(pages);
   const safeName = sanitizeExportFileName(
-    `گزارش-عملکرد-دفتر-فنی-${data.period}-${todayIsoDate()}`,
+    `گزارش-عملکرد-دفتر-فنی-${data.period}-${todayJalaliFileStamp()}`,
     '.pdf'
   );
   return saveBinaryFile(blob, safeName, 'exports', 'application/pdf');
@@ -1050,7 +1057,7 @@ export async function printOfficeActivityReport(
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     return saveBinaryFile(
       blob,
-      sanitizeExportFileName(`گزارش-عملکرد-دفتر-فنی-${data.period}-${todayIsoDate()}`, '.html'),
+      sanitizeExportFileName(`گزارش-عملکرد-دفتر-فنی-${data.period}-${todayJalaliFileStamp()}`, '.html'),
       'exports',
       'text/html;charset=utf-8'
     );

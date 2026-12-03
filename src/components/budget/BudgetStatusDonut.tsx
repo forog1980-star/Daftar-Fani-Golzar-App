@@ -2,7 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PieChart, X } from 'lucide-react';
 import { LetterheadConfig, Project, ProjectBudget } from '../../types';
 import { ProjectFinancialLedger } from '../../utils/financialLedger';
-import { formatAmount, formatRial, todayIsoDate, toPersianDigits } from '../../utils/format';
+import {
+  formatAmount,
+  formatRial,
+  todayIsoDate,
+  todayJalaliFileStamp,
+  toPersianDigits,
+} from '../../utils/format';
 import { ExportDonutChartData, ExportTablePayload } from '../../utils/exportEngine';
 
 export interface ProjectFinancialRow {
@@ -167,8 +173,8 @@ export function buildBudgetReportPayload(
   };
 
   const slug = selectedProject
-    ? `budget-report-${selectedProject.code}-${todayIsoDate()}`
-    : `budget-status-report-${todayIsoDate()}`;
+    ? `budget-report-${selectedProject.code}-${todayJalaliFileStamp()}`
+    : `budget-status-report-${todayJalaliFileStamp()}`;
 
   return { payload, slug };
 }

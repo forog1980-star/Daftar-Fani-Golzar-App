@@ -5,6 +5,7 @@ import {
   Camera,
   FileSpreadsheet,
   FileText,
+  FolderHeart,
   FolderKanban,
   Image as ImageIcon,
   Paperclip,
@@ -15,6 +16,7 @@ import {
 import {
   BudgetEstimateLine,
   BudgetProposal,
+  GolzarImageRecord,
   Project,
   ProposalDocumentItem,
   ProposalEstimateBasis,
@@ -27,10 +29,12 @@ import { compressImageFile } from '../../utils/imageMedia';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { JalaliDateInput } from '../common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../common/FormattedNumberInput';
+import { MediaLibraryPickerModal } from '../common/MediaLibraryPickerModal';
 
 interface BudgetProposalEditorProps {
   initial: BudgetProposal | null;
   projects: Project[];
+  libraryImages?: GolzarImageRecord[];
   deviceId: string;
   onSave: (proposal: BudgetProposal, isNew: boolean) => Promise<void>;
   onClose: () => void;
@@ -74,6 +78,7 @@ function computeDurationLabel(start?: string, end?: string): string | null {
 export const BudgetProposalEditor: React.FC<BudgetProposalEditorProps> = ({
   initial,
   projects,
+  libraryImages = [],
   deviceId,
   onSave,
   onClose,
@@ -120,6 +125,7 @@ export const BudgetProposalEditor: React.FC<BudgetProposalEditorProps> = ({
   const [imageProcessing, setImageProcessing] = useState(false);
   const [imageError, setImageError] = useState('');
   const [docError, setDocError] = useState('');
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
 
   const itemsTotal = useMemo(
     () => estimateItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
@@ -743,6 +749,14 @@ export const BudgetProposalEditor: React.FC<BudgetProposalEditorProps> = ({
               <span>۵. مستندات تصویری (عکس وضعیت موجود، کروکی یا نقشه)</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMediaPickerOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#B99A62] bg-[#FFFDF8] px-3 py-1.5 text-[11px] font-medium text-[#6B511B] hover:bg-[#F7F1E1] cursor-pointer"
+              >
+                <FolderHeart className="h-3.5 w-3.5 text-[#B99A62]" />
+                <span>انتخاب از بانک تصاویر و لوگوها</span>
+              </button>
               <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer">
                 <Upload className="h-3.5 w-3.5" />
                 <span>افزودن تصویر از حافظه</span>
@@ -767,6 +781,32 @@ export const BudgetProposalEditor: React.FC<BudgetProposalEditorProps> = ({
               </label>
             </div>
           </div>
+
+          {mediaPickerOpen && (
+            <MediaLibraryPickerModal
+              open={mediaPickerOpen}
+              title="انتخاب تصویر یا لوگو برای پیشنهاد بودجه"
+              subtitle="یک یا چند تصویر از بانک تصاویر و لوگوهای شرکت‌های همکار انتخاب کنید."
+              images={libraryImages}
+              multiSelect={true}
+              defaultFilter="all"
+              onClose={() => setMediaPickerOpen(false)}
+              onSelect={(picked) => {
+                const now = new Date().toISOString();
+                const next: ProposalImageItem[] = picked.map((item) => ({
+                  id: generateId('pimg'),
+                  dataUrl: item.dataUrl,
+                  caption: item.organizationName
+                    ? `${item.organizationName}${item.caption ? ` — ${item.caption}` : ''}`
+                    : item.caption || '',
+                  sizeBytes: item.sizeBytes,
+                  addedAt: now,
+                }));
+                setImages((prev) => [...prev, ...next]);
+                setMediaPickerOpen(false);
+              }}
+            />
+          )}
 
           {imageError && (
             <div className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">

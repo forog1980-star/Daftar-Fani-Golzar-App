@@ -2,15 +2,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Building2,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ClipboardList,
   Download,
+  ExternalLink,
   FileJson,
   FileText,
+  FolderOpen,
   HelpCircle,
   History,
   KeyRound,
+  Lock,
   Palette,
   RotateCcw,
   Save,
@@ -31,7 +35,6 @@ import {
 import { DEFAULT_STATEMENT_SIGNATORY_DEFAULTS } from '../../utils/officialStatementForm';
 import { LOCAL_APP_VERSION, useAppUpdater } from '../../utils/appUpdater';
 import { createFullZipBackup, restoreFullZipBackup } from '../../utils/backupSync';
-import { exportFullJsonAndExcelBackup } from '../../utils/autoBackupExporter';
 import { exportToJson, exportToWordDocx } from '../../utils/exportEngine';
 import {
   buildSystemDailyReportPayload,
@@ -39,7 +42,13 @@ import {
   TODAY_VERIFICATION_SUMMARY,
 } from '../../utils/systemChangeLog';
 import { formatJalaliDateTime, toPersianDigits } from '../../utils/format';
-import { detectRuntimePlatform, getPlatformDisplayLabel } from '../../utils/platformBridge';
+import {
+  detectRuntimePlatform,
+  getPlatformDisplayLabel,
+  openSavedDesktopFile,
+  revealSavedDesktopFile,
+  SaveFileOutcome,
+} from '../../utils/platformBridge';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
 import {
   applyAppearanceToDocument,
@@ -185,6 +194,14 @@ export const SupportView: React.FC<SupportViewProps> = ({
   const [error, setError] = useState('');
   const [confirmClearSamples, setConfirmClearSamples] = useState(false);
   const [rollbackTargetId, setRollbackTargetId] = useState<string | null>(null);
+  const [zipBackupBusy, setZipBackupBusy] = useState(false);
+  const [zipBackupResult, setZipBackupResult] = useState<{
+    filename: string;
+    savedPath?: string;
+    method: SaveFileOutcome['method'];
+    createdAt: string;
+    locationLabel: string;
+  } | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -277,39 +294,47 @@ export const SupportView: React.FC<SupportViewProps> = ({
   const handleFullBackup = async () => {
     setError('');
     setNotice('');
-    const outcome = await createFullZipBackup(store.settings.deviceId, store.settings.deviceName);
-    if (outcome.cancelled) return;
-    if (!outcome.ok) {
-      setError(outcome.error || 'ایجاد یا ذخیره فایل پشتیبان کامل (.zip) با خطا مواجه شد.');
-      return;
-    }
-    await store.saveSettings({
-      ...store.settings,
-      lastBackupAt: new Date().toISOString(),
-    });
-    setNotice(
-      outcome.savedPath
-        ? `فایل پشتیبان کامل (.zip) با موفقیت در مسیر «${outcome.savedPath}» ذخیره شد.`
-        : 'فایل پشتیبان کامل (.zip شامل اطلاعات، تصاویر گلزار، تصاویر پروژه‌ها و پیوست‌ها) تولید و بارگیری شد.'
-    );
-  };
+    setZipBackupBusy(true);
+    try {
+      const outcome = await createFullZipBackup(store.settings.deviceId, store.settings.deviceName);
+      if (outcome.cancelled) return;
+      if (!outcome.ok) {
+        setError(outcome.error || 'ایجاد یا ذخیره فایل پشتیبان کامل زیپ با خطا مواجه شد.');
+        return;
+      }
+      const now = new Date().toISOString();
+      await store.saveSettings({
+        ...store.settings,
+        lastBackupAt: now,
+      });
 
-  const handleInstantJsonExcelBackup = async () => {
-    setError('');
-    setNotice('');
-    const res = await exportFullJsonAndExcelBackup({
-      deviceId: store.settings.deviceId,
-      deviceName: store.settings.deviceName,
-      mode: 'downloads-and-folder',
-    });
-    if (!res.ok) {
-      setError(res.error || 'تولید فایل‌های پشتیبان JSON و اکسل با خطا مواجه شد.');
-      return;
+      const locationLabel =
+        outcome.savedPath
+          ? outcome.savedPath
+          : outcome.method === 'android-native'
+            ? 'حافظه داخلی دستگاه — پوشه Documents/DaftarFaniGolzar'
+            : 'پوشه دانلودهای مرورگر (Downloads)';
+
+      setZipBackupResult({
+        filename: outcome.filename,
+        savedPath: outcome.savedPath,
+        method: outcome.method,
+        createdAt: now,
+        locationLabel,
+      });
+
+      setNotice(
+        `فایل پشتیبان کامل زیپ (${outcome.filename}) با موفقیت تولید و در «${locationLabel}» ذخیره شد.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'تولید فایل پشتیبان کامل زیپ با خطا مواجه شد.'
+      );
+    } finally {
+      setZipBackupBusy(false);
     }
-    store.markBackupVerified(res.exportedAt);
-    setNotice(
-      `فایل‌های پشتیبان کامل JSON و اکسل با موفقیت ذخیره شدند: ${res.jsonFileName} و ${res.excelFileName}`
-    );
   };
 
   const handleRestoreZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -420,7 +445,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
             {(
               [
                 { key: 'settings', label: 'تنظیمات و به‌روزرسانی' },
-                { key: 'media', label: 'تصاویر و آرم رسمی' },
+                { key: 'media', label: 'بانک تصاویر و لوگوها' },
                 { key: 'transfer', label: 'ورودی و خروجی JSON' },
                 { key: 'backup', label: 'پشتیبان و بازیابی (ZIP)' },
                 { key: 'people', label: `اشخاص و امضاها (${toPersianDigits(store.people.length)})` },
@@ -1108,45 +1133,15 @@ export const SupportView: React.FC<SupportViewProps> = ({
         </div>
       )}
 
-      {/* Tab 4: Full Backup & Restore (JSON + Excel + ZIP) + Rollback */}
+      {/* Tab 4: Full Backup & Restore (ZIP Primary + Chrome JSON/Excel Disabled) + Rollback */}
       {tab === 'backup' && (
         <div className="space-y-5">
-          <div className="rounded-[var(--app-radius)] border border-[#B9CBBF] bg-[#F2F7F4]/70 p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#1E4D38]">
-                <Download className="h-4 w-4 text-[#2D6A4F]" />
-                <span>پشتیبان فوری و خودکار JSON + اکسل (مخصوص مرورگر کروم)</span>
-              </div>
-            </div>
-            <p className="text-xs leading-6 text-[#3B594B]">
-              هر بار با یک کلیک (یا از دکمه «پشتیبان فوری» در نوار بالای همه صفحات و یا به‌صورت خودکار هنگام خروج)، هر دو فایل{' '}
-              <strong>JSON (قابل بازیابی کامل)</strong> و <strong>Excel چندصفحه‌ای</strong> با تاریخ و ساعت دقیق شمسی در پوشه دانلود کروم ذخیره می‌شوند. برای تنظیم پشتیبان دوره‌ای یا اتصال پوشه ذخیره خودکار، روی فلش کنار دکمه «پشتیبان فوری» در بالای صفحه کلیک کنید.
-            </p>
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleInstantJsonExcelBackup()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D6A4F] bg-[#2D6A4F] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#245740] cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>دریافت فوری پشتیبان JSON + اکسل (با تاریخ و ساعت شمسی)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpenImportWindow(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span>بازیابی از فایل پشتیبان JSON</span>
-              </button>
-            </div>
-          </div>
-
+          {/* Primary Full ZIP Backup & Restore Card */}
           <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#243B5A]">
-                <Archive className="h-4 w-4 text-[#B99A62]" />
-                <span>پشتیبان‌گیری و بازیابی کامل (ZIP)</span>
+                <Archive className="h-4 w-4 text-[#B91C1C]" />
+                <span>پشتیبان‌گیری و بازیابی کامل زیپ (کل اطلاعات نرم‌افزار)</span>
               </div>
               <button
                 type="button"
@@ -1162,8 +1157,11 @@ export const SupportView: React.FC<SupportViewProps> = ({
               </button>
             </div>
             <p className="text-xs leading-6 text-[#5B6573]">
-              فایل پشتیبان کامل (<code>.zip</code>) شامل تمام اطلاعات، تصاویر و پیوست‌هاست؛ پیش از هر
-              بازیابی نقطه بازگشت خودکار ذخیره می‌شود.
+              با تولید فایل پشتیبان کامل زیپ (<code>.zip</code>)، یک نسخه یکپارچه از{' '}
+              <strong className="text-[#1D3250]">تمام اطلاعات نرم‌افزار</strong> (پروژه‌ها، بودجه و
+              پرداخت‌ها، اسناد و مکاتبات، اقدامات، صورت‌وضعیت‌ها، بانک تصاویر و لوگوهای همکاران،
+              پیوست‌ها و تنظیمات) با تاریخ شمسی تولید می‌شود. پیش از هر بازیابی، یک نقطه بازگشت
+              خودکار ذخیره می‌گردد.
             </p>
 
             <div className="text-xs text-[#788290]">
@@ -1176,18 +1174,128 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
+                disabled={zipBackupBusy}
                 onClick={handleFullBackup}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-lg border border-[#B91C1C] bg-[#B91C1C] px-4 py-2.5 text-xs font-semibold text-[#FFFFFF] shadow-sm transition-colors hover:bg-[#991B1B] disabled:opacity-60 cursor-pointer"
               >
-                <Download className="h-3.5 w-3.5" />
-                <span>دریافت فایل پشتیبان کامل (ZIP)</span>
+                <Download className="h-4 w-4" />
+                <span>
+                  {zipBackupBusy
+                    ? 'در حال تولید فایل پشتیبان کامل زیپ...'
+                    : 'تولید فایل پشتیبان کامل زیپ'}
+                </span>
               </button>
 
-              <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-4 py-2 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-4 py-2.5 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer">
                 <Upload className="h-3.5 w-3.5 text-[#243B5A]" />
-                <span>بازیابی از فایل پشتیبان (ZIP)</span>
+                <span>بازیابی از فایل پشتیبان کامل زیپ</span>
                 <input type="file" accept=".zip" onChange={handleRestoreZip} className="hidden" />
               </label>
+            </div>
+
+            {zipBackupResult && (
+              <div
+                role="status"
+                className="rounded-xl border border-[#A7C4B5] bg-[#EEF6F1] p-4 space-y-2.5 text-xs text-[#1E3A2F]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-[#1E4D38]">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2D6A4F]" />
+                    <span>فایل پشتیبان کامل زیپ با موفقیت تولید و ذخیره شد</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setZipBackupResult(null)}
+                    className="rounded border border-[#A7C4B5] bg-[#FFFFFF] px-2 py-0.5 text-[11px] text-[#1E4D38] hover:bg-[#F4F9F6] cursor-pointer"
+                  >
+                    بستن
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 rounded-lg border border-[#CFE2D7] bg-[#FFFFFF] p-3 sm:grid-cols-2">
+                  <div>
+                    <div className="text-[11px] text-[#5B6573]">نام فایل تولیدشده:</div>
+                    <div className="mt-0.5 font-mono text-xs font-semibold text-[#1D3250]" dir="ltr">
+                      {zipBackupResult.filename}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[#5B6573]">زمان تولید (شمسی):</div>
+                    <div className="mt-0.5 font-semibold text-[#1D3250]">
+                      {formatJalaliDateTime(zipBackupResult.createdAt)}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="text-[11px] text-[#5B6573]">مسیر و محل ذخیره‌سازی فایل:</div>
+                    <div
+                      className="mt-0.5 break-all rounded bg-[#FAF8F3] px-2.5 py-1.5 font-medium text-[#1D3250]"
+                      dir={zipBackupResult.savedPath ? 'ltr' : 'rtl'}
+                    >
+                      {zipBackupResult.locationLabel}
+                    </div>
+                  </div>
+                </div>
+
+                {zipBackupResult.method === 'electron-disk' && zipBackupResult.savedPath && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void revealSavedDesktopFile(zipBackupResult.savedPath!)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D6A4F] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#1E4D38] hover:bg-[#E7F2EC] cursor-pointer"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>نمایش فایل در پوشه</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openSavedDesktopFile(zipBackupResult.savedPath!)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#CFE2D7] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#F2F6FA] cursor-pointer"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>باز کردن فایل</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Chrome Instant JSON + Excel Backup Card — Explicitly Disabled Per User Request */}
+          <div
+            aria-disabled="true"
+            className="rounded-[var(--app-radius)] border border-[#DDD9CE] bg-[#F5F3EE] p-5 space-y-3 opacity-75"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#5B6573]">
+                <Lock className="h-4 w-4 text-[#788290]" />
+                <span>پشتیبان فوری، بازیابی و خروجی اکسل (مخصوص مرورگر کروم)</span>
+              </div>
+              <span className="rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-0.5 text-[11px] font-semibold text-[#6B7280]">
+                فعلاً غیرفعال
+              </span>
+            </div>
+            <p className="text-xs leading-6 text-[#6B7280]">
+              این بخش (پشتیبان فوری و خروجی اکسل مخصوص مرورگر کروم) در حال حاضر غیرفعال شده است. برای
+              پشتیبان‌گیری و بازیابی کامل کل اطلاعات نرم‌افزار از بخش «تولید فایل پشتیبان کامل زیپ» در
+              بالا و برای انتقال داده‌ها بین دستگاه‌ها از تب «ورودی و خروجی JSON» استفاده نمایید.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CFC3] bg-[#EAE6DC] px-4 py-2 text-xs font-medium text-[#788290] cursor-not-allowed"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>دریافت فوری پشتیبان JSON + اکسل (غیرفعال)</span>
+              </button>
+              <button
+                type="button"
+                disabled
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CFC3] bg-[#EAE6DC] px-4 py-2 text-xs font-medium text-[#788290] cursor-not-allowed"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>بازیابی از فایل پشتیبان کروم (غیرفعال)</span>
+              </button>
             </div>
           </div>
 

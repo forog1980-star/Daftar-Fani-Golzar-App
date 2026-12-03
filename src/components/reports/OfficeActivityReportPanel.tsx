@@ -19,7 +19,12 @@ import {
 } from 'lucide-react';
 import { AppStore } from '../../hooks/useAppStore';
 import { LetterheadConfig } from '../../types';
-import { formatJalaliDate, todayIsoDate, toPersianDigits } from '../../utils/format';
+import {
+  formatJalaliDate,
+  todayIsoDate,
+  todayJalaliFileStamp,
+  toPersianDigits,
+} from '../../utils/format';
 import { exportToExcelXlsx } from '../../utils/exportEngine';
 import {
   buildOfficeActivityPrintHtml,
@@ -178,7 +183,7 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             r.status,
           ]),
         },
-        `office-activity-${period}-${todayIsoDate()}`
+        `office-activity-${period}-${todayJalaliFileStamp()}`
       );
       if (outcome.ok) {
         setNotice({

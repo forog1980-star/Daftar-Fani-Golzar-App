@@ -752,6 +752,12 @@ export interface ActivityLog {
   deviceId: string;
 }
 
+export type MediaLibraryCategory =
+  | 'golzar-rotating'
+  | 'partner-logo'
+  | 'partner-photo'
+  | 'general-media';
+
 export interface GolzarImageRecord {
   id: string;
   fileName: string;
@@ -760,14 +766,23 @@ export interface GolzarImageRecord {
   sizeBytes: number;
   dataUrl: string;
   order: number;
+  category?: MediaLibraryCategory;
+  organizationName?: string;
+  organizationRole?: string;
+  showInRotatingGallery?: boolean;
+  tags?: string;
   createdAt: string;
   updatedAt: string;
   updatedByDevice: string;
 }
 
 export interface ProjectImageRecord {
-  id: string; // Strictly tied to projectId (`pimg_${projectId}`)
+  id: string; // Primary logo uses `pimg_${projectId}`; additional gallery photos use `pgal_${projectId}_...`
   projectId: string;
+  role?: 'logo' | 'gallery';
+  caption?: string;
+  order?: number;
+  sourceLibraryId?: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;

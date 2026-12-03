@@ -33,6 +33,7 @@ import {
   formatJalaliDate,
   generateId,
   todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from '../../utils/format';
 import { generateSystemDocumentNumber } from '../../utils/systemDocNumber';
@@ -872,7 +873,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 (d) => d.status === 'بایگانی‌شده'
               ).length;
               return {
-                slug: `documents-report-${todayIsoDate()}`,
+                slug: `documents-report-${todayJalaliFileStamp()}`,
                 payload: {
                   title:
                     categoryFilter === 'همه'

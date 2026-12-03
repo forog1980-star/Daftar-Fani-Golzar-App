@@ -7,6 +7,7 @@ import {
   sanitizeCsvOrXml,
   sanitizeNumericInputString,
   todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from './format';
 import {
@@ -971,7 +972,7 @@ export async function exportSelectiveTrackingPdf(
 
   const blob = buildPdfBlobFromRasterPages(pages);
   const safeName = sanitizeExportFileName(
-    `گزارش-کد-پروژه-سال-جاری-${sheet.fiscalYear || todayIsoDate()}`,
+    `گزارش-کد-پروژه-سال-جاری-${sheet.fiscalYear || todayJalaliFileStamp()}`,
     '.pdf'
   );
   return saveBinaryFile(blob, safeName, 'exports', 'application/pdf');
@@ -986,7 +987,7 @@ export async function printSelectiveTrackingReport(
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     return saveBinaryFile(
       blob,
-      sanitizeExportFileName(`گزارش-کد-پروژه-سال-جاری-${sheet.fiscalYear || todayIsoDate()}`, '.html'),
+      sanitizeExportFileName(`گزارش-کد-پروژه-سال-جاری-${sheet.fiscalYear || todayJalaliFileStamp()}`, '.html'),
       'exports',
       'text/html;charset=utf-8'
     );
@@ -1111,7 +1112,7 @@ export async function exportSingleTrackingRowPdf(
   const page = canvasToRasterPage(canvas, PDF_A4_PORTRAIT_PT);
   const blob = buildPdfBlobFromRasterPages([page]);
   const safeName = sanitizeExportFileName(
-    `کد-پروژه-${codeLabel}-${sheet.fiscalYear || todayIsoDate()}`,
+    `کد-پروژه-${codeLabel}-${sheet.fiscalYear || todayJalaliFileStamp()}`,
     '.pdf'
   );
   return saveBinaryFile(blob, safeName, 'exports', 'application/pdf');

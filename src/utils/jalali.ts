@@ -31,8 +31,12 @@ export const JALALI_MONTH_NAMES = [
 
 export const JALALI_WEEKDAY_SHORT = ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'] as const;
 
+export function stripBidiControls(input: string): string {
+  return String(input ?? '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+}
+
 export function toEnglishDigits(input: string): string {
-  return input
+  return stripBidiControls(input)
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
 }
@@ -174,13 +178,15 @@ export function jalaliPartsToString(parts: JalaliDateParts): string {
   return `${String(parts.jy).padStart(4, '0')}/${String(parts.jm).padStart(2, '0')}/${String(parts.jd).padStart(2, '0')}`;
 }
 
-// Parses either ISO YYYY-MM-DD, ISO datetime string, or Jalali 14xx/mm/dd into JalaliDateParts
+// Parses either ISO YYYY-MM-DD, ISO datetime string, or Jalali 14xx/mm/dd (with optional time) into JalaliDateParts
 export function parseAnyDateToJalaliParts(input?: string): JalaliDateParts | null {
   if (!input || !input.trim()) return null;
-  const clean = toEnglishDigits(input.trim());
+  const clean = toEnglishDigits(input.trim()).trim();
 
-  // Already a Jalali date string (e.g. 1405/09/06 or 1405-9-6)
-  const jMatch = clean.match(/^(1[2345]\d{2})[/-](\d{1,2})[/-](\d{1,2})$/);
+  // Already a Jalali date or Jalali datetime string (e.g. 1405/09/06, 1405/09/06 08:44, 1405/09/06، 08:44:12)
+  const jMatch = clean.match(
+    /^(1[2345]\d{2})[/-](\d{1,2})[/-](\d{1,2})(?:[\s،,]+\d{1,2}:\d{2}(?::\d{2})?)?$/
+  );
   if (jMatch) {
     const jy = Number(jMatch[1]);
     const jm = Number(jMatch[2]);
@@ -214,7 +220,7 @@ export function parseAnyDateToJalaliParts(input?: string): JalaliDateParts | nul
 
 // Parses user-typed Jalali input (e.g. "1405/09/15" or "۱۴۰۵/۹/۱۵") into canonical ISO "YYYY-MM-DD"
 export function parseJalaliInputToIso(raw: string): string | null {
-  const clean = toEnglishDigits(raw.trim()).replace(/[.،\s]+/g, '/');
+  const clean = toEnglishDigits(raw.trim()).trim().replace(/[.،\s]+/g, '/');
   const match = clean.match(/^(1[2345]\d{2})[/-](\d{1,2})[/-](\d{1,2})$/);
   if (!match) return null;
   const jy = Number(match[1]);
@@ -226,20 +232,46 @@ export function parseJalaliInputToIso(raw: string): string | null {
   return jalaliPartsToIso(jy, jm, jd);
 }
 
-// Converts ISO date or Jalali date string into local midnight Date for accurate day-diff calculations
+// Parses a Jalali datetime string (e.g. "1405/09/12 05:23:28" or "۱۴۰۵/۰۹/۱۲، ۰۵:۲۳") into ISO timestamp
+export function parseJalaliDateTimeToIso(raw: string): string | null {
+  const clean = toEnglishDigits(raw.trim()).trim();
+  const match = clean.match(
+    /^(1[2345]\d{2})[/-](\d{1,2})[/-](\d{1,2})[\s،,]+(\d{1,2}):(\d{2})(?::(\d{2}))?$/
+  );
+  if (!match) return null;
+  const jy = Number(match[1]);
+  const jm = Number(match[2]);
+  const jd = Number(match[3]);
+  const hh = Number(match[4]);
+  const mm = Number(match[5]);
+  const ss = match[6] ? Number(match[6]) : 0;
+  if (jm < 1 || jm > 12 || jd < 1 || jd > jalaliMonthLength(jy, jm)) return null;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+  const { gy, gm, gd } = jalaliToGregorian(jy, jm, jd);
+  const d = new Date(gy, gm - 1, gd, hh, mm, ss);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
+
+// Converts ISO date or Jalali date/datetime string into local midnight Date for accurate day-diff calculations
 export function parseAnyDateToLocalDate(input?: string): Date | null {
   if (!input || !input.trim()) return null;
-  const clean = toEnglishDigits(input.trim());
+  const clean = toEnglishDigits(input.trim()).trim();
 
   const isoDateOnly = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (isoDateOnly) {
     return new Date(Number(isoDateOnly[1]), Number(isoDateOnly[2]) - 1, Number(isoDateOnly[3]));
   }
 
-  const jIso = parseJalaliInputToIso(clean);
-  if (jIso) {
-    const [y, m, d] = jIso.split('-').map(Number);
-    return new Date(y, m - 1, d);
+  const jDateMatch = clean.match(
+    /^(1[2345]\d{2})[/-](\d{1,2})[/-](\d{1,2})(?:[\s،,]+\d{1,2}:\d{2}(?::\d{2})?)?$/
+  );
+  if (jDateMatch) {
+    const jIso = parseJalaliInputToIso(`${jDateMatch[1]}/${jDateMatch[2]}/${jDateMatch[3]}`);
+    if (jIso) {
+      const [y, m, d] = jIso.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
   }
 
   const d = new Date(clean);

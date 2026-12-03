@@ -17,7 +17,15 @@ import {
 } from 'docx';
 import JSZip from 'jszip';
 import { LetterheadConfig, SignatureSnapshot } from '../types';
-import { formatJalaliDate, sanitizeCsvOrXml, todayIsoDate } from './format';
+import {
+  convertDatesToJalaliDeep,
+  formatJalaliDate,
+  sanitizeCsvOrXml,
+  splitRtlTextWithLtrTokens,
+  todayIsoDate,
+  todayJalaliFileStamp,
+  wrapRtlDatesInHtml,
+} from './format';
 import { buildTablePdfBlob, triggerImmediateIframePrint } from './pdfExporter';
 import { detectRuntimePlatform, saveBinaryFile, SaveFileOutcome } from './platformBridge';
 
@@ -315,7 +323,11 @@ const SOFT_TABLE_BORDERS = {
   insideVertical: { style: BorderStyle.SINGLE, size: 4, color: PALETTE.borderInner },
 };
 
-function rtlTextRun(text: string, options?: { bold?: boolean; size?: number; color?: string }) {
+function rtlTextRun(
+  text: string,
+  options?: { bold?: boolean; size?: number; color?: string; rightToLeft?: boolean }
+) {
+  const isRtl = options?.rightToLeft ?? true;
   return new TextRun({
     text: text || '—',
     font: {
@@ -328,17 +340,29 @@ function rtlTextRun(text: string, options?: { bold?: boolean; size?: number; col
     size: options?.size ?? BZAR_14PT,
     bold: options?.bold ?? false,
     color: options?.color ?? PALETTE.textBody,
-    rightToLeft: true,
+    rightToLeft: isRtl,
     language: {
       bidirectional: 'fa-IR',
     },
   });
 }
 
+// Splits Jalali dates (۱۴۰۵/۰۸/۱۳) and times (۰۹:۳۰) into rightToLeft: false runs
+// so MS Word / LibreOffice / WPS NEVER reverse them to ۱۳/۰۸/۱۴۰۵.
+function rtlTextRuns(text: string, options?: { bold?: boolean; size?: number; color?: string }): TextRun[] {
+  const value = text || '—';
+  return splitRtlTextWithLtrTokens(value).map((seg) =>
+    rtlTextRun(seg.text, {
+      ...options,
+      rightToLeft: !seg.isLtr,
+    })
+  );
+}
+
 // Pure <w:bidi/> paragraph with NO conflicting <w:jc w:val="left"/> so every Word processor
 // (Microsoft Word, Honor Docs, WPS Office, LibreOffice, Google Docs, Apple Pages) aligns RIGHT.
 function makeRtlParagraph(
-  children: Array<TextRun | ImageRun>,
+  children: Array<TextRun | ImageRun | TextRun[]>,
   spacing?: { before?: number; after?: number },
   keepNext?: boolean
 ) {
@@ -346,7 +370,7 @@ function makeRtlParagraph(
     bidirectional: true,
     spacing,
     keepNext,
-    children,
+    children: children.flat(),
   });
 }
 
@@ -371,13 +395,11 @@ function makeRtlTableCell(
     shading: options?.fill ? { type: ShadingType.SOLID, color: options.fill } : undefined,
     children: [
       makeRtlParagraph(
-        [
-          rtlTextRun(text, {
-            bold: options?.bold,
-            color: options?.color,
-            size: options?.size ?? BZAR_14PT,
-          }),
-        ],
+        rtlTextRuns(text, {
+          bold: options?.bold,
+          color: options?.color,
+          size: options?.size ?? BZAR_14PT,
+        }),
         { before: 20, after: 20 },
         options?.keepNext
       ),
@@ -641,12 +663,10 @@ export async function exportToWordDocx(
   if (payload.letterhead.showDateAndNumber) {
     letterheadParagraphs.push(
       makeRtlParagraph(
-        [
-          rtlTextRun(
-            `تاریخ گزارش: ${formatJalaliDate(payload.date || todayIsoDate())}   |   شماره: ${payload.documentNumber || 'ثبت محلی'}`,
-            { size: BZAR_12PT, color: PALETTE.inkMuted }
-          ),
-        ],
+        rtlTextRuns(
+          `تاریخ گزارش: ${formatJalaliDate(payload.date || todayIsoDate())}   |   شماره: ${payload.documentNumber || 'ثبت محلی'}`,
+          { size: BZAR_12PT, color: PALETTE.inkMuted }
+        ),
         { before: 40, after: 0 }
       )
     );
@@ -684,7 +704,7 @@ export async function exportToWordDocx(
   // Document Title (RTL)
   children.push(
     makeRtlParagraph(
-      [rtlTextRun(payload.title, { bold: true, size: BZAR_16PT, color: PALETTE.inkNavy })],
+      rtlTextRuns(payload.title, { bold: true, size: BZAR_16PT, color: PALETTE.inkNavy }),
       { before: 180, after: 120 },
       true
     )
@@ -693,7 +713,7 @@ export async function exportToWordDocx(
   if (payload.subtitle) {
     children.push(
       makeRtlParagraph(
-        [rtlTextRun(payload.subtitle, { size: BZAR_14PT, color: PALETTE.inkMuted })],
+        rtlTextRuns(payload.subtitle, { size: BZAR_14PT, color: PALETTE.inkMuted }),
         { after: 140 }
       )
     );
@@ -703,14 +723,14 @@ export async function exportToWordDocx(
   if (payload.narrativeParagraphs && payload.narrativeParagraphs.length > 0) {
     children.push(
       makeRtlParagraph(
-        [rtlTextRun('گزارش متنی و تحلیلی', { bold: true, size: BZAR_14PT, color: PALETTE.inkNavy })],
+        rtlTextRuns('گزارش متنی و تحلیلی', { bold: true, size: BZAR_14PT, color: PALETTE.inkNavy }),
         { before: 80, after: 80 },
         true
       )
     );
 
     const narrativeParagraphNodes = payload.narrativeParagraphs.map((para) =>
-      makeRtlParagraph([rtlTextRun(para, { size: BZAR_14PT, color: PALETTE.textBody })], {
+      makeRtlParagraph(rtlTextRuns(para, { size: BZAR_14PT, color: PALETTE.textBody }), {
         before: 30,
         after: 70,
       })
@@ -861,7 +881,7 @@ export async function exportToWordDocx(
 
   if (payload.notes) {
     children.push(
-      makeRtlParagraph([rtlTextRun(`توضیحات: ${payload.notes}`)], { before: 160, after: 100 })
+      makeRtlParagraph(rtlTextRuns(`توضیحات: ${payload.notes}`), { before: 160, after: 100 })
     );
   }
 
@@ -1518,7 +1538,8 @@ export function buildPrintableReportHtml(
   payload: ExportTablePayload,
   options?: PrintableReportOptions
 ): string {
-  const esc = sanitizeCsvOrXml;
+  const escAttr = sanitizeCsvOrXml;
+  const esc = (v: unknown) => wrapRtlDatesInHtml(sanitizeCsvOrXml(v));
   const isLandscape = options?.orientation === 'landscape';
 
   const narrativeHtml =
@@ -1533,7 +1554,7 @@ export function buildPrintableReportHtml(
   const donutHtml =
     payload.donutChartData && payload.donutChartData.segments.length > 0
       ? `<div class="chart-block">
-          ${renderedChart ? `<img src="${renderedChart.dataUrl}" alt="${esc(payload.donutChartData.title)}" class="chart-img" />` : ''}
+          ${renderedChart ? `<img src="${renderedChart.dataUrl}" alt="${escAttr(payload.donutChartData.title)}" class="chart-img" />` : ''}
           <table>
             <thead>
               <tr><th>بخش وضعیت بودجه</th><th>مبلغ (ریال)</th><th>سهم / درصد</th></tr>
@@ -1624,7 +1645,7 @@ export function buildPrintableReportHtml(
 <html lang="fa" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <title>${esc(payload.title)}</title>
+  <title>${escAttr(payload.title)}</title>
   <style>
     @page { size: ${isLandscape ? 'A4 landscape' : 'A4 portrait'}; margin: ${isLandscape ? '10mm 12mm' : '15mm'}; }
     * { box-sizing: border-box; }
@@ -1818,7 +1839,11 @@ export async function exportToPdfPrint(
 ): Promise<SaveFileOutcome | void> {
   // On Android WebView, hidden iframe.print() is ignored by the OS; deliver the real PDF file natively instead.
   if (detectRuntimePlatform() === 'android') {
-    return exportToPdfFile(payload, `${payload.title || 'report'}-${todayIsoDate()}`, options);
+    return exportToPdfFile(
+      payload,
+      `${payload.title || 'report'}-${todayJalaliFileStamp()}`,
+      options
+    );
   }
 
   const html = buildPrintableReportHtml(payload, options);
@@ -1826,7 +1851,8 @@ export async function exportToPdfPrint(
 }
 
 export async function exportToJson(data: unknown, fileName: string): Promise<SaveFileOutcome> {
-  const json = JSON.stringify(data, null, 2);
+  const jalaliData = convertDatesToJalaliDeep(data);
+  const json = JSON.stringify(jalaliData, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   return triggerBlobDownload(blob, sanitizeExportFileName(fileName, '.json'));
 }

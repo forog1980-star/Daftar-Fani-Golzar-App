@@ -4,6 +4,7 @@ import {
   formatJalaliDate,
   sanitizeCsvOrXml,
   todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from './format';
 import {
@@ -601,7 +602,7 @@ export async function printOrgBudgetLandscapePdf(options: {
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     return saveBinaryFile(
       blob,
-      sanitizeExportFileName(`${options.title}-${todayIsoDate()}`, '.html'),
+      sanitizeExportFileName(`${options.title}-${todayJalaliFileStamp()}`, '.html'),
       'exports',
       'text/html;charset=utf-8'
     );

@@ -14,7 +14,13 @@ import { Project, ProjectStatus } from '../../types';
 import { AppStore } from '../../hooks/useAppStore';
 import { useVoiceSearch } from '../../hooks/useVoiceSearch';
 import { calculateContractSummary } from '../../utils/financialLedger';
-import { formatAmount, formatJalaliDate, todayIsoDate, toPersianDigits } from '../../utils/format';
+import {
+  formatAmount,
+  formatJalaliDate,
+  todayIsoDate,
+  todayJalaliFileStamp,
+  toPersianDigits,
+} from '../../utils/format';
 import { getNeutralProjectImage } from '../../utils/officialAssets';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -54,7 +60,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   });
 
   const projectImageMap = useMemo(
-    () => new Map(store.projectImages.map((img) => [img.projectId, img])),
+    () =>
+      new Map(
+        store.projectImages
+          .filter((img) => img.role !== 'gallery')
+          .map((img) => [img.projectId, img])
+      ),
     [store.projectImages]
   );
 
@@ -549,7 +560,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           const done = filtered.filter((p) => p.status === 'تکمیل‌شده').length;
 
           return {
-            slug: `projects-report-${todayIsoDate()}`,
+            slug: `projects-report-${todayJalaliFileStamp()}`,
             payload: {
               title: hasActiveFilters
                 ? 'گزارش پرونده پروژه‌های دفتر فنی (فیلترشده)'

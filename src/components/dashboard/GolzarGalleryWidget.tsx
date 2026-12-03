@@ -47,21 +47,27 @@ export const GolzarGalleryWidget: React.FC<GolzarGalleryWidgetProps> = ({
     };
   }, [scheduleHideControls]);
 
-  const slides = useMemo(
-    () =>
-      images.length > 0
-        ? images.map((img) => ({
-            id: img.id,
-            src: img.dataUrl,
-            alt: 'تصویر گلزار شهدای تهران',
-          }))
-        : BUILTIN_GOLZAR_GALLERY.map((item) => ({
-            id: item.id,
-            src: item.src,
-            alt: item.caption,
-          })),
-    [images]
-  );
+  const slides = useMemo(() => {
+    const rotating = images
+      .filter(
+        (img) =>
+          (img.category ?? 'golzar-rotating') === 'golzar-rotating' ||
+          img.showInRotatingGallery === true
+      )
+      .sort((a, b) => a.order - b.order);
+
+    return rotating.length > 0
+      ? rotating.map((img) => ({
+          id: img.id,
+          src: img.dataUrl,
+          alt: img.caption || img.organizationName || 'تصویر گلزار شهدای تهران',
+        }))
+      : BUILTIN_GOLZAR_GALLERY.map((item) => ({
+          id: item.id,
+          src: item.src,
+          alt: item.caption,
+        }));
+  }, [images]);
 
   const safeIndex = slides.length > 0 ? index % slides.length : 0;
 

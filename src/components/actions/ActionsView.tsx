@@ -21,6 +21,7 @@ import {
   isOverdue,
   isUpcomingDeadline,
   todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from '../../utils/format';
 import { saveBinaryFile } from '../../utils/platformBridge';
@@ -397,7 +398,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
           const doneCount = filtered.filter((a) => a.status === 'تکمیل‌شده').length;
 
           return {
-            slug: `actions-report-${todayIsoDate()}`,
+            slug: `actions-report-${todayJalaliFileStamp()}`,
             payload: {
               title:
                 filterMode === 'همه'

@@ -230,6 +230,12 @@ export function useAppStore() {
         return;
       }
       await deleteEntity('projectImages', `pimg_${project.id}`);
+      const relatedGallery = state.projectImages.filter(
+        (img) => img.projectId === project.id && img.id !== `pimg_${project.id}`
+      );
+      for (const g of relatedGallery) {
+        await deleteEntity('projectImages', g.id);
+      }
       const now = new Date().toISOString();
       await addActivity({
         entityType: 'project',
@@ -242,7 +248,7 @@ export function useAppStore() {
       await refresh();
       notifySave('پرونده پروژه با موفقیت حذف شد.', true);
     },
-    [deviceId, notifySave, refresh, touchLastSaved]
+    [deviceId, notifySave, refresh, state.projectImages, touchLastSaved]
   );
 
   const saveProjectImage = useCallback(
@@ -251,6 +257,7 @@ export function useAppStore() {
       const record: ProjectImageRecord = {
         id: `pimg_${projectId}`,
         projectId,
+        role: 'logo',
         ...img,
         createdAt: now,
         updatedAt: now,
@@ -265,12 +272,12 @@ export function useAppStore() {
         entityType: 'project',
         entityId: projectId,
         action: 'ویرایش',
-        summary: `ثبت/تعویض تصویر اختصاصی پروژه: ${projectTitle}`,
+        summary: `ثبت/تعویض لوگوی اختصاصی پروژه: ${projectTitle}`,
         deviceId,
       });
       await touchLastSaved(now);
       await refresh();
-      notifySave('تصویر اختصاصی پروژه ذخیره شد.', true);
+      notifySave('لوگو / تصویر شاخص پروژه ذخیره شد.', true);
       return true;
     },
     [deviceId, notifySave, refresh, touchLastSaved]
@@ -288,12 +295,111 @@ export function useAppStore() {
         entityType: 'project',
         entityId: projectId,
         action: 'حذف',
-        summary: `حذف تصویر اختصاصی پروژه: ${projectTitle}`,
+        summary: `حذف لوگوی اختصاصی پروژه: ${projectTitle}`,
         deviceId,
       });
       await touchLastSaved(now);
       await refresh();
-      notifySave('تصویر پروژه حذف شد.', true);
+      notifySave('لوگوی اختصاصی پروژه حذف شد.', true);
+    },
+    [deviceId, notifySave, refresh, touchLastSaved]
+  );
+
+  const saveProjectGalleryImage = useCallback(
+    async (
+      projectId: string,
+      projectTitle: string,
+      img: {
+        fileName: string;
+        mimeType: string;
+        sizeBytes: number;
+        dataUrl: string;
+        caption?: string;
+        sourceLibraryId?: string;
+      }
+    ) => {
+      const now = new Date().toISOString();
+      const existing = state.projectImages.filter(
+        (i) => i.projectId === projectId && i.role === 'gallery'
+      );
+      const nextOrder =
+        existing.length > 0 ? Math.max(...existing.map((i) => i.order ?? 0)) + 1 : 1;
+      const record: ProjectImageRecord = {
+        id: generateId(`pgal_${projectId}`),
+        projectId,
+        role: 'gallery',
+        caption: (img.caption || '').trim(),
+        order: nextOrder,
+        sourceLibraryId: img.sourceLibraryId,
+        fileName: img.fileName,
+        mimeType: img.mimeType,
+        sizeBytes: img.sizeBytes,
+        dataUrl: img.dataUrl,
+        createdAt: now,
+        updatedAt: now,
+        updatedByDevice: deviceId,
+      };
+      const ok = await putEntity('projectImages', record);
+      if (!ok) {
+        notifySave('ذخیره تصویر تکمیلی پروژه ناموفق بود.', false);
+        return false;
+      }
+      await addActivity({
+        entityType: 'project',
+        entityId: projectId,
+        action: 'ثبت',
+        summary: `افزودن تصویر تکمیلی به گالری پروژه «${projectTitle}»${record.caption ? `: ${record.caption}` : ''}`,
+        deviceId,
+      });
+      await touchLastSaved(now);
+      await refresh();
+      notifySave('تصویر به گالری پروژه اضافه شد.', true);
+      return true;
+    },
+    [deviceId, notifySave, refresh, state.projectImages, touchLastSaved]
+  );
+
+  const updateProjectGalleryImage = useCallback(
+    async (img: ProjectImageRecord, patch: Partial<Pick<ProjectImageRecord, 'caption' | 'order'>>) => {
+      const now = new Date().toISOString();
+      const updated: ProjectImageRecord = {
+        ...img,
+        ...patch,
+        role: 'gallery',
+        updatedAt: now,
+        updatedByDevice: deviceId,
+      };
+      const ok = await putEntity('projectImages', updated);
+      if (!ok) {
+        notifySave('به‌روزرسانی مشخصات تصویر ناموفق بود.', false);
+        return false;
+      }
+      await touchLastSaved(now);
+      await refresh();
+      notifySave('توضیح تصویر ذخیره شد.', true);
+      return true;
+    },
+    [deviceId, notifySave, refresh, touchLastSaved]
+  );
+
+  const deleteProjectGalleryImage = useCallback(
+    async (img: ProjectImageRecord, projectTitle: string) => {
+      const ok = await deleteEntity('projectImages', img.id);
+      if (!ok) {
+        notifySave('حذف تصویر تکمیلی پروژه ناموفق بود.', false);
+        return;
+      }
+      const now = new Date().toISOString();
+      await addActivity({
+        entityType: 'project',
+        entityId: img.projectId,
+        action: 'حذف',
+        summary: `حذف تصویر تکمیلی از گالری پروژه «${projectTitle}»`,
+        deviceId,
+      });
+      await touchLastSaved(now);
+      await refresh();
+      notifySave('تصویر از گالری پروژه حذف شد.', true);
     },
     [deviceId, notifySave, refresh, touchLastSaved]
   );
@@ -1179,6 +1285,9 @@ export function useAppStore() {
     deleteProject,
     saveProjectImage,
     deleteProjectImage,
+    saveProjectGalleryImage,
+    updateProjectGalleryImage,
+    deleteProjectGalleryImage,
     saveGolzarImage,
     deleteGolzarImage,
     saveBudget,

@@ -1857,6 +1857,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
         <BudgetProposalEditor
           initial={proposalEditing}
           projects={store.projects}
+          libraryImages={store.golzarImages}
           deviceId={store.settings.deviceId}
           onClose={() => setProposalEditing(undefined)}
           onSave={async (record, isNew) => {

@@ -7,6 +7,7 @@ import {
   sanitizeCsvOrXml,
   sanitizeNumericInputString,
   todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from './format';
 import {
@@ -1380,7 +1381,7 @@ export async function printSelectiveProposalReport(
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     return saveBinaryFile(
       blob,
-      sanitizeExportFileName(`گزارش-بودجه-پیشنهادی-${sheet.fiscalYear || todayIsoDate()}`, '.html'),
+      sanitizeExportFileName(`گزارش-بودجه-پیشنهادی-${sheet.fiscalYear || todayJalaliFileStamp()}`, '.html'),
       'exports',
       'text/html;charset=utf-8'
     );

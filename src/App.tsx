@@ -66,6 +66,9 @@ const REPORT_TITLES: Record<ReportType, string> = {
   'single-project': 'گزارش تفصیلی پروژه',
 };
 
+// Chrome instant JSON + Excel backup/restore is intentionally disabled per user preference
+const CHROME_INSTANT_EXCEL_BACKUP_ENABLED = false;
+
 export default function App() {
   const store = useAppStore();
   const updater = useAppUpdater();
@@ -521,9 +524,10 @@ export default function App() {
     });
   }, []);
 
-  // Periodic automatic JSON + Excel backup whenever data changed
+  // Periodic automatic JSON + Excel backup whenever data changed (disabled when Chrome Excel backup is off)
   useEffect(() => {
     if (
+      !CHROME_INSTANT_EXCEL_BACKUP_ENABLED ||
       sessionState !== 'active' ||
       showSplash ||
       store.loading ||
@@ -549,9 +553,9 @@ export default function App() {
     store.loading,
   ]);
 
-  // Silent disk backup when user switches tabs/minimizes Chrome (if Chrome auto-save folder is connected)
+  // Silent disk backup when user switches tabs/minimizes Chrome (disabled when Chrome Excel backup is off)
   useEffect(() => {
-    if (sessionState !== 'active' || store.loading) return;
+    if (!CHROME_INSTANT_EXCEL_BACKUP_ENABLED || sessionState !== 'active' || store.loading) return;
     const handleVisibility = () => {
       if (document.visibilityState !== 'hidden') return;
       if (!hasUnexportedChanges) return;
@@ -677,7 +681,7 @@ export default function App() {
     if (res.savedAt) {
       store.markBackupVerified(res.savedAt);
     }
-    if (autoBackupPrefs.autoDownloadOnExit) {
+    if (CHROME_INSTANT_EXCEL_BACKUP_ENABLED && autoBackupPrefs.autoDownloadOnExit) {
       const exportRes = await exportFullJsonAndExcelBackup({
         deviceId: store.settings.deviceId,
         deviceName: store.settings.deviceName,
@@ -979,17 +983,19 @@ export default function App() {
         onToggleMobileMenu={() => setMobileMenuOpen((v) => !v)}
         onOpenQuickSearch={() => setCommandPaletteOpen(true)}
         quickBackupSlot={
-          <QuickBackupControl
-            compact={current.route !== 'dashboard' && current.route !== 'home'}
-            busy={instantBackupBusy}
-            hasUnexportedChanges={hasUnexportedChanges}
-            prefs={autoBackupPrefs}
-            storagePersisted={storagePersisted}
-            lastFeedback={instantBackupFeedback}
-            onTriggerInstantBackup={() => void handleInstantBackup('manual')}
-            onUpdatePrefs={updateAutoBackupPrefs}
-            onOpenBackupCenter={() => navigate('support', { supportTab: 'backup', mode: 'drill' })}
-          />
+          CHROME_INSTANT_EXCEL_BACKUP_ENABLED ? (
+            <QuickBackupControl
+              compact={current.route !== 'dashboard' && current.route !== 'home'}
+              busy={instantBackupBusy}
+              hasUnexportedChanges={hasUnexportedChanges}
+              prefs={autoBackupPrefs}
+              storagePersisted={storagePersisted}
+              lastFeedback={instantBackupFeedback}
+              onTriggerInstantBackup={() => void handleInstantBackup('manual')}
+              onUpdatePrefs={updateAutoBackupPrefs}
+              onOpenBackupCenter={() => navigate('support', { supportTab: 'backup', mode: 'drill' })}
+            />
+          ) : undefined
         }
       />
 
@@ -1611,7 +1617,7 @@ export default function App() {
         hasUnsavedChanges={store.hasUnsavedChanges}
         backupResult={safeExitResult}
         exportedFiles={safeExitExportResult}
-        autoExportOnExit={autoBackupPrefs.autoDownloadOnExit}
+        autoExportOnExit={CHROME_INSTANT_EXCEL_BACKUP_ENABLED && autoBackupPrefs.autoDownloadOnExit}
         onToggleAutoExportOnExit={(next) => updateAutoBackupPrefs({ autoDownloadOnExit: next })}
         errorMessage={safeExitError}
         isDesktop={detectRuntimePlatform() === 'electron'}

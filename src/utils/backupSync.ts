@@ -8,7 +8,13 @@ import {
   SyncPackage,
 } from '../types';
 import { getDB, replaceAllDataFromBackup, RollbackSnapshot } from '../db/database';
-import { computeRecordFingerprint, generateId, todayIsoDate } from './format';
+import {
+  computeRecordFingerprint,
+  convertDatesToJalaliDeep,
+  generateId,
+  normalizeDatesFromJalaliDeep,
+  todayJalaliFileStamp,
+} from './format';
 import { saveBinaryFile, SaveFileOutcome, syncAttachmentToDesktopDisk } from './platformBridge';
 
 const SYNC_STORES: SyncEntityStore[] = [
@@ -104,7 +110,7 @@ export async function buildFullZipBackupBlob(
     });
   }
 
-  const manifest = {
+  const manifest = convertDatesToJalaliDeep({
     schemaVersion: 3,
     backupType: 'daftar-fani-full-backup',
     exportedAt: new Date().toISOString(),
@@ -117,12 +123,12 @@ export async function buildFullZipBackupBlob(
     },
     officialLogoDataUrl: settings?.officialLogoDataUrl,
     attachments: attachmentsManifest,
-  };
+  });
 
   zip.file('backup-data.json', JSON.stringify(manifest, null, 2));
 
   const blob = await zip.generateAsync({ type: 'blob' });
-  const filename = `daftar-fani-backup-${todayIsoDate()}.zip`;
+  const filename = `daftar-fani-backup-${todayJalaliFileStamp()}.zip`;
   return { blob, filename };
 }
 
@@ -143,10 +149,11 @@ export async function restoreFullZipBackup(
   if (!jsonStr) {
     throw new Error('فایل پشتیبان معتبر نیست (backup-data.json یافت نشد).');
   }
-  const parsed = JSON.parse(jsonStr);
-  if (parsed.backupType !== 'daftar-fani-full-backup' || !parsed.data) {
+  const rawParsed = JSON.parse(jsonStr);
+  if (rawParsed.backupType !== 'daftar-fani-full-backup' || !rawParsed.data) {
     throw new Error('ساختار فایل پشتیبان با نرم‌افزار دفتر فنی همخوانی ندارد.');
   }
+  const parsed = normalizeDatesFromJalaliDeep(rawParsed);
 
   const restoredAttachments: AttachmentRecord[] = [];
   for (const meta of parsed.attachments ?? []) {
@@ -301,7 +308,7 @@ export async function buildSyncPackage(
     });
   }
 
-  return {
+  return convertDatesToJalaliDeep({
     schemaVersion: 3,
     exportedAt: new Date().toISOString(),
     sourceDeviceId: deviceId,
@@ -311,7 +318,7 @@ export async function buildSyncPackage(
     projectImages,
     officialLogoDataUrl: includeMedia ? settings?.officialLogoDataUrl : undefined,
     attachmentsMeta,
-  };
+  });
 }
 
 export interface SyncAnalysisResult {
@@ -345,10 +352,11 @@ function getRecordDisplayLabel(store: SyncEntityStore, rec: Record<string, unkno
 }
 
 // Strict Pre-Check & Conflict Detection: NEVER writes or deletes silently!
-export async function analyzeIncomingSyncPackage(pkg: SyncPackage): Promise<SyncAnalysisResult> {
-  if (!pkg || !pkg.records) {
+export async function analyzeIncomingSyncPackage(rawPkg: SyncPackage): Promise<SyncAnalysisResult> {
+  if (!rawPkg || !rawPkg.records) {
     throw new Error('بسته JSON معتبر نیست.');
   }
+  const pkg = normalizeDatesFromJalaliDeep(rawPkg);
 
   const db = await getDB();
   const newRecords: Array<{ store: SyncEntityStore; record: Record<string, unknown> }> = [];
@@ -449,13 +457,13 @@ export async function analyzeIncomingSyncPackage(pkg: SyncPackage): Promise<Sync
   const newGolzarImages = (pkg.golzarImages ?? []).filter((g) => !localGolzarIds.has(g.id));
 
   const localProjImgs = await db.getAll('projectImages');
-  const localProjImgMap = new Map(localProjImgs.map((p) => [p.projectId, p]));
+  const localProjImgMap = new Map(localProjImgs.map((p) => [p.id, p]));
   const newProjectImages = (pkg.projectImages ?? []).filter((p) => {
     if (skippedSampleProjectIds.has(p.projectId)) {
       ignoredSampleCount++;
       return false;
     }
-    const existing = localProjImgMap.get(p.projectId);
+    const existing = localProjImgMap.get(p.id);
     return !existing || existing.updatedAt < p.updatedAt;
   });
 

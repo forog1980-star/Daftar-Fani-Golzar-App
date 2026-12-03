@@ -2,6 +2,11 @@ import {
   jalaliPartsToString,
   parseAnyDateToJalaliParts,
   parseAnyDateToLocalDate,
+  parseJalaliDateTimeToIso,
+  parseJalaliInputToIso,
+  stripBidiControls,
+  todayJalaliParts,
+  toEnglishDigits,
 } from './jalali';
 
 export function generateId(prefix = 'rec'): string {
@@ -35,28 +40,216 @@ export function todayIsoDate(): string {
   return `${y}-${m}-${day}`;
 }
 
+export const LRM = '\u200E';
+
+export function todayJalaliFileStamp(): string {
+  const { jy, jm, jd } = todayJalaliParts();
+  return `${String(jy).padStart(4, '0')}-${String(jm).padStart(2, '0')}-${String(jd).padStart(2, '0')}`;
+}
+
+export function formatJalaliDatePlain(iso?: string): string {
+  if (!iso || !iso.trim()) return '—';
+  const parts = parseAnyDateToJalaliParts(iso);
+  if (parts) {
+    return toPersianDigits(jalaliPartsToString(parts));
+  }
+  return toPersianDigits(stripBidiControls(iso));
+}
+
+// Wraps Jalali YYYY/MM/DD in LRM marks so RTL engines (HTML, Excel, Canvas) NEVER invert it to DD/MM/YYYY;
+// visually renders ۱۴۰۵/۰۸/۱۳ which reads right-to-left as روز (۱۳) / ماه (۰۸) / سال (۱۴۰۵).
 export function formatJalaliDate(iso?: string): string {
   if (!iso || !iso.trim()) return '—';
   const parts = parseAnyDateToJalaliParts(iso);
   if (parts) {
-    return toPersianDigits(jalaliPartsToString(parts));
+    return `${LRM}${toPersianDigits(jalaliPartsToString(parts))}${LRM}`;
   }
-  return toPersianDigits(iso);
+  return toPersianDigits(stripBidiControls(iso));
 }
 
 export function formatJalaliDateTime(iso?: string): string {
   if (!iso || !iso.trim()) return '—';
-  const parts = parseAnyDateToJalaliParts(iso);
-  const d = new Date(iso);
-  if (parts && !Number.isNaN(d.getTime())) {
+  const clean = stripBidiControls(iso.trim());
+  const parts = parseAnyDateToJalaliParts(clean);
+  const jTimeMatch = toEnglishDigits(clean).match(
+    /^1[2345]\d{2}[/-]\d{1,2}[/-]\d{1,2}[\s،,]+(\d{1,2}):(\d{2})/
+  );
+  if (parts && jTimeMatch) {
+    const hh = String(Number(jTimeMatch[1])).padStart(2, '0');
+    const mm = String(Number(jTimeMatch[2])).padStart(2, '0');
+    return `${LRM}${toPersianDigits(jalaliPartsToString(parts))}${LRM}، ${LRM}${toPersianDigits(`${hh}:${mm}`)}${LRM}`;
+  }
+  const d = new Date(clean);
+  if (parts && !Number.isNaN(d.getTime()) && /T|\d{1,2}:\d{2}/.test(clean)) {
     const hh = String(d.getHours()).padStart(2, '0');
     const mm = String(d.getMinutes()).padStart(2, '0');
-    return toPersianDigits(`${jalaliPartsToString(parts)}، ${hh}:${mm}`);
+    return `${LRM}${toPersianDigits(jalaliPartsToString(parts))}${LRM}، ${LRM}${toPersianDigits(`${hh}:${mm}`)}${LRM}`;
   }
   if (parts) {
-    return toPersianDigits(jalaliPartsToString(parts));
+    return `${LRM}${toPersianDigits(jalaliPartsToString(parts))}${LRM}`;
   }
-  return toPersianDigits(iso);
+  return toPersianDigits(clean);
+}
+
+const RTL_DATE_OR_TIME_TOKEN_REGEX =
+  /([۰-۹0-9]{4}\/[۰-۹0-9]{1,2}\/[۰-۹0-9]{1,2}|[۰-۹0-9]{1,2}:[۰-۹0-9]{2}(?::[۰-۹0-9]{2})?)/g;
+
+/**
+ * Splits RTL Persian text into alternating Persian (RTL) and Date/Time (LTR) segments
+ * so Word (.docx) exporters can set rightToLeft: false on dates/times and prevent Word from inverting ۱۴۰۵/۰۸/۱۳.
+ */
+export function splitRtlTextWithLtrTokens(text: string): Array<{ text: string; isLtr: boolean }> {
+  const cleaned = stripBidiControls(text || '');
+  if (!cleaned) return [{ text: '', isLtr: false }];
+  const parts = cleaned.split(RTL_DATE_OR_TIME_TOKEN_REGEX);
+  const out: Array<{ text: string; isLtr: boolean }> = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (!seg) continue;
+    out.push({ text: seg, isLtr: i % 2 === 1 });
+  }
+  return out.length > 0 ? out : [{ text: cleaned, isLtr: false }];
+}
+
+/**
+ * Wraps Jalali dates and HH:MM times inside already-HTML-escaped strings in an explicit LTR isolate span
+ * so browsers, print preview, and PDF engines always render ۱۴۰۵/۰۸/۱۳ right-to-left as Day/Month/Year.
+ */
+export function wrapRtlDatesInHtml(escapedHtml: string): string {
+  const cleaned = stripBidiControls(escapedHtml);
+  return cleaned.replace(
+    RTL_DATE_OR_TIME_TOKEN_REGEX,
+    '<span dir="ltr" style="unicode-bidi:isolate;display:inline-block;">$1</span>'
+  );
+}
+
+const SKIP_DEEP_DATE_KEYS = new Set([
+  'dataUrl',
+  'base64Data',
+  'officialLogoDataUrl',
+  'id',
+  'projectId',
+  'documentId',
+  'actionId',
+  'statementId',
+  'paymentId',
+  'amendmentId',
+  'templateId',
+  'sourceDeviceId',
+  'updatedByDevice',
+  'deviceId',
+  'zipEntry',
+  'mimeType',
+  'fileName',
+  'sourceLibraryId',
+]);
+
+const ISO_DATE_ONLY_STRICT = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_STRICT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?$/;
+
+function convertIsoStringToJalali(val: string): string {
+  const trimmed = val.trim();
+  const dtMatch = trimmed.match(ISO_DATETIME_STRICT);
+  if (dtMatch) {
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) {
+      const parts = parseAnyDateToJalaliParts(trimmed);
+      if (parts) {
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        const ss = String(d.getSeconds()).padStart(2, '0');
+        return `${jalaliPartsToString(parts)} ${hh}:${mm}:${ss}`;
+      }
+    }
+  }
+  const dMatch = trimmed.match(ISO_DATE_ONLY_STRICT);
+  if (dMatch) {
+    const gy = Number(dMatch[1]);
+    if (gy >= 1900 && gy <= 2200) {
+      const parts = parseAnyDateToJalaliParts(trimmed);
+      if (parts) {
+        return jalaliPartsToString(parts);
+      }
+    }
+  }
+  return val;
+}
+
+/**
+ * Recursively converts every Gregorian ISO date/datetime string inside an export object/array
+ * into a clean Jalali (Shamsi) string (YYYY/MM/DD or YYYY/MM/DD HH:mm:ss) for JSON exports.
+ */
+export function convertDatesToJalaliDeep<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return convertIsoStringToJalali(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => convertDatesToJalaliDeep(item)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    if (value instanceof Date) {
+      return convertIsoStringToJalali(value.toISOString()) as unknown as T;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SKIP_DEEP_DATE_KEYS.has(k)) {
+        out[k] = v;
+      } else {
+        out[k] = convertDatesToJalaliDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+const JALALI_DATE_KEY_REGEX = /(?:date|at|deadline|periodstart|periodend)$/i;
+
+function normalizeJalaliStringToIso(val: string, key?: string): string {
+  const clean = toEnglishDigits(val.trim()).trim();
+  // Always convert Jalali datetime ("1405/09/12 05:23:28") back to ISO timestamp
+  if (/^1[2345]\d{2}[/-]\d{1,2}[/-]\d{1,2}[\s،,]+\d{1,2}:\d{2}(?::\d{2})?$/.test(clean)) {
+    const isoDt = parseJalaliDateTimeToIso(clean);
+    if (isoDt) return isoDt;
+  }
+  // Convert Jalali date ("1405/09/12") back to ISO YYYY-MM-DD for date-typed keys
+  if (
+    key &&
+    (JALALI_DATE_KEY_REGEX.test(key) || key === 'from' || key === 'to') &&
+    /^1[2345]\d{2}[/-]\d{1,2}[/-]\d{1,2}$/.test(clean)
+  ) {
+    const isoDate = parseJalaliInputToIso(clean);
+    if (isoDate) return isoDate;
+  }
+  return val;
+}
+
+/**
+ * Recursively normalizes incoming Jalali date/datetime fields from exported JSON/backup files
+ * back to canonical internal ISO dates so sync deduplication, sorting, and date arithmetic remain exact.
+ */
+export function normalizeDatesFromJalaliDeep<T>(value: T, currentKey?: string): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return normalizeJalaliStringToIso(value, currentKey) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeDatesFromJalaliDeep(item, currentKey)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SKIP_DEEP_DATE_KEYS.has(k)) {
+        out[k] = v;
+      } else {
+        out[k] = normalizeDatesFromJalaliDeep(v, k);
+      }
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export function toPersianDigits(value: string | number): string {
@@ -401,7 +594,7 @@ export function sanitizeCsvOrXml(text: unknown): string {
 }
 
 export function computeRecordFingerprint(record: Record<string, unknown>): string {
-  const clone = { ...record };
+  const clone = normalizeDatesFromJalaliDeep({ ...record });
   delete clone.createdAt;
   delete clone.updatedAt;
   delete clone.updatedByDevice;

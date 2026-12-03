@@ -1,26 +1,30 @@
 import React, { useState } from 'react';
-import { Camera, Image as ImageIcon, Trash2, Upload } from 'lucide-react';
-import { ProjectImageRecord } from '../../types';
+import { Camera, FolderHeart, Image as ImageIcon, Trash2, Upload } from 'lucide-react';
+import { GolzarImageRecord, ProjectImageRecord } from '../../types';
 import { compressImageFile, ProcessedImageResult } from '../../utils/imageMedia';
 import { formatFileSize } from '../../utils/format';
+import { MediaLibraryPickerModal } from '../common/MediaLibraryPickerModal';
 
 interface ProjectImageUploaderProps {
   projectTitle: string;
   currentImage?: ProjectImageRecord;
+  libraryImages?: GolzarImageRecord[];
   onSaveImage: (processed: ProcessedImageResult) => Promise<void>;
   onDeleteImage: () => Promise<void>;
 }
 
-// Section 5: Dedicated Project Image component with storage picker, mobile camera capture, preview before save, replace & delete
+// Dedicated Project Logo / Primary Cover component with storage picker, shared media library picker, mobile camera capture, preview before save, replace & delete
 export const ProjectImageUploader: React.FC<ProjectImageUploaderProps> = ({
   projectTitle,
   currentImage,
+  libraryImages = [],
   onSaveImage,
   onDeleteImage,
 }) => {
   const [pendingPreview, setPendingPreview] = useState<ProcessedImageResult | null>(null);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -50,13 +54,22 @@ export const ProjectImageUploader: React.FC<ProjectImageUploaderProps> = ({
     <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h4 className="text-sm font-semibold text-[#243B5A]">تصویر پروژه</h4>
+          <h4 className="text-sm font-semibold text-[#243B5A]">لوگو / تصویر شاخص پروژه</h4>
           <p className="mt-0.5 text-[11px] text-[#5B6573]">
-            تصویر اختصاصی متصل به همین پرونده پروژه
+            تصویر یا لوگوی اصلی نمایش‌داده‌شده در کارت و سربرگ همین پرونده پروژه
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#B99A62] bg-[#FFFDF8] px-3 py-1.5 text-xs font-medium text-[#6B511B] hover:bg-[#F7F1E1] cursor-pointer"
+          >
+            <FolderHeart className="h-3.5 w-3.5 text-[#B99A62]" />
+            <span>انتخاب از بانک تصاویر و لوگوها</span>
+          </button>
+
           <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer">
             <Upload className="h-3.5 w-3.5" />
             <span>{currentImage ? 'تعویض از حافظه' : 'انتخاب از حافظه'}</span>
@@ -146,6 +159,32 @@ export const ProjectImageUploader: React.FC<ProjectImageUploaderProps> = ({
           <ImageIcon className="h-6 w-6 text-[#9BA3AE]" />
           <div className="text-xs">هنوز تصویر اختصاصی برای این پروژه ثبت نشده است.</div>
         </div>
+      )}
+
+      {pickerOpen && (
+        <MediaLibraryPickerModal
+          open={pickerOpen}
+          title={`انتخاب لوگو یا تصویر شاخص برای «${projectTitle}»`}
+          subtitle="می‌توانید لوگوی شرکت/مؤسسه همکار یا یکی از تصاویر موجود در بانک رسانه را به‌عنوان تصویر شاخص این پروژه انتخاب کنید."
+          images={libraryImages}
+          multiSelect={false}
+          defaultFilter="all"
+          onClose={() => setPickerOpen(false)}
+          onSelect={(picked) => {
+            const first = picked[0];
+            if (!first) return;
+            setError('');
+            setPendingPreview({
+              fileName: first.fileName,
+              mimeType: first.mimeType,
+              sizeBytes: first.sizeBytes,
+              dataUrl: first.dataUrl,
+              width: 0,
+              height: 0,
+            });
+            setPickerOpen(false);
+          }}
+        />
       )}
     </div>
   );

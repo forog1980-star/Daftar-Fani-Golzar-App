@@ -11,7 +11,7 @@ import {
 import {
   formatFileSize,
   formatJalaliDateTime,
-  todayIsoDate,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from '../../utils/format';
 import { estimateJsonSizeBytes } from '../../utils/imageMedia';
@@ -92,7 +92,7 @@ export const JsonExportWindow: React.FC<{
     setShareNote('');
     const jsonText = JSON.stringify(pkgPreview.pkg, null, 2);
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const fileName = `daftar-fani-data-${todayIsoDate()}.json`;
+    const fileName = `daftar-fani-data-${todayJalaliFileStamp()}.json`;
 
     const outcome = await saveBinaryFile(blob, fileName, 'exports', 'application/json');
     if (outcome.cancelled) {

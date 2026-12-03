@@ -19,6 +19,7 @@ import {
   formatAmount,
   formatJalaliDate,
   sanitizeCsvOrXml,
+  splitRtlTextWithLtrTokens,
   toPersianDigits,
 } from './format';
 import {
@@ -313,26 +314,29 @@ export function buildOfficialStatementPdfModel(
   };
 }
 
-function makeRun(text: string, opts?: { bold?: boolean; size?: number }) {
-  return new TextRun({
-    text,
-    font: {
-      name: BZAR_FONT,
-      cs: BZAR_FONT,
-      ascii: BZAR_FONT,
-      hAnsi: BZAR_FONT,
-      eastAsia: BZAR_FONT,
-    },
-    bold: opts?.bold ?? false,
-    size: opts?.size ?? 20, // 10pt in half-points so 7 boxes fit comfortably on 1 A4 Portrait page
-    color: INK_COLOR,
-    rightToLeft: true,
-    language: { bidirectional: 'fa-IR' },
-  });
+function makeRun(text: string, opts?: { bold?: boolean; size?: number }): TextRun[] {
+  return splitRtlTextWithLtrTokens(text).map(
+    (seg) =>
+      new TextRun({
+        text: seg.text,
+        font: {
+          name: BZAR_FONT,
+          cs: BZAR_FONT,
+          ascii: BZAR_FONT,
+          hAnsi: BZAR_FONT,
+          eastAsia: BZAR_FONT,
+        },
+        bold: opts?.bold ?? false,
+        size: opts?.size ?? 20, // 10pt in half-points so 7 boxes fit comfortably on 1 A4 Portrait page
+        color: INK_COLOR,
+        rightToLeft: !seg.isLtr,
+        language: { bidirectional: 'fa-IR' },
+      })
+  );
 }
 
 function makePara(
-  runs: TextRun[],
+  runs: Array<TextRun | TextRun[]>,
   opts?: {
     align?: (typeof AlignmentType)[keyof typeof AlignmentType];
     before?: number;
@@ -348,7 +352,7 @@ function makePara(
       after: opts?.after ?? 20,
       line: opts?.line ?? 240,
     },
-    children: runs,
+    children: runs.flat(),
   });
 }
 

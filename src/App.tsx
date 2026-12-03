@@ -66,8 +66,6 @@ const REPORT_TITLES: Record<ReportType, string> = {
   'single-project': 'گزارش تفصیلی پروژه',
 };
 
-// Chrome instant JSON + Excel backup/restore is intentionally disabled per user preference
-const CHROME_INSTANT_EXCEL_BACKUP_ENABLED = false;
 
 export default function App() {
   const store = useAppStore();
@@ -130,6 +128,9 @@ export default function App() {
   sessionStateRef.current = sessionState;
   const mobileMenuOpenRef = useRef(mobileMenuOpen);
   mobileMenuOpenRef.current = mobileMenuOpen;
+  const safeExitPhaseRef = useRef<SafeExitPhase>(safeExitPhase);
+  safeExitPhaseRef.current = safeExitPhase;
+  const bypassBeforeUnloadRef = useRef(false);
 
   const current = historyStack[historyStack.length - 1];
 
@@ -524,10 +525,9 @@ export default function App() {
     });
   }, []);
 
-  // Periodic automatic JSON + Excel backup whenever data changed (disabled when Chrome Excel backup is off)
+  // Periodic automatic JSON + Excel backup whenever data changed
   useEffect(() => {
     if (
-      !CHROME_INSTANT_EXCEL_BACKUP_ENABLED ||
       sessionState !== 'active' ||
       showSplash ||
       store.loading ||
@@ -553,9 +553,9 @@ export default function App() {
     store.loading,
   ]);
 
-  // Silent disk backup when user switches tabs/minimizes Chrome (disabled when Chrome Excel backup is off)
+  // Silent disk backup when user switches tabs/minimizes Chrome (only if folder was connected)
   useEffect(() => {
-    if (!CHROME_INSTANT_EXCEL_BACKUP_ENABLED || sessionState !== 'active' || store.loading) return;
+    if (sessionState !== 'active' || store.loading) return;
     const handleVisibility = () => {
       if (document.visibilityState !== 'hidden') return;
       if (!hasUnexportedChanges) return;
@@ -585,8 +585,8 @@ export default function App() {
     store,
   ]);
 
-  // Warn before browser exits with unexported changes, but never block a controlled Electron OTA.
-  // Electron OTA stages and verifies files separately from user data, then atomically swaps the bundle.
+  // Warn before browser exits with unexported changes, but never block a controlled Electron OTA
+  // or a verified safe-exit window close.
   useEffect(() => {
     const shouldWarn = shouldInstallBeforeUnloadGuard({
       platform: detectRuntimePlatform(),
@@ -595,7 +595,7 @@ export default function App() {
         updater.updateStage === 'downloading' ||
         updater.updateStage === 'verifying-integrity' ||
         updater.updateStage === 'ready-to-activate',
-      sessionActive: sessionState === 'active',
+      sessionActive: sessionState === 'active' && safeExitPhase !== 'verified',
       loading: store.loading,
       warningEnabled: autoBackupPrefs.warnBeforeBrowserClose,
       hasUnexportedChanges,
@@ -604,6 +604,9 @@ export default function App() {
     if (!shouldWarn) return;
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (bypassBeforeUnloadRef.current || safeExitPhaseRef.current === 'verified') {
+        return;
+      }
       e.preventDefault();
       e.returnValue = '';
     };
@@ -612,6 +615,7 @@ export default function App() {
   }, [
     autoBackupPrefs.warnBeforeBrowserClose,
     hasUnexportedChanges,
+    safeExitPhase,
     sessionState,
     store.hasUnsavedChanges,
     store.loading,
@@ -681,7 +685,7 @@ export default function App() {
     if (res.savedAt) {
       store.markBackupVerified(res.savedAt);
     }
-    if (CHROME_INSTANT_EXCEL_BACKUP_ENABLED && autoBackupPrefs.autoDownloadOnExit) {
+    if (autoBackupPrefs.autoDownloadOnExit) {
       const exportRes = await exportFullJsonAndExcelBackup({
         deviceId: store.settings.deviceId,
         deviceName: store.settings.deviceName,
@@ -698,8 +702,46 @@ export default function App() {
     setSafeExitPhase('verified');
   }, [autoBackupPrefs.autoDownloadOnExit, liveDataFingerprint, store]);
 
+  const handleQuitDesktopWindow = useCallback(async () => {
+    bypassBeforeUnloadRef.current = true;
+    store.setHasUnsavedChanges(false);
+
+    let invokedNativeQuit = false;
+    if (typeof window.desktopBridge?.quitApp === 'function') {
+      try {
+        await window.desktopBridge.quitApp();
+        invokedNativeQuit = true;
+      } catch {
+        invokedNativeQuit = false;
+      }
+    }
+
+    if (!invokedNativeQuit) {
+      try {
+        window.close();
+      } catch {
+        // Ignore browser close restrictions
+      }
+    }
+
+    // Fallback for older installed Electron wrappers (before quitApp IPC existed) or deferred quits
+    window.setTimeout(() => {
+      try {
+        window.close();
+      } catch {
+        // Ignore
+      }
+    }, 300);
+
+    // Last-resort safeguard so the button never appears stuck if the host shell refuses window.close()
+    window.setTimeout(() => {
+      performExit();
+    }, 1000);
+  }, [performExit, store]);
+
   const handleReturnFromSafeExit = useCallback(() => {
     if (safeExitPhase === 'processing') return;
+    bypassBeforeUnloadRef.current = false;
     setConfirmExitOpen(false);
     setSafeExitPhase('confirm');
     setSafeExitExportResult(null);
@@ -983,19 +1025,17 @@ export default function App() {
         onToggleMobileMenu={() => setMobileMenuOpen((v) => !v)}
         onOpenQuickSearch={() => setCommandPaletteOpen(true)}
         quickBackupSlot={
-          CHROME_INSTANT_EXCEL_BACKUP_ENABLED ? (
-            <QuickBackupControl
-              compact={current.route !== 'dashboard' && current.route !== 'home'}
-              busy={instantBackupBusy}
-              hasUnexportedChanges={hasUnexportedChanges}
-              prefs={autoBackupPrefs}
-              storagePersisted={storagePersisted}
-              lastFeedback={instantBackupFeedback}
-              onTriggerInstantBackup={() => void handleInstantBackup('manual')}
-              onUpdatePrefs={updateAutoBackupPrefs}
-              onOpenBackupCenter={() => navigate('support', { supportTab: 'backup', mode: 'drill' })}
-            />
-          ) : undefined
+          <QuickBackupControl
+            compact={current.route !== 'dashboard' && current.route !== 'home'}
+            busy={instantBackupBusy}
+            hasUnexportedChanges={hasUnexportedChanges}
+            prefs={autoBackupPrefs}
+            storagePersisted={storagePersisted}
+            lastFeedback={instantBackupFeedback}
+            onTriggerInstantBackup={() => void handleInstantBackup('manual')}
+            onUpdatePrefs={updateAutoBackupPrefs}
+            onOpenBackupCenter={() => navigate('support', { supportTab: 'backup', mode: 'drill' })}
+          />
         }
       />
 
@@ -1617,15 +1657,13 @@ export default function App() {
         hasUnsavedChanges={store.hasUnsavedChanges}
         backupResult={safeExitResult}
         exportedFiles={safeExitExportResult}
-        autoExportOnExit={CHROME_INSTANT_EXCEL_BACKUP_ENABLED && autoBackupPrefs.autoDownloadOnExit}
+        autoExportOnExit={autoBackupPrefs.autoDownloadOnExit}
         onToggleAutoExportOnExit={(next) => updateAutoBackupPrefs({ autoDownloadOnExit: next })}
         errorMessage={safeExitError}
         isDesktop={detectRuntimePlatform() === 'electron'}
         onStartSafeExit={() => void handleStartSafeExit()}
         onFinalizeExit={performExit}
-        onQuitDesktopWindow={() => {
-          void window.desktopBridge?.quitApp?.();
-        }}
+        onQuitDesktopWindow={() => void handleQuitDesktopWindow()}
         onReturnToApp={handleReturnFromSafeExit}
       />
     </div>

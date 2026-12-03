@@ -674,7 +674,21 @@ function registerIpcHandlers() {
     abortActiveOta('quit-app');
     abortActiveInstaller('quit-app');
     clearOtaHealthWatchdog();
-    app.quit();
+    setTimeout(() => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.destroy();
+        }
+      } catch {
+        // Ignore window destroy errors during quit
+      }
+      app.quit();
+      const forceTimer = setTimeout(() => {
+        app.exit(0);
+      }, 300);
+      forceTimer.unref?.();
+    }, 30);
+    return { ok: true };
   });
 
   ipcMain.handle('desktop:save-rolling-backup', async (_event, payload) => {

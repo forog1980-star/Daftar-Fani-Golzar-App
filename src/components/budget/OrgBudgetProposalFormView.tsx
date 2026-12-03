@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Edit2,
-  FileDown,
+  Eye,
   FileSpreadsheet,
   FolderPlus,
   Plus,
@@ -20,12 +20,7 @@ import {
   sanitizeNumericInputString,
   toPersianDigits,
 } from '../../utils/format';
-import {
-  buildOrgBudgetLandscapePrintHtml,
-  exportOrgBudgetProposalExcel,
-  exportOrgBudgetProposalPdf,
-  printOrgBudgetProposalPdf,
-} from '../../utils/orgBudgetExcelExporter';
+import { exportOrgBudgetProposalExcel } from '../../utils/orgBudgetExcelExporter';
 import {
   createEmptyBudgetProposalRow,
   createEmptyBudgetProposalSheet,
@@ -39,8 +34,9 @@ import {
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { FloatingWindow } from '../layout/FloatingWindow';
+import { BudgetProposalRowDetailModal } from './BudgetProposalRowDetailModal';
 import { BudgetProposalStatusVisualizer } from './BudgetProposalStatusVisualizer';
-import { OrgFormExportDropdown } from './OrgFormExportDropdown';
+import { ProposalExportSelectorModal } from './ProposalExportSelectorModal';
 
 interface OrgBudgetProposalFormViewProps {
   store: AppStore;
@@ -81,14 +77,22 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
     row: OrgBudgetProposalRow;
     isNew: boolean;
   } | null>(null);
+  const [viewingRowId, setViewingRowId] = useState<string | null>(null);
   const [deletingRow, setDeletingRow] = useState<OrgBudgetProposalRow | null>(null);
   const [deletingSheetOpen, setDeletingSheetOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [selectedImportProjectIds, setSelectedImportProjectIds] = useState<string[]>([]);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [showFullTable, setShowFullTable] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const viewingRowEntry = useMemo(() => {
+    if (!viewingRowId) return null;
+    const idx = sheet.rows.findIndex((r) => r.id === viewingRowId);
+    if (idx < 0) return null;
+    return { row: sheet.rows[idx], index: idx };
+  }, [sheet.rows, viewingRowId]);
 
   const existsInStore = savedSheets.some((s) => s.id === sheet.id);
 
@@ -167,65 +171,21 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
       sheet,
       `بودجه-پیشنهادی-${sheet.fiscalYear || 'جدید'}`
     );
-    if (!outcome.ok && !outcome.cancelled) {
+    if (outcome.ok) {
+      setFeedback({
+        type: 'ok',
+        text:
+          outcome.method === 'electron-disk' && outcome.savedPath
+            ? `فایل اکسل فرم بودجه پیشنهادی ذخیره شد: ${outcome.savedPath}`
+            : `فایل اکسل فرم بودجه پیشنهادی (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+      });
+    } else if (!outcome.cancelled) {
       setFeedback({
         type: 'err',
         text: outcome.error || 'خروجی اکسل فرم بودجه پیشنهادی ناموفق بود.',
       });
     }
   };
-
-  const handleDownloadPdf = async () => {
-    setFeedback(null);
-    try {
-      const outcome = await exportOrgBudgetProposalPdf(
-        sheet,
-        `بودجه-پیشنهادی-${sheet.fiscalYear || 'جدید'}`
-      );
-      if (outcome.ok) {
-        setFeedback({
-          type: 'ok',
-          text:
-            outcome.method === 'electron-disk' && outcome.savedPath
-              ? `فایل PDF فرم بودجه پیشنهادی ذخیره شد: ${outcome.savedPath}`
-              : `فایل PDF افقی (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
-        });
-      } else if (!outcome.cancelled) {
-        setFeedback({
-          type: 'err',
-          text: outcome.error || 'تولید فایل PDF فرم بودجه پیشنهادی ناموفق بود.',
-        });
-      }
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'خطا در تولید فایل PDF.',
-      });
-    }
-  };
-
-  const handlePrintPdf = async () => {
-    setFeedback(null);
-    const outcome = await printOrgBudgetProposalPdf(sheet);
-    if (outcome && !outcome.ok && !outcome.cancelled) {
-      setFeedback({
-        type: 'err',
-        text: outcome.error || 'چاپ مستقیم ناموفق بود؛ از دکمه «خروجی PDF» استفاده کنید.',
-      });
-    }
-  };
-
-  const printPreviewHtml = useMemo(
-    () =>
-      buildOrgBudgetLandscapePrintHtml({
-        title: sheet.sheetTitle || `فرم بودجه پیشنهادی سالانه (${sheet.fiscalYear})`,
-        fiscalYear: sheet.fiscalYear,
-        columns: ORG_BUDGET_PROPOSAL_COLUMNS,
-        rows: sheet.rows.map((r) => ORG_BUDGET_PROPOSAL_COLUMNS.map((c) => r[c.key])),
-        notes: sheet.notes,
-      }),
-    [sheet]
-  );
 
   return (
     <div className="space-y-4">
@@ -246,18 +206,29 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
             <h2 className="text-sm font-bold text-[#1D3250]">فرم بودجه پیشنهادی سالانه</h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSheet(createEmptyBudgetProposalSheet('۱۴۰۶'));
-              setFeedback(null);
-            }}
-            title="پاک‌سازی جدول و شروع فرم جدید"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer shrink-0"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>فرم خالی جدید</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setExportModalOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="h-3.5 w-3.5 shrink-0" />
+              <span>چاپ و خروجی تفکیکی</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSheet(createEmptyBudgetProposalSheet('۱۴۰۶'));
+                setFeedback(null);
+              }}
+              title="پاک‌سازی جدول و شروع فرم جدید"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+              <span>فرم خالی جدید</span>
+            </button>
+          </div>
         </div>
 
         {/* Sheet Selector + Fiscal Year + Action Row */}
@@ -461,6 +432,14 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
+                        onClick={() => setViewingRowId(row.id)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] bg-[#FAF8F3] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                        title="دیدن اطلاعات کامل کد پروژه و چاپ اختصاصی"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setEditingRow({ row: { ...row }, isNew: false })}
                         className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
                         title="ویرایش ردیف"
@@ -545,93 +524,94 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
             <p className="mt-1 text-xs text-[#788290]">از دکمه «فرم پیشنهادی بودجه» برای ثبت اولین پیشنهاد استفاده کنید.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
             {sheet.rows.map((row, idx) => (
-              <article key={row.id} className="overflow-hidden rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
+              <article
+                key={row.id}
+                className="flex flex-col overflow-hidden rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF]"
+              >
                 <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEEAE1] bg-[#F7F5EF] px-4 py-3">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-medium text-[#788290]">ردیف {toPersianDigits(String(idx + 1))}</div>
-                    <h4 className="mt-1 text-sm font-bold text-[#1D3250]">{row.proposedTitle || 'عنوان پیشنهادی ثبت نشده'}</h4>
-                    <p className="mt-1 text-[11px] text-[#66717E]">{row.department || 'معاونت/اداره متولی ثبت نشده'}</p>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-medium text-[#788290] tabular-nums">
+                      <span>ردیف {toPersianDigits(String(idx + 1))}</span>
+                      {row.prevCode.trim() && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-[#243B5A]">
+                            کد {toPersianDigits(row.prevCode.trim())}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <h4 className="mt-1 text-sm font-bold text-[#1D3250]">
+                      {row.proposedTitle || 'عنوان پیشنهادی ثبت نشده'}
+                    </h4>
+                    <p className="mt-0.5 text-[11px] text-[#66717E]">
+                      {row.department || 'معاونت/اداره متولی ثبت نشده'}
+                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button type="button" onClick={() => setEditingRow({ row: { ...row }, isNew: false })} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2]" title="ویرایش ردیف">
-                      <Edit2 className="h-3.5 w-3.5" /> ویرایش
-                    </button>
-                    <button type="button" onClick={() => setDeletingRow(row)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E1C9C9] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#9E3B3B] hover:bg-[#FBF1F1]" title="حذف ردیف">
-                      <Trash2 className="h-3.5 w-3.5" /> حذف
+                  <div className="shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setViewingRowId(row.id)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 text-xs font-semibold text-[#243B5A] transition-colors hover:bg-[#243B5A] hover:text-[#FFFFFF] cursor-pointer whitespace-nowrap"
+                    >
+                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                      <span>دیدن اطلاعات کامل کد پروژه</span>
                     </button>
                   </div>
                 </header>
-                <div className="space-y-3 p-3.5">
+
+                {/* Only the top two panels on the summary card; all remaining fields & single-code print open in the dedicated detail window */}
+                <div className="flex-1 space-y-3 p-3.5">
                   <section className="rounded-xl border border-[#E9E4D9] bg-[#FAF8F3] p-3">
                     <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">سوابق سال قبل</h5>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div><div className="text-[10px] text-[#788290]">پروژه/اقدام سال قبل</div><p className="mt-1 text-xs text-[#263448]">{row.prevProjectTitle || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">کد سال قبل</div><p className="mt-1 text-xs text-[#263448]">{row.prevCode || '—'}</p></div>
-                      <div className="sm:col-span-2"><div className="text-[10px] text-[#788290]">شرح سال قبل</div><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">{row.prevDescription || '—'}</p></div>
-                    </div>
-                  </section>
-                  <section className="rounded-xl border border-[#E2E8E3] bg-[#F5F8F5] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#2E524E]">پیشنهاد سال جدید و اولویت‌ها</h5>
-                    <div className="text-[10px] text-[#788290]">شرح جزئیات سال جدید</div>
-                    <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">{row.proposedDetails || '—'}</p>
-                    <div className="mt-3 grid grid-cols-3 gap-2">
-                      <div className="rounded-lg bg-white p-2 text-center"><div className="text-[10px] text-[#788290]">اولویت ۱</div><div className="mt-1 text-xs font-semibold text-[#263448]">{row.priority1 || '—'}</div></div>
-                      <div className="rounded-lg bg-white p-2 text-center"><div className="text-[10px] text-[#788290]">اولویت ۲</div><div className="mt-1 text-xs font-semibold text-[#263448]">{row.priority2 || '—'}</div></div>
-                      <div className="rounded-lg bg-white p-2 text-center"><div className="text-[10px] text-[#788290]">اولویت ۳</div><div className="mt-1 text-xs font-semibold text-[#263448]">{row.priority3 || '—'}</div></div>
-                    </div>
-                  </section>
-                  <section className="rounded-xl border border-[#E9E4D9] bg-[#FFFFFF] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">واحد و مقدار سنجش</h5>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      <div><div className="text-[10px] text-[#788290]">واحد سال قبل</div><p className="mt-1 text-xs">{row.prevUnit || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">مقدار سال قبل</div><p className="mt-1 text-xs">{row.prevVolume || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">واحد سال جدید</div><p className="mt-1 text-xs">{row.newUnit || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">مقدار سال جدید</div><p className="mt-1 text-xs">{row.newVolume || '—'}</p></div>
-                    </div>
-                  </section>
-                  <section className="rounded-xl border border-[#E9E4D9] bg-[#FFFFFF] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">توزیع فصلی و برآورد بودجه</h5>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      <div><div className="text-[10px] text-[#788290]">بهار</div><p className="mt-1 text-xs">{row.springShare || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">تابستان</div><p className="mt-1 text-xs">{row.summerShare || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">پاییز</div><p className="mt-1 text-xs">{row.autumnShare || '—'}</p></div>
-                      <div><div className="text-[10px] text-[#788290]">زمستان</div><p className="mt-1 text-xs">{row.winterShare || '—'}</p></div>
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EEEAE1] pt-2">
                       <div>
-                        <div className="text-[10px] text-[#788290]">برآورد بودجه (میلیون ریال)</div>
-                        {(() => {
-                          const cleanVal = sanitizeNumericInputString(
-                            row.estimatedBudgetMillionRial,
-                            { allowDecimal: true }
-                          );
-                          const numVal = cleanVal ? Number(cleanVal) : NaN;
-                          const formattedVal = cleanVal
-                            ? formatGroupedNumericString(cleanVal)
-                            : row.estimatedBudgetMillionRial;
-                          const tomanWords =
-                            Number.isFinite(numVal) && numVal !== 0
-                              ? formatCurrencyWordsHelper(numVal, 'میلیون ریال')
-                              : '';
-                          return (
-                            <>
-                              <p className="mt-1 text-sm font-bold tabular-nums text-[#1D3250]">
-                                {formattedVal ? `${formattedVal} میلیون ریال` : '—'}
-                              </p>
-                              {tomanWords && (
-                                <p className="mt-0.5 text-[11px] font-medium text-[#2D6A4F]">
-                                  {tomanWords}
-                                </p>
-                              )}
-                            </>
-                          );
-                        })()}
+                        <div className="text-[10px] text-[#788290]">پروژه/اقدام سال قبل</div>
+                        <p className="mt-1 text-xs text-[#263448]">{row.prevProjectTitle || '—'}</p>
                       </div>
-                      <div className="flex flex-wrap gap-2 text-[10px]">
-                        <span className="rounded-full border border-[#D9DED8] px-2 py-1">{row.continuous ? '✓ مستمر' : '□ مستمر'}</span>
-                        <span className="rounded-full border border-[#D9DED8] px-2 py-1">{row.nonContinuous ? '✓ غیرمستمر' : '□ غیرمستمر'}</span>
+                      <div>
+                        <div className="text-[10px] text-[#788290]">کد سال قبل</div>
+                        <p className="mt-1 text-xs tabular-nums text-[#263448]">
+                          {row.prevCode.trim() ? toPersianDigits(row.prevCode.trim()) : '—'}
+                        </p>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <div className="text-[10px] text-[#788290]">شرح سال قبل</div>
+                        <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">
+                          {row.prevDescription || '—'}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="rounded-xl border border-[#E2E8E3] bg-[#F5F8F5] p-3">
+                    <h5 className="mb-2 text-[11px] font-bold text-[#2E524E]">
+                      پیشنهاد سال جدید و اولویت‌ها
+                    </h5>
+                    <div className="text-[10px] text-[#788290]">شرح جزئیات سال جدید</div>
+                    <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">
+                      {row.proposedDetails || '—'}
+                    </p>
+                    <div className="mt-3 grid grid-cols-3 divide-x divide-x-reverse divide-[#E2E8E3] rounded-lg border border-[#E2E8E3] bg-[#FFFFFF]">
+                      <div className="p-2 text-center">
+                        <div className="text-[10px] text-[#788290]">اولویت ۱</div>
+                        <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
+                          {row.priority1 ? toPersianDigits(row.priority1) : '—'}
+                        </div>
+                      </div>
+                      <div className="p-2 text-center">
+                        <div className="text-[10px] text-[#788290]">اولویت ۲</div>
+                        <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
+                          {row.priority2 ? toPersianDigits(row.priority2) : '—'}
+                        </div>
+                      </div>
+                      <div className="p-2 text-center">
+                        <div className="text-[10px] text-[#788290]">اولویت ۳</div>
+                        <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
+                          {row.priority3 ? toPersianDigits(row.priority3) : '—'}
+                        </div>
                       </div>
                     </div>
                   </section>
@@ -656,13 +636,36 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
         />
       </div>
 
-      {/* Merged Print & Export Dropdown at the Bottom */}
-      <OrgFormExportDropdown
-        onPreview={() => setPreviewOpen(true)}
-        onDownloadPdf={() => void handleDownloadPdf()}
-        onPrintPdf={() => void handlePrintPdf()}
-        onExportExcel={() => void handleExportExcel()}
-      />
+      {/* Selective Print & Export Bar at the Bottom */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] px-4 py-3">
+        <div>
+          <div className="text-xs font-bold text-[#1D3250]">چاپ و دریافت خروجی تفکیکی فرم</div>
+          <div className="mt-0.5 text-[11px] text-[#5B6573]">
+            امکان انتخاب مجزای خلاصه آماری، نمودار دوناتی، نمودار میله‌ای، وضعیت به تفکیک هر کد و
+            جدول رسمی ۲۰ ستونه
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#2E524E]/40 bg-[#F2F7F5] px-3.5 text-xs font-semibold text-[#2E524E] transition-colors hover:bg-[#E3EFEA] cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-4 w-4 shrink-0" />
+            <span>خروجی Excel (جدول رسمی)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExportModalOpen(true)}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-semibold text-[#FAF8F3] transition-colors hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="h-4 w-4 shrink-0" />
+            <span>انتخاب بخش‌ها برای چاپ و خروجی PDF</span>
+          </button>
+        </div>
+      </div>
 
       {/* Structured 20-Field Row Editor Modal */}
       {editingRow && (
@@ -1065,39 +1068,27 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
         </FloatingWindow>
       )}
 
-      {/* Landscape Print Preview Window */}
-      {previewOpen && (
-        <FloatingWindow
-          title="پیش‌نمایش چاپ افقی — فرم بودجه پیشنهادی سالانه"
-          onClose={() => setPreviewOpen(false)}
-          width={1060}
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => void handleDownloadPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 py-1.5 text-xs font-medium text-[#FFFFFF] cursor-pointer"
-              >
-                <FileDown className="h-3.5 w-3.5" />
-                <span>دانلود فایل PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handlePrintPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span>چاپ افقی</span>
-              </button>
-            </div>
-            <iframe
-              title="پیش‌نمایش فرم بودجه پیشنهادی"
-              srcDoc={printPreviewHtml}
-              className="h-[68vh] w-full rounded-lg border border-[#D4CEBF] bg-[#FFFFFF]"
-            />
-          </div>
-        </FloatingWindow>
+      {/* Dedicated Full Details & Single-Code Print Window */}
+      {viewingRowEntry && (
+        <BudgetProposalRowDetailModal
+          sheet={sheet}
+          row={viewingRowEntry.row}
+          rowIndex={viewingRowEntry.index}
+          onClose={() => setViewingRowId(null)}
+          onEdit={(targetRow) => setEditingRow({ row: { ...targetRow }, isNew: false })}
+          onDelete={(targetRow) => setDeletingRow(targetRow)}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* Selective Section Export & Print Modal */}
+      {exportModalOpen && (
+        <ProposalExportSelectorModal
+          sheet={sheet}
+          onClose={() => setExportModalOpen(false)}
+          onExportExcel={handleExportExcel}
+          onFeedback={setFeedback}
+        />
       )}
 
       <ConfirmDialog

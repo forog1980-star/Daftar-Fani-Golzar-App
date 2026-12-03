@@ -158,7 +158,7 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return out;
 }
 
-function createHiResCanvas(widthPx: number, heightPx: number): {
+export function createHiResCanvas(widthPx: number, heightPx: number): {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
 } {
@@ -178,7 +178,7 @@ function createHiResCanvas(widthPx: number, heightPx: number): {
   return { canvas, ctx };
 }
 
-function canvasToRasterPage(
+export function canvasToRasterPage(
   canvas: HTMLCanvasElement,
   pageSizePt: { width: number; height: number }
 ): PdfRasterPageInput {
@@ -192,7 +192,7 @@ function canvasToRasterPage(
   };
 }
 
-function wrapTextLines(
+export function wrapTextLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number
@@ -242,7 +242,7 @@ function wrapTextLines(
   return lines;
 }
 
-const PDF_FONT_FAMILY = '"B Zar", "Tahoma", "Vazirmatn", "Segoe UI", Arial, sans-serif';
+export const PDF_FONT_FAMILY = '"B Zar", "Tahoma", "Vazirmatn", "Segoe UI", Arial, sans-serif';
 
 export interface TablePdfColumn {
   label: string;
@@ -263,10 +263,9 @@ export interface TablePdfOptions {
 }
 
 /**
- * Renders any RTL organizational/report table directly onto high-DPI A4 Canvas pages
- * and returns a genuine downloadable PDF 1.4 Blob.
+ * Renders any RTL organizational/report table onto high-DPI A4 Canvas raster pages.
  */
-export function buildTablePdfBlob(options: TablePdfOptions): Blob {
+export function buildTablePdfRasterPages(options: TablePdfOptions): PdfRasterPageInput[] {
   const isLandscape = (options.orientation ?? 'landscape') === 'landscape';
   const pageSizePt = isLandscape ? PDF_A4_LANDSCAPE_PT : PDF_A4_PORTRAIT_PT;
   const pageW = isLandscape ? 1684 : 1190;
@@ -476,7 +475,15 @@ export function buildTablePdfBlob(options: TablePdfOptions): Blob {
     pageNumber += 1;
   }
 
-  return buildPdfBlobFromRasterPages(pages);
+  return pages;
+}
+
+/**
+ * Renders any RTL organizational/report table directly onto high-DPI A4 Canvas pages
+ * and returns a genuine downloadable PDF 1.4 Blob.
+ */
+export function buildTablePdfBlob(options: TablePdfOptions): Blob {
+  return buildPdfBlobFromRasterPages(buildTablePdfRasterPages(options));
 }
 
 export interface OfficialStatementPdfRenderModel {

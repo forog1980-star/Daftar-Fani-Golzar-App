@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FolderOpen, Printer } from 'lucide-react';
+import { FolderOpen, ListChecks, Plus, Printer } from 'lucide-react';
 import { formatJalaliDate, toPersianDigits } from '../../utils/format';
 import { exportOrgBudgetProposalExcel } from '../../utils/orgBudgetExcelExporter';
 import { OrgBudgetProposalSheet } from '../../utils/orgBudgetForms';
@@ -9,11 +9,15 @@ import { ProposalExportSelectorModal } from './ProposalExportSelectorModal';
 interface OrgBudgetProposalSummaryCardProps {
   sheet: OrgBudgetProposalSheet;
   onEdit: () => void;
+  onAddRow?: () => void;
+  onBulkManage?: () => void;
 }
 
 export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCardProps> = ({
   sheet,
   onEdit,
+  onAddRow,
+  onBulkManage,
 }) => {
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
@@ -38,6 +42,30 @@ export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCard
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onAddRow && (
+              <button
+                type="button"
+                onClick={onAddRow}
+                title="افزودن مستقیم یک کد بودجه جدید به این فرم"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#2E524E] bg-[#2E524E] px-3 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                <span>افزودن کد بودجه</span>
+              </button>
+            )}
+
+            {onBulkManage && (
+              <button
+                type="button"
+                onClick={onBulkManage}
+                title="ویرایش گروهی، افزودن سریع، حذف یا مرتب‌سازی کلی ردیف‌های این فرم"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#B38834] bg-[#FDF8EA] px-3 text-xs font-semibold text-[#785616] transition-colors hover:bg-[#F7EBCB] cursor-pointer whitespace-nowrap"
+              >
+                <ListChecks className="h-3.5 w-3.5 shrink-0" />
+                <span>ویرایش کلی</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setExportModalOpen(true)}
@@ -62,8 +90,8 @@ export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCard
         <BudgetProposalStatusVisualizer
           sheet={sheet}
           embedded
-          onAddFirstRow={onEdit}
-          addFirstRowLabel="ورود به فرم و ثبت اولین ردیف بودجه"
+          onAddFirstRow={onAddRow ?? onEdit}
+          addFirstRowLabel="افزودن اولین کد بودجه پیشنهادی"
         />
       </article>
 

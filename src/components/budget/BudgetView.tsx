@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Lightbulb,
+  ListChecks,
   MapPin,
   Paperclip,
   Plus,
@@ -236,6 +237,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
 
   // Proposal tab UI state
   const [selectedOrgProposalId, setSelectedOrgProposalId] = useState<string | undefined>(undefined);
+  const [pendingOrgFormAction, setPendingOrgFormAction] = useState<'add-row' | 'bulk-edit' | null>(null);
   const [proposalSearch, setProposalSearch] = useState('');
   const [proposalStatusFilter, setProposalStatusFilter] = useState<string>('همه');
   const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
@@ -655,11 +657,40 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleSelectSubTab('org-tracking')}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#C6D5C4] bg-[#FFFFFF] px-3 text-xs font-medium text-[#223E3B] transition-colors hover:bg-[#E7ECEA] cursor-pointer"
+                      onClick={() => {
+                        setPendingOrgFormAction(null);
+                        handleSelectSubTab('org-tracking');
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#C6D5C4] bg-[#FFFFFF] px-3 text-xs font-medium text-[#223E3B] transition-colors hover:bg-[#E7ECEA] cursor-pointer whitespace-nowrap"
                     >
                       <Table2 className="h-3.5 w-3.5 shrink-0" />
                       <span>کد پروژه‌های سال جاری</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingOrgFormAction('add-row');
+                        handleSelectSubTab('org-tracking');
+                      }}
+                      title="افزودن یک کد بودجه جدید به فهرست سال جاری"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#2E524E] px-3 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5 shrink-0" />
+                      <span>افزودن کد بودجه سال جاری</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingOrgFormAction('bulk-edit');
+                        handleSelectSubTab('org-tracking');
+                      }}
+                      title="مدیریت، ویرایش گروهی، افزودن و حذف کدهای بودجه سال جاری"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#B38834] bg-[#FDF8EA] px-3 text-xs font-semibold text-[#785616] transition-colors hover:bg-[#F7EBCB] cursor-pointer whitespace-nowrap"
+                    >
+                      <ListChecks className="h-3.5 w-3.5 shrink-0" />
+                      <span>ویرایش کلی سال جاری</span>
                     </button>
 
                     <button
@@ -1108,6 +1139,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSelectedOrgProposalId(undefined);
+                      setPendingOrgFormAction(null);
                       handleSelectSubTab('org-proposal');
                     }}
                     className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#967023] bg-[#B38834] px-4 text-xs font-semibold text-[#FFFFFF] hover:bg-[#967023] cursor-pointer whitespace-nowrap shrink-0"
@@ -1136,6 +1168,17 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                     sheet={item}
                     onEdit={() => {
                       setSelectedOrgProposalId(item.id);
+                      setPendingOrgFormAction(null);
+                      handleSelectSubTab('org-proposal');
+                    }}
+                    onAddRow={() => {
+                      setSelectedOrgProposalId(item.id);
+                      setPendingOrgFormAction('add-row');
+                      handleSelectSubTab('org-proposal');
+                    }}
+                    onBulkManage={() => {
+                      setSelectedOrgProposalId(item.id);
+                      setPendingOrgFormAction('bulk-edit');
                       handleSelectSubTab('org-proposal');
                     }}
                   />
@@ -1492,6 +1535,8 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
         <OrgBudgetProposalFormView
           store={store}
           initialSheetId={selectedOrgProposalId}
+          initialAction={pendingOrgFormAction}
+          onClearInitialAction={() => setPendingOrgFormAction(null)}
           onBack={() => handleSelectSubTab('proposals')}
         />
       )}
@@ -1500,6 +1545,8 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
       {subTab === 'org-tracking' && (
         <OrgBudgetTrackingFormView
           store={store}
+          initialAction={pendingOrgFormAction}
+          onClearInitialAction={() => setPendingOrgFormAction(null)}
           onBack={() => handleSelectSubTab('credits')}
         />
       )}

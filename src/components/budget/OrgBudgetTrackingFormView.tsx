@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Edit2,
   Eye,
   FileSpreadsheet,
   FolderPlus,
+  ListChecks,
   Plus,
   Printer,
   RotateCcw,
@@ -19,7 +20,9 @@ import { exportOrgBudgetTrackingExcel } from '../../utils/orgBudgetExcelExporter
 import {
   createEmptyBudgetTrackingRow,
   createEmptyBudgetTrackingSheet,
+  formSubmissionToProposalSheet,
   formSubmissionToTrackingSheet,
+  ORG_BUDGET_PROPOSAL_TEMPLATE_ID,
   ORG_BUDGET_TRACKING_COLUMNS,
   ORG_BUDGET_TRACKING_TEMPLATE_ID,
   OrgBudgetTrackingRow,
@@ -35,6 +38,7 @@ import {
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { FloatingWindow } from '../layout/FloatingWindow';
+import { BudgetBulkManagerModal } from './BudgetBulkManagerModal';
 import { BudgetTrackingRowDetailModal } from './BudgetTrackingRowDetailModal';
 import { BudgetTrackingStatusVisualizer } from './BudgetTrackingStatusVisualizer';
 import { TrackingExportSelectorModal } from './TrackingExportSelectorModal';
@@ -42,6 +46,8 @@ import { TrackingExportSelectorModal } from './TrackingExportSelectorModal';
 interface OrgBudgetTrackingFormViewProps {
   store: AppStore;
   onBack?: () => void;
+  initialAction?: 'add-row' | 'bulk-edit' | null;
+  onClearInitialAction?: () => void;
 }
 
 const TrackingPercentInput: React.FC<{ value: string; onChange: (value: string) => void; max?: number }> = ({ value, onChange, max }) => (
@@ -54,6 +60,8 @@ const TrackingPercentInput: React.FC<{ value: string; onChange: (value: string) 
 export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps> = ({
   store,
   onBack,
+  initialAction,
+  onClearInitialAction,
 }) => {
   const savedSheets = useMemo(
     () =>
@@ -61,6 +69,15 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
         .filter((s) => s.templateId === ORG_BUDGET_TRACKING_TEMPLATE_ID)
         .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt))
         .map(formSubmissionToTrackingSheet),
+    [store.formSubmissions]
+  );
+
+  const counterpartProposalSheets = useMemo(
+    () =>
+      store.formSubmissions
+        .filter((s) => s.templateId === ORG_BUDGET_PROPOSAL_TEMPLATE_ID)
+        .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt))
+        .map(formSubmissionToProposalSheet),
     [store.formSubmissions]
   );
 
@@ -77,9 +94,20 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [selectedImportProjectIds, setSelectedImportProjectIds] = useState<string[]>([]);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [bulkManagerOpen, setBulkManagerOpen] = useState(false);
   const [showFullTable, setShowFullTable] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!initialAction) return;
+    if (initialAction === 'add-row') {
+      setEditingRow({ row: createEmptyBudgetTrackingRow(), isNew: true });
+    } else if (initialAction === 'bulk-edit') {
+      setBulkManagerOpen(true);
+    }
+    onClearInitialAction?.();
+  }, [initialAction, onClearInitialAction]);
 
   const viewingRowEntry = useMemo(() => {
     if (!viewingRowId) return null;
@@ -315,10 +343,19 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
               onClick={() =>
                 setEditingRow({ row: createEmptyBudgetTrackingRow(), isNew: true })
               }
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FFFFFF] hover:bg-[#354F73] cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-semibold text-[#FFFFFF] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>فرم پیگیری وضعیت بودجه</span>
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>افزودن کد بودجه جدید</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setBulkManagerOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#B38834] bg-[#FDF8EA] px-3.5 text-xs font-semibold text-[#785616] hover:bg-[#F7EBCB] cursor-pointer whitespace-nowrap"
+            >
+              <ListChecks className="h-3.5 w-3.5 shrink-0" />
+              <span>ویرایش و مدیریت کلی ردیف‌ها</span>
             </button>
 
             {store.projects.length > 0 && (
@@ -328,10 +365,10 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
                   setSelectedImportProjectIds([]);
                   setProjectPickerOpen(true);
                 }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
               >
-                <FolderPlus className="h-3.5 w-3.5" />
-                <span>درج اختیاری از پروژه‌های ثبت‌شده</span>
+                <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                <span>درج از پروژه‌های ثبت‌شده</span>
               </button>
             )}
           </div>
@@ -382,15 +419,37 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] px-4 py-3">
-          <h3 className="text-sm font-bold text-[#1D3250]">ردیف‌های پیگیری بودجه و اجرا</h3>
-          <button
-            type="button"
-            onClick={() => setShowFullTable((value) => !value)}
-            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-          >
-            <Table className="h-3.5 w-3.5" />
-            {showFullTable ? 'نمایش کارت‌های مرتب‌شده' : 'نمایش کامل جدول اطلاعات'}
-          </button>
+          <h3 className="text-sm font-bold text-[#1D3250]">
+            ردیف‌های پیگیری بودجه و اجرا ({toPersianDigits(sheet.rows.length)} کد)
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setEditingRow({ row: createEmptyBudgetTrackingRow(), isNew: true })
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FFFFFF] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>افزودن کد بودجه جدید</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBulkManagerOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#B38834] bg-[#FDF8EA] px-3 text-xs font-semibold text-[#785616] hover:bg-[#F7EBCB] cursor-pointer whitespace-nowrap"
+            >
+              <ListChecks className="h-3.5 w-3.5 shrink-0" />
+              <span>ویرایش کلی / حذف گروهی</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFullTable((value) => !value)}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <Table className="h-3.5 w-3.5" />
+              {showFullTable ? 'نمایش کارت‌های مرتب‌شده' : 'نمایش کامل جدول اطلاعات'}
+            </button>
+          </div>
         </div>
         {showFullTable ? (
           <>
@@ -419,9 +478,8 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
                   colSpan={ORG_BUDGET_TRACKING_COLUMNS.length + 1}
                   className="border border-[#E2DDD0] px-6 py-10 text-center text-xs text-[#788290]"
                 >
-                  این فرم در حالت شروع خالی است. برای ثبت اطلاعات روی دکمه «فرم پیگیری وضعیت
-                  بودجه» کلیک کنید یا از منوی «چاپ و خروجی فرم» در پایین صفحه، قالب استاندارد را
-                  دریافت نمایید.
+                  این فرم در حالت شروع خالی است. برای ثبت اولین کد بودجه روی دکمه «افزودن کد بودجه
+                  جدید» یا «ویرایش و مدیریت کلی ردیف‌ها» کلیک کنید.
                 </td>
               </tr>
             ) : (
@@ -475,7 +533,7 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
           <div className="rounded-2xl border border-dashed border-[#CFC8BA] bg-[#FFFFFF] px-6 py-10 text-center">
             <FileSpreadsheet className="mx-auto h-8 w-8 text-[#8A948F]" />
             <p className="mt-3 text-sm font-semibold text-[#243B5A]">هنوز پروژه‌ای برای پیگیری ثبت نشده است</p>
-            <p className="mt-1 text-xs text-[#788290]">از دکمه «فرم پیگیری وضعیت بودجه» برای ثبت اولین پروژه استفاده کنید.</p>
+            <p className="mt-1 text-xs text-[#788290]">از دکمه «افزودن کد بودجه جدید» یا «ویرایش و مدیریت کلی ردیف‌ها» برای ثبت اولین کد پروژه استفاده کنید.</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -905,6 +963,39 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
           onEdit={(r) => setEditingRow({ row: { ...r }, isNew: false })}
           onDelete={(r) => setDeletingRow(r)}
           onFeedback={setFeedback}
+        />
+      )}
+
+      {/* Holistic Bulk Manager Modal (Add / Delete / Inline Edit / Reorder / Cross-Year Import) */}
+      {bulkManagerOpen && (
+        <BudgetBulkManagerModal
+          mode="tracking"
+          sheet={sheet}
+          counterpartSheets={counterpartProposalSheets}
+          onClose={() => setBulkManagerOpen(false)}
+          onSaveRows={async (nextRows) => {
+            const nextSheet: OrgBudgetTrackingSheet = {
+              ...sheet,
+              rows: nextRows,
+              updatedAt: new Date().toISOString(),
+            };
+            setBulkManagerOpen(false);
+            await persistSheet(nextSheet, true);
+            setFeedback({
+              type: 'ok',
+              text: `تغییرات کلی کدهای بودجه سال جاری (${toPersianDigits(nextRows.length)} ردیف) با موفقیت ذخیره شد.`,
+            });
+          }}
+          onOpenDetailedRowEditor={(targetRow, currentDraftRows) => {
+            const nextSheet: OrgBudgetTrackingSheet = {
+              ...sheet,
+              rows: currentDraftRows,
+              updatedAt: new Date().toISOString(),
+            };
+            setBulkManagerOpen(false);
+            void persistSheet(nextSheet, true);
+            setEditingRow({ row: { ...targetRow }, isNew: false });
+          }}
         />
       )}
 

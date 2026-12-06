@@ -7,6 +7,7 @@ import {
   Eye,
   FileDown,
   FileSpreadsheet,
+  FileText,
   ListChecks,
   PieChart,
   Printer,
@@ -20,6 +21,7 @@ import {
   summarizeOperationalPlan,
   summarizeOrgBudgetProposalSheet,
 } from '../../utils/orgBudgetForms';
+import { exportSelectiveProposalWord } from '../../utils/orgBudgetProposalMultiFormatExporter';
 import {
   buildSelectiveProposalPrintHtml,
   DEFAULT_PROPOSAL_EXPORT_SELECTION,
@@ -65,7 +67,7 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
     DEFAULT_PROPOSAL_EXPORT_SELECTION
   );
   const [showPreview, setShowPreview] = useState(initialMode === 'preview');
-  const [busyAction, setBusyAction] = useState<'pdf' | 'print' | 'excel' | null>(null);
+  const [busyAction, setBusyAction] = useState<'pdf' | 'word' | 'print' | 'excel' | null>(null);
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const summary = useMemo(() => summarizeOrgBudgetProposalSheet(sheet), [sheet]);
@@ -206,14 +208,17 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
     setBusyAction('pdf');
     setLocalNotice(null);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready;
+      }
       const outcome = await exportSelectiveProposalPdf(sheet, selection);
       if (outcome.ok) {
         emitNotice({
           type: 'ok',
           text:
             outcome.method === 'electron-disk' && outcome.savedPath
-              ? `فایل PDF تفکیکی با موفقیت ذخیره شد: ${outcome.savedPath}`
-              : `فایل PDF (${outcome.filename}) مطابق بخش‌های انتخاب‌شده تولید و بارگیری شد.`,
+              ? `فایل PDF باکیفیت تفکیکی با موفقیت ذخیره شد: ${outcome.savedPath}`
+              : `فایل PDF باکیفیت (${outcome.filename}) مطابق بخش‌های انتخاب‌شده تولید و بارگیری شد.`,
         });
       } else if (!outcome.cancelled) {
         emitNotice({
@@ -225,6 +230,39 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
       emitNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'خطا در تولید فایل PDF.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    if (!anySelected) {
+      setLocalNotice({ type: 'err', text: 'لطفاً حداقل یک بخش را برای خروجی Word انتخاب کنید.' });
+      return;
+    }
+    setBusyAction('word');
+    setLocalNotice(null);
+    try {
+      const outcome = await exportSelectiveProposalWord(sheet, selection);
+      if (outcome.ok) {
+        emitNotice({
+          type: 'ok',
+          text:
+            outcome.method === 'electron-disk' && outcome.savedPath
+              ? `فایل Word تفکیکی با موفقیت ذخیره شد: ${outcome.savedPath}`
+              : `فایل Word (${outcome.filename}) مطابق بخش‌های انتخاب‌شده تولید و بارگیری شد.`,
+        });
+      } else if (!outcome.cancelled) {
+        emitNotice({
+          type: 'err',
+          text: outcome.error || 'تولید فایل Word ناموفق بود.',
+        });
+      }
+    } catch (err) {
+      emitNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'خطا در تولید فایل Word.',
       });
     } finally {
       setBusyAction(null);
@@ -458,9 +496,18 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2E524E]/40 bg-[#F2F7F5] px-3 text-xs font-semibold text-[#2E524E] transition-colors hover:bg-[#E3EFEA] disabled:opacity-60 cursor-pointer whitespace-nowrap"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-                <span>خروجی Excel (جدول رسمی)</span>
+                <span>خروجی Excel</span>
               </button>
             )}
+            <button
+              type="button"
+              disabled={!anySelected || busyAction !== null}
+              onClick={() => void handleDownloadWord()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A]/45 bg-[#F4F7FB] px-3 text-xs font-semibold text-[#243B5A] transition-colors hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>{busyAction === 'word' ? 'در حال ساخت Word...' : 'خروجی Word'}</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

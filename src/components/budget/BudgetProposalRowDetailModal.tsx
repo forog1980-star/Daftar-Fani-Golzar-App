@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Calculator,
   ClipboardList,
   Edit2,
   Eye,
   FileDown,
+  FileSpreadsheet,
   FileText,
   Printer,
   Trash2,
@@ -27,6 +29,10 @@ import {
   summarizeOrgBudgetProposalSheet,
 } from '../../utils/orgBudgetForms';
 import {
+  exportSingleProposalRowExcel,
+  exportSingleProposalRowWord,
+} from '../../utils/orgBudgetProposalMultiFormatExporter';
+import {
   buildSingleProposalRowPrintHtml,
   DEFAULT_SINGLE_ROW_EXPORT_OPTIONS,
   exportSingleProposalRowPdf,
@@ -38,6 +44,7 @@ import { ProposalCostAnalysisPanel } from './ProposalCostAnalysisPanel';
 import { ProposalOperationalPlanPanel } from './ProposalOperationalPlanPanel';
 
 export type ProposalRowDetailTab = 'base' | 'operational' | 'cost';
+type SingleRowExportFormat = 'pdf' | 'word' | 'excel';
 
 interface BudgetProposalRowDetailModalProps {
   sheet: OrgBudgetProposalSheet;
@@ -54,6 +61,12 @@ interface BudgetProposalRowDetailModalProps {
   onFeedback?: (msg: { type: 'ok' | 'err'; text: string }) => void;
 }
 
+const TAB_BACK_LABELS: Record<ProposalRowDetailTab, string> = {
+  base: 'بازگشت به اطلاعات پایه کد',
+  operational: 'بازگشت به برنامه عملیاتی',
+  cost: 'بازگشت به آنالیز هزینه‌ای',
+};
+
 export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModalProps> = ({
   sheet,
   row,
@@ -66,20 +79,61 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
   onFeedback,
 }) => {
   const [activeTab, setActiveTab] = useState<ProposalRowDetailTab>(initialTab);
+  const [tabHistory, setTabHistory] = useState<ProposalRowDetailTab[]>([]);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [printSections, setPrintSections] = useState<SingleProposalRowExportOptions>(
     DEFAULT_SINGLE_ROW_EXPORT_OPTIONS
   );
+  const [selectedExportFormat, setSelectedExportFormat] = useState<SingleRowExportFormat>('pdf');
   const [opDirty, setOpDirty] = useState(false);
   const [costDirty, setCostDirty] = useState(false);
-  const [busy, setBusy] = useState<'print' | 'pdf' | null>(null);
+  const [busy, setBusy] = useState<'print' | SingleRowExportFormat | null>(null);
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
+    setTabHistory([]);
     setPreviewOpen(false);
     setLocalNotice(null);
   }, [row.id, initialTab]);
+
+  const navigateToTab = (nextTab: ProposalRowDetailTab) => {
+    if (previewOpen) {
+      setPreviewOpen(false);
+    }
+    if (nextTab === activeTab) return;
+    setTabHistory((prev) => [...prev.slice(-9), activeTab]);
+    setActiveTab(nextTab);
+    setLocalNotice(null);
+  };
+
+  const canGoBack = previewOpen || tabHistory.length > 0 || activeTab !== 'base';
+
+  const backButtonLabel = useMemo(() => {
+    if (previewOpen) return 'بازگشت به پرونده کد';
+    if (tabHistory.length > 0) {
+      const prevTab = tabHistory[tabHistory.length - 1];
+      return TAB_BACK_LABELS[prevTab];
+    }
+    return 'بازگشت به اطلاعات پایه کد';
+  }, [previewOpen, tabHistory]);
+
+  const handleGoBack = () => {
+    setLocalNotice(null);
+    if (previewOpen) {
+      setPreviewOpen(false);
+      return;
+    }
+    if (tabHistory.length > 0) {
+      const prevTab = tabHistory[tabHistory.length - 1];
+      setTabHistory((prev) => prev.slice(0, -1));
+      setActiveTab(prevTab);
+      return;
+    }
+    if (activeTab !== 'base') {
+      setActiveTab('base');
+    }
+  };
 
   const budgetMetrics = useMemo(() => {
     const cleanVal = sanitizeNumericInputString(row.estimatedBudgetMillionRial, {
@@ -150,7 +204,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
       if (outcome && !outcome.ok && !outcome.cancelled) {
         emitNotice({
           type: 'err',
-          text: outcome.error || 'چاپ مستقیم ناموفق بود؛ از دکمه «خروجی PDF» استفاده کنید.',
+          text: outcome.error || 'چاپ مستقیم ناموفق بود؛ از خروجی PDF، Word یا Excel استفاده کنید.',
         });
       }
     } catch (err) {
@@ -163,42 +217,80 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
     }
   };
 
-  const handleDownloadPdf = async () => {
+  const handleExportFormat = async (format: SingleRowExportFormat) => {
     if (!hasAnyPrintSection) {
       setLocalNotice({
         type: 'err',
-        text: 'لطفاً حداقل یک بخش را برای خروجی PDF انتخاب کنید.',
+        text: 'لطفاً حداقل یک بخش را برای دریافت خروجی انتخاب کنید.',
       });
       return;
     }
-    setBusy('pdf');
+    setSelectedExportFormat(format);
+    setBusy(format);
     setLocalNotice(null);
     try {
-      const outcome = await exportSingleProposalRowPdf(
-        sheet,
-        row,
-        rowIndex,
-        undefined,
-        printSections
-      );
-      if (outcome.ok) {
-        emitNotice({
-          type: 'ok',
-          text:
-            outcome.method === 'electron-disk' && outcome.savedPath
-              ? `فایل PDF اختصاصی کد پروژه ذخیره شد: ${outcome.savedPath}`
-              : `فایل PDF اختصاصی کد پروژه (${outcome.filename}) با موفقیت بارگیری شد.`,
-        });
-      } else if (!outcome.cancelled) {
-        emitNotice({
-          type: 'err',
-          text: outcome.error || 'تولید فایل PDF اختصاصی کد پروژه ناموفق بود.',
-        });
+      if (format === 'pdf') {
+        if (typeof document !== 'undefined' && document.fonts?.ready) {
+          await document.fonts.ready;
+        }
+        const outcome = await exportSingleProposalRowPdf(
+          sheet,
+          row,
+          rowIndex,
+          undefined,
+          printSections
+        );
+        if (outcome.ok) {
+          emitNotice({
+            type: 'ok',
+            text:
+              outcome.method === 'electron-disk' && outcome.savedPath
+                ? `فایل PDF باکیفیت کد پروژه ذخیره شد: ${outcome.savedPath}`
+                : `فایل PDF باکیفیت کد پروژه (${outcome.filename}) با موفقیت بارگیری شد.`,
+          });
+        } else if (!outcome.cancelled) {
+          emitNotice({
+            type: 'err',
+            text: outcome.error || 'تولید فایل PDF اختصاصی کد پروژه ناموفق بود.',
+          });
+        }
+      } else if (format === 'word') {
+        const outcome = await exportSingleProposalRowWord(sheet, row, rowIndex, printSections);
+        if (outcome.ok) {
+          emitNotice({
+            type: 'ok',
+            text:
+              outcome.method === 'electron-disk' && outcome.savedPath
+                ? `فایل Word اختصاصی کد پروژه ذخیره شد: ${outcome.savedPath}`
+                : `فایل Word اختصاصی کد پروژه (${outcome.filename}) با موفقیت بارگیری شد.`,
+          });
+        } else if (!outcome.cancelled) {
+          emitNotice({
+            type: 'err',
+            text: outcome.error || 'تولید فایل Word اختصاصی کد پروژه ناموفق بود.',
+          });
+        }
+      } else {
+        const outcome = await exportSingleProposalRowExcel(sheet, row, rowIndex, printSections);
+        if (outcome.ok) {
+          emitNotice({
+            type: 'ok',
+            text:
+              outcome.method === 'electron-disk' && outcome.savedPath
+                ? `فایل Excel اختصاصی کد پروژه ذخیره شد: ${outcome.savedPath}`
+                : `فایل Excel اختصاصی کد پروژه (${outcome.filename}) با موفقیت بارگیری شد.`,
+          });
+        } else if (!outcome.cancelled) {
+          emitNotice({
+            type: 'err',
+            text: outcome.error || 'تولید فایل Excel اختصاصی کد پروژه ناموفق بود.',
+          });
+        }
       }
     } catch (err) {
       emitNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'خطا در تولید فایل PDF اختصاصی.',
+        text: err instanceof Error ? err.message : 'خطا در تولید فایل خروجی اختصاصی.',
       });
     } finally {
       setBusy(null);
@@ -240,12 +332,12 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
     ? `پرونده کامل کد بودجه ${toPersianDigits(row.prevCode.trim())}`
     : `پرونده کامل ردیف ${toPersianDigits(rowIndex + 1)} بودجه پیشنهادی`;
 
-  const modalWidth = previewOpen ? 1040 : activeTab === 'base' ? 920 : 1080;
+  const modalWidth = previewOpen ? 1040 : activeTab === 'base' ? 940 : 1080;
 
   return (
     <FloatingWindow title={modalTitle} onClose={onClose} width={modalWidth}>
       <div className="space-y-3.5 text-xs">
-        {/* Clean Top Action Bar (Title + Print/PDF Controls) */}
+        {/* Top Action Bar (Back + Title + Preview + Direct Print) */}
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFECE4] pb-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5B6573] tabular-nums">
@@ -267,6 +359,17 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canGoBack && (
+              <button
+                type="button"
+                onClick={handleGoBack}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#E5EBF2] px-3 text-xs font-semibold text-[#243B5A] transition-colors hover:bg-[#D5E0EE] cursor-pointer whitespace-nowrap"
+              >
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                <span>{backButtonLabel}</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={!hasAnyPrintSection}
@@ -274,7 +377,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] transition-colors hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Eye className="h-3.5 w-3.5 shrink-0" />
-              <span>{previewOpen ? 'بازگشت به پرونده' : 'پیش‌نمایش چاپ'}</span>
+              <span>{previewOpen ? 'بستن پیش‌نمایش' : 'پیش‌نمایش چاپ'}</span>
             </button>
 
             <button
@@ -286,23 +389,13 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
               <Printer className="h-3.5 w-3.5 shrink-0" />
               <span>{busy === 'print' ? 'در حال چاپ...' : 'پرینت این کد'}</span>
             </button>
-
-            <button
-              type="button"
-              disabled={busy !== null || !hasAnyPrintSection}
-              onClick={() => void handleDownloadPdf()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#FFFFFF] px-3 text-xs font-semibold text-[#2E524E] transition-colors hover:bg-[#EEF4F0] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            >
-              <FileDown className="h-3.5 w-3.5 shrink-0" />
-              <span>{busy === 'pdf' ? 'در حال ساخت PDF...' : 'خروجی PDF'}</span>
-            </button>
           </div>
         </div>
 
-        {/* Selectable Sections for Single-Code Print / PDF */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EAE5DA] bg-[#FAF8F3] px-3 py-2 text-[11px] text-[#5B6573]">
-          <span className="font-medium text-[#243B5A]">بخش‌های مشمول چاپ و PDF این کد:</span>
-          <div className="flex flex-wrap items-center gap-4">
+        {/* Selectable Sections + Multi-Format Export Strip (PDF / Word / Excel) */}
+        <div className="flex flex-col gap-2.5 rounded-xl border border-[#E4DEC9] bg-[#FAF8F3] px-3.5 py-2.5 text-[11px] lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="font-semibold text-[#243B5A]">بخش‌های خروجی:</span>
             <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -350,6 +443,46 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
               </span>
             </label>
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0 border-t border-[#EAE4D6] pt-2 lg:border-t-0 lg:pt-0">
+            <span className="text-[#5B6573] ml-1">دریافت فایل:</span>
+            <button
+              type="button"
+              disabled={busy !== null || !hasAnyPrintSection}
+              onClick={() => void handleExportFormat('pdf')}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                selectedExportFormat === 'pdf'
+                  ? 'border-[#8C2F2F] bg-[#FFFFFF] text-[#8C2F2F] hover:bg-[#FDF2F2]'
+                  : 'border-[#D4CEBF] bg-[#FFFFFF] text-[#8C2F2F] hover:bg-[#FDF2F2]'
+              }`}
+              title="دریافت فایل PDF باکیفیت چاپ (۳۰۰+ DPI)"
+            >
+              <FileDown className="h-3.5 w-3.5 shrink-0" />
+              <span>{busy === 'pdf' ? 'در حال ساخت PDF...' : 'خروجی PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null || !hasAnyPrintSection}
+              onClick={() => void handleExportFormat('word')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#243B5A]/55 bg-[#FFFFFF] px-2.5 text-[11px] font-semibold text-[#243B5A] transition-colors hover:bg-[#E8EFF7] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              title="دریافت فایل Word قابل ویرایش (.docx)"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>{busy === 'word' ? 'در حال ساخت Word...' : 'خروجی Word'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null || !hasAnyPrintSection}
+              onClick={() => void handleExportFormat('excel')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E524E]/55 bg-[#FFFFFF] px-2.5 text-[11px] font-semibold text-[#2E524E] transition-colors hover:bg-[#EAF3EE] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              title="دریافت فایل Excel چندبرگی (.xlsx)"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+              <span>{busy === 'excel' ? 'در حال ساخت Excel...' : 'خروجی Excel'}</span>
+            </button>
+          </div>
         </div>
 
         {/* 3 Independent Dossier Tabs */}
@@ -360,7 +493,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
           >
             <button
               type="button"
-              onClick={() => setActiveTab('base')}
+              onClick={() => navigateToTab('base')}
               className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'base'
                   ? 'border-[#243B5A] bg-[#243B5A] text-[#FFFFFF]'
@@ -373,7 +506,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
 
             <button
               type="button"
-              onClick={() => setActiveTab('operational')}
+              onClick={() => navigateToTab('operational')}
               className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'operational'
                   ? 'border-[#2E524E] bg-[#2E524E] text-[#FFFFFF]'
@@ -405,7 +538,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
 
             <button
               type="button"
-              onClick={() => setActiveTab('cost')}
+              onClick={() => navigateToTab('cost')}
               className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'cost'
                   ? 'border-[#785616] bg-[#785616] text-[#FFFFFF]'
@@ -655,7 +788,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
           </div>
         )}
 
-        {/* Footer Management Actions (Edit Base, Delete, Close) */}
+        {/* Footer Management Actions (Edit Base, Delete, Back, Close) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2DDD0] pt-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -683,13 +816,26 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-9 items-center rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-4 text-xs font-medium text-[#5B6573] transition-colors hover:bg-[#FAF8F3] cursor-pointer whitespace-nowrap"
-          >
-            بستن پرونده
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canGoBack && (
+              <button
+                type="button"
+                onClick={handleGoBack}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#E5EBF2] px-3.5 text-xs font-semibold text-[#243B5A] transition-colors hover:bg-[#D5E0EE] cursor-pointer whitespace-nowrap"
+              >
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                <span>{backButtonLabel}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-9 items-center rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-4 text-xs font-medium text-[#5B6573] transition-colors hover:bg-[#FAF8F3] cursor-pointer whitespace-nowrap"
+            >
+              بستن پرونده
+            </button>
+          </div>
         </div>
       </div>
     </FloatingWindow>

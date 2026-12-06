@@ -158,22 +158,39 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return out;
 }
 
-export function createHiResCanvas(widthPx: number, heightPx: number): {
+export const DEFAULT_PDF_RENDER_SCALE = 2.4;
+
+export function createHiResCanvas(
+  widthPx: number,
+  heightPx: number,
+  renderScale: number = DEFAULT_PDF_RENDER_SCALE
+): {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
 } {
   if (typeof document === 'undefined') {
     throw new Error('ساخت PDF گرافیکی فقط در محیط مرورگر یا اپ پشتیبانی می‌شود.');
   }
+  const safeScale =
+    Number.isFinite(renderScale) && renderScale > 0
+      ? Math.min(3, Math.max(1, renderScale))
+      : DEFAULT_PDF_RENDER_SCALE;
+  // Cap physical dimension at 4096px for universal WebView/GPU compatibility
+  const maxDim = Math.max(widthPx, heightPx, 1);
+  const clampedScale = Math.min(safeScale, 4096 / maxDim);
+
   const canvas = document.createElement('canvas');
-  canvas.width = widthPx;
-  canvas.height = heightPx;
+  canvas.width = Math.max(1, Math.round(widthPx * clampedScale));
+  canvas.height = Math.max(1, Math.round(heightPx * clampedScale));
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('بستر رسم گرافیکی مرورگر (Canvas 2D) برای تولید PDF در دسترس نیست.');
   }
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, widthPx, heightPx);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(clampedScale, clampedScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.direction = 'rtl';
   return { canvas, ctx };
 }
@@ -182,7 +199,7 @@ export function canvasToRasterPage(
   canvas: HTMLCanvasElement,
   pageSizePt: { width: number; height: number }
 ): PdfRasterPageInput {
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.98);
   return {
     jpegBytes: dataUrlToUint8Array(dataUrl),
     widthPx: canvas.width,
@@ -242,7 +259,7 @@ export function wrapTextLines(
   return lines;
 }
 
-export const PDF_FONT_FAMILY = '"B Zar", "Tahoma", "Vazirmatn", "Segoe UI", Arial, sans-serif';
+export const PDF_FONT_FAMILY = '"Vazirmatn", "B Zar", "Tahoma", "Segoe UI", Arial, sans-serif';
 
 export interface TablePdfColumn {
   label: string;

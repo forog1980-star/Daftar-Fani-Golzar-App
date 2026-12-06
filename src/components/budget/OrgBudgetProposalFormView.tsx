@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Calculator,
+  ClipboardList,
   Edit2,
   Eye,
   FileSpreadsheet,
@@ -16,6 +18,7 @@ import {
 import { AppStore } from '../../hooks/useAppStore';
 import { Project } from '../../types';
 import {
+  formatCleanNumericString,
   formatCurrencyWordsHelper,
   formatGroupedNumericString,
   sanitizeNumericInputString,
@@ -33,12 +36,17 @@ import {
   OrgBudgetProposalRow,
   OrgBudgetProposalSheet,
   proposalSheetToFormSubmission,
+  summarizeCostAnalysis,
+  summarizeOperationalPlan,
 } from '../../utils/orgBudgetForms';
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { BudgetBulkManagerModal } from './BudgetBulkManagerModal';
-import { BudgetProposalRowDetailModal } from './BudgetProposalRowDetailModal';
+import {
+  BudgetProposalRowDetailModal,
+  ProposalRowDetailTab,
+} from './BudgetProposalRowDetailModal';
 import { BudgetProposalStatusVisualizer } from './BudgetProposalStatusVisualizer';
 import { ProposalExportSelectorModal } from './ProposalExportSelectorModal';
 
@@ -94,7 +102,10 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
     row: OrgBudgetProposalRow;
     isNew: boolean;
   } | null>(null);
-  const [viewingRowId, setViewingRowId] = useState<string | null>(null);
+  const [viewingRowTarget, setViewingRowTarget] = useState<{
+    id: string;
+    tab: ProposalRowDetailTab;
+  } | null>(null);
   const [deletingRow, setDeletingRow] = useState<OrgBudgetProposalRow | null>(null);
   const [deletingSheetOpen, setDeletingSheetOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
@@ -116,11 +127,11 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
   }, [initialAction, onClearInitialAction]);
 
   const viewingRowEntry = useMemo(() => {
-    if (!viewingRowId) return null;
-    const idx = sheet.rows.findIndex((r) => r.id === viewingRowId);
+    if (!viewingRowTarget) return null;
+    const idx = sheet.rows.findIndex((r) => r.id === viewingRowTarget.id);
     if (idx < 0) return null;
-    return { row: sheet.rows[idx], index: idx };
-  }, [sheet.rows, viewingRowId]);
+    return { row: sheet.rows[idx], index: idx, tab: viewingRowTarget.tab };
+  }, [sheet.rows, viewingRowTarget]);
 
   const existsInStore = savedSheets.some((s) => s.id === sheet.id);
 
@@ -162,6 +173,22 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
     setFeedback({ type: 'ok', text: 'ردیف در فرم بودجه پیشنهادی ثبت و ذخیره شد.' });
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => window.scrollTo({ top: savedScrollY }));
+    }
+  };
+
+  const handleUpdateRowInPlace = async (
+    updatedRow: OrgBudgetProposalRow,
+    successMessage?: string
+  ) => {
+    const nextRows = sheet.rows.map((r) => (r.id === updatedRow.id ? updatedRow : r));
+    const nextSheet: OrgBudgetProposalSheet = {
+      ...sheet,
+      rows: nextRows,
+      updatedAt: new Date().toISOString(),
+    };
+    await persistSheet(nextSheet, true);
+    if (successMessage) {
+      setFeedback({ type: 'ok', text: successMessage });
     }
   };
 
@@ -492,9 +519,9 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setViewingRowId(row.id)}
+                        onClick={() => setViewingRowTarget({ id: row.id, tab: 'base' })}
                         className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] bg-[#FAF8F3] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                        title="دیدن اطلاعات کامل کد پروژه و چاپ اختصاصی"
+                        title="دیدن پرونده کامل، برنامه عملیاتی، آنالیز هزینه‌ای و چاپ"
                       >
                         <Eye className="h-3.5 w-3.5" />
                       </button>
@@ -585,99 +612,162 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
-            {sheet.rows.map((row, idx) => (
-              <article
-                key={row.id}
-                className="flex flex-col overflow-hidden rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF]"
-              >
-                <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEEAE1] bg-[#F7F5EF] px-4 py-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-medium text-[#788290] tabular-nums">
-                      <span>ردیف {toPersianDigits(String(idx + 1))}</span>
-                      {row.prevCode.trim() && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-[#243B5A]">
-                            کد {toPersianDigits(row.prevCode.trim())}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    <h4 className="mt-1 text-sm font-bold text-[#1D3250]">
-                      {row.proposedTitle || 'عنوان پیشنهادی ثبت نشده'}
-                    </h4>
-                    <p className="mt-0.5 text-[11px] text-[#66717E]">
-                      {row.department || 'معاونت/اداره متولی ثبت نشده'}
-                    </p>
-                  </div>
-                  <div className="shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setViewingRowId(row.id)}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 text-xs font-semibold text-[#243B5A] transition-colors hover:bg-[#243B5A] hover:text-[#FFFFFF] cursor-pointer whitespace-nowrap"
-                    >
-                      <Eye className="h-3.5 w-3.5 shrink-0" />
-                      <span>دیدن اطلاعات کامل کد پروژه</span>
-                    </button>
-                  </div>
-                </header>
+            {sheet.rows.map((row, idx) => {
+              const opSummary = summarizeOperationalPlan(row.operationalPlan);
+              const costSummary = summarizeCostAnalysis(
+                row.costAnalysis,
+                row.estimatedBudgetMillionRial
+              );
+              const costTotalFormatted =
+                costSummary.totalMillionRial > 0
+                  ? `${formatGroupedNumericString(
+                      formatCleanNumericString(costSummary.totalMillionRial, 2) || '0'
+                    )} میلیون ریال`
+                  : '';
 
-                {/* Only the top two panels on the summary card; all remaining fields & single-code print open in the dedicated detail window */}
-                <div className="flex-1 space-y-3 p-3.5">
-                  <section className="rounded-xl border border-[#E9E4D9] bg-[#FAF8F3] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">سوابق سال قبل</h5>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div>
-                        <div className="text-[10px] text-[#788290]">پروژه/اقدام سال قبل</div>
-                        <p className="mt-1 text-xs text-[#263448]">{row.prevProjectTitle || '—'}</p>
+              return (
+                <article
+                  key={row.id}
+                  className="flex flex-col overflow-hidden rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF]"
+                >
+                  <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEEAE1] bg-[#F7F5EF] px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-medium text-[#788290] tabular-nums">
+                        <span>ردیف {toPersianDigits(String(idx + 1))}</span>
+                        {row.prevCode.trim() && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-[#243B5A]">
+                              کد {toPersianDigits(row.prevCode.trim())}
+                            </span>
+                          </>
+                        )}
                       </div>
-                      <div>
-                        <div className="text-[10px] text-[#788290]">کد سال قبل</div>
-                        <p className="mt-1 text-xs tabular-nums text-[#263448]">
-                          {row.prevCode.trim() ? toPersianDigits(row.prevCode.trim()) : '—'}
-                        </p>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <div className="text-[10px] text-[#788290]">شرح سال قبل</div>
-                        <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">
-                          {row.prevDescription || '—'}
-                        </p>
-                      </div>
+                      <h4 className="mt-1 text-sm font-bold text-[#1D3250]">
+                        {row.proposedTitle || 'عنوان پیشنهادی ثبت نشده'}
+                      </h4>
+                      <p className="mt-0.5 text-[11px] text-[#66717E]">
+                        {row.department || 'معاونت/اداره متولی ثبت نشده'}
+                      </p>
                     </div>
-                  </section>
+                    <div className="shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewingRowTarget({ id: row.id, tab: 'base' })}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 text-xs font-semibold text-[#243B5A] transition-colors hover:bg-[#243B5A] hover:text-[#FFFFFF] cursor-pointer whitespace-nowrap"
+                      >
+                        <Eye className="h-3.5 w-3.5 shrink-0" />
+                        <span>دیدن اطلاعات کامل کد پروژه</span>
+                      </button>
+                    </div>
+                  </header>
 
-                  <section className="rounded-xl border border-[#E2E8E3] bg-[#F5F8F5] p-3">
-                    <h5 className="mb-2 text-[11px] font-bold text-[#2E524E]">
-                      پیشنهاد سال جدید و اولویت‌ها
-                    </h5>
-                    <div className="text-[10px] text-[#788290]">شرح جزئیات سال جدید</div>
-                    <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">
-                      {row.proposedDetails || '—'}
-                    </p>
-                    <div className="mt-3 grid grid-cols-3 divide-x divide-x-reverse divide-[#E2E8E3] rounded-lg border border-[#E2E8E3] bg-[#FFFFFF]">
-                      <div className="p-2 text-center">
-                        <div className="text-[10px] text-[#788290]">اولویت ۱</div>
-                        <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
-                          {row.priority1 ? toPersianDigits(row.priority1) : '—'}
+                  {/* Top two panels on the summary card; operational plan, cost analysis & print open directly in dossier */}
+                  <div className="flex-1 space-y-3 p-3.5">
+                    <section className="rounded-xl border border-[#E9E4D9] bg-[#FAF8F3] p-3">
+                      <h5 className="mb-2 text-[11px] font-bold text-[#435B52]">سوابق سال قبل</h5>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <div className="text-[10px] text-[#788290]">پروژه/اقدام سال قبل</div>
+                          <p className="mt-1 text-xs text-[#263448]">{row.prevProjectTitle || '—'}</p>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-[#788290]">کد سال قبل</div>
+                          <p className="mt-1 text-xs tabular-nums text-[#263448]">
+                            {row.prevCode.trim() ? toPersianDigits(row.prevCode.trim()) : '—'}
+                          </p>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <div className="text-[10px] text-[#788290]">شرح سال قبل</div>
+                          <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">
+                            {row.prevDescription || '—'}
+                          </p>
                         </div>
                       </div>
-                      <div className="p-2 text-center">
-                        <div className="text-[10px] text-[#788290]">اولویت ۲</div>
-                        <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
-                          {row.priority2 ? toPersianDigits(row.priority2) : '—'}
+                    </section>
+
+                    <section className="rounded-xl border border-[#E2E8E3] bg-[#F5F8F5] p-3">
+                      <h5 className="mb-2 text-[11px] font-bold text-[#2E524E]">
+                        پیشنهاد سال جدید و اولویت‌ها
+                      </h5>
+                      <div className="text-[10px] text-[#788290]">شرح جزئیات سال جدید</div>
+                      <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#263448]">
+                        {row.proposedDetails || '—'}
+                      </p>
+                      <div className="mt-3 grid grid-cols-3 divide-x divide-x-reverse divide-[#E2E8E3] rounded-lg border border-[#E2E8E3] bg-[#FFFFFF]">
+                        <div className="p-2 text-center">
+                          <div className="text-[10px] text-[#788290]">اولویت ۱</div>
+                          <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
+                            {row.priority1 ? toPersianDigits(row.priority1) : '—'}
+                          </div>
+                        </div>
+                        <div className="p-2 text-center">
+                          <div className="text-[10px] text-[#788290]">اولویت ۲</div>
+                          <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
+                            {row.priority2 ? toPersianDigits(row.priority2) : '—'}
+                          </div>
+                        </div>
+                        <div className="p-2 text-center">
+                          <div className="text-[10px] text-[#788290]">اولویت ۳</div>
+                          <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
+                            {row.priority3 ? toPersianDigits(row.priority3) : '—'}
+                          </div>
                         </div>
                       </div>
-                      <div className="p-2 text-center">
-                        <div className="text-[10px] text-[#788290]">اولویت ۳</div>
-                        <div className="mt-1 text-xs font-semibold tabular-nums text-[#263448]">
-                          {row.priority3 ? toPersianDigits(row.priority3) : '—'}
-                        </div>
-                      </div>
+                    </section>
+                  </div>
+
+                  {/* Operational Plan & Cost Analysis Dossier Footer */}
+                  <footer className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#EEEAE1] bg-[#FAF8F3] px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5B6573] tabular-nums">
+                      <span>
+                        برنامه عملیاتی:{' '}
+                        <strong className={opSummary.hasContent ? 'text-[#2E524E]' : 'font-medium text-[#788290]'}>
+                          {opSummary.stepCount > 0
+                            ? `${toPersianDigits(opSummary.stepCount)} گام (${toPersianDigits(opSummary.totalWeight)}٪)`
+                            : opSummary.hasContent
+                              ? 'ثبت‌شده'
+                              : 'ثبت‌نشده'}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        آنالیز هزینه‌ای:{' '}
+                        <strong className={costSummary.hasContent ? 'text-[#785616]' : 'font-medium text-[#788290]'}>
+                          {costSummary.itemCount > 0
+                            ? `${toPersianDigits(costSummary.itemCount)} قلم${costTotalFormatted ? ` (${costTotalFormatted})` : ''}`
+                            : costSummary.historicalCount > 0
+                              ? `${toPersianDigits(costSummary.historicalCount)} سال سابقه`
+                              : costSummary.hasContent
+                                ? 'ثبت‌شده'
+                                : 'ثبت‌نشده'}
+                        </strong>
+                      </span>
                     </div>
-                  </section>
-                </div>
-              </article>
-            ))}
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewingRowTarget({ id: row.id, tab: 'operational' })}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E524E]/45 bg-[#FFFFFF] px-2.5 text-[11px] font-semibold text-[#2E524E] transition-colors hover:bg-[#2E524E] hover:text-[#FFFFFF] cursor-pointer whitespace-nowrap"
+                      >
+                        <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+                        <span>برنامه عملیاتی</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setViewingRowTarget({ id: row.id, tab: 'cost' })}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#B38834]/60 bg-[#FFFFFF] px-2.5 text-[11px] font-semibold text-[#785616] transition-colors hover:bg-[#785616] hover:text-[#FFFFFF] cursor-pointer whitespace-nowrap"
+                      >
+                        <Calculator className="h-3.5 w-3.5 shrink-0" />
+                        <span>آنالیز هزینه‌ای و تاریخی</span>
+                      </button>
+                    </div>
+                  </footer>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
@@ -1128,15 +1218,17 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
         </FloatingWindow>
       )}
 
-      {/* Dedicated Full Details & Single-Code Print Window */}
+      {/* Dedicated Full Details, Operational Plan, Cost Analysis & Single-Code Print Window */}
       {viewingRowEntry && (
         <BudgetProposalRowDetailModal
           sheet={sheet}
           row={viewingRowEntry.row}
           rowIndex={viewingRowEntry.index}
-          onClose={() => setViewingRowId(null)}
+          initialTab={viewingRowEntry.tab}
+          onClose={() => setViewingRowTarget(null)}
           onEdit={(targetRow) => setEditingRow({ row: { ...targetRow }, isNew: false })}
           onDelete={(targetRow) => setDeletingRow(targetRow)}
+          onUpdateRow={handleUpdateRowInPlace}
           onFeedback={setFeedback}
         />
       )}

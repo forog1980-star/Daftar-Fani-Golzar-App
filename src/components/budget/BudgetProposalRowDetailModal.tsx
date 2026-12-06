@@ -1,5 +1,14 @@
-import React, { useMemo, useState } from 'react';
-import { Edit2, Eye, FileDown, Printer, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Calculator,
+  ClipboardList,
+  Edit2,
+  Eye,
+  FileDown,
+  FileText,
+  Printer,
+  Trash2,
+} from 'lucide-react';
 import {
   formatCurrencyWordsHelper,
   formatGroupedNumericString,
@@ -8,25 +17,40 @@ import {
   toPersianDigits,
 } from '../../utils/format';
 import {
+  OrgBudgetCostAnalysis,
+  OrgBudgetOperationalPlan,
   OrgBudgetProposalRow,
   OrgBudgetProposalSheet,
   parseProposalRowBudgetMillionRial,
+  summarizeCostAnalysis,
+  summarizeOperationalPlan,
   summarizeOrgBudgetProposalSheet,
 } from '../../utils/orgBudgetForms';
 import {
   buildSingleProposalRowPrintHtml,
+  DEFAULT_SINGLE_ROW_EXPORT_OPTIONS,
   exportSingleProposalRowPdf,
   printSingleProposalRow,
+  SingleProposalRowExportOptions,
 } from '../../utils/orgBudgetProposalReportExporter';
 import { FloatingWindow } from '../layout/FloatingWindow';
+import { ProposalCostAnalysisPanel } from './ProposalCostAnalysisPanel';
+import { ProposalOperationalPlanPanel } from './ProposalOperationalPlanPanel';
+
+export type ProposalRowDetailTab = 'base' | 'operational' | 'cost';
 
 interface BudgetProposalRowDetailModalProps {
   sheet: OrgBudgetProposalSheet;
   row: OrgBudgetProposalRow;
   rowIndex: number;
+  initialTab?: ProposalRowDetailTab;
   onClose: () => void;
   onEdit: (row: OrgBudgetProposalRow) => void;
   onDelete: (row: OrgBudgetProposalRow) => void;
+  onUpdateRow: (
+    updatedRow: OrgBudgetProposalRow,
+    successMessage?: string
+  ) => Promise<void> | void;
   onFeedback?: (msg: { type: 'ok' | 'err'; text: string }) => void;
 }
 
@@ -34,14 +58,28 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
   sheet,
   row,
   rowIndex,
+  initialTab = 'base',
   onClose,
   onEdit,
   onDelete,
+  onUpdateRow,
   onFeedback,
 }) => {
+  const [activeTab, setActiveTab] = useState<ProposalRowDetailTab>(initialTab);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [printSections, setPrintSections] = useState<SingleProposalRowExportOptions>(
+    DEFAULT_SINGLE_ROW_EXPORT_OPTIONS
+  );
+  const [opDirty, setOpDirty] = useState(false);
+  const [costDirty, setCostDirty] = useState(false);
   const [busy, setBusy] = useState<'print' | 'pdf' | null>(null);
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+    setPreviewOpen(false);
+    setLocalNotice(null);
+  }, [row.id, initialTab]);
 
   const budgetMetrics = useMemo(() => {
     const cleanVal = sanitizeNumericInputString(row.estimatedBudgetMillionRial, {
@@ -60,6 +98,16 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
     return { numVal, formattedVal, tomanWords, sharePercent };
   }, [row.estimatedBudgetMillionRial, sheet]);
 
+  const opSummary = useMemo(
+    () => summarizeOperationalPlan(row.operationalPlan),
+    [row.operationalPlan]
+  );
+
+  const costSummary = useMemo(
+    () => summarizeCostAnalysis(row.costAnalysis, row.estimatedBudgetMillionRial),
+    [row.costAnalysis, row.estimatedBudgetMillionRial]
+  );
+
   const continuityText =
     row.continuous && row.nonContinuous
       ? 'مستمر و غیرمستمر'
@@ -69,9 +117,17 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
           ? 'غیرمستمر'
           : 'مشخص‌نشده';
 
+  const hasAnyPrintSection =
+    printSections.includeBaseInfo ||
+    printSections.includeOperationalPlan ||
+    printSections.includeCostAnalysis;
+
   const printPreviewHtml = useMemo(
-    () => (previewOpen ? buildSingleProposalRowPrintHtml(sheet, row, rowIndex) : ''),
-    [previewOpen, sheet, row, rowIndex]
+    () =>
+      previewOpen && hasAnyPrintSection
+        ? buildSingleProposalRowPrintHtml(sheet, row, rowIndex, printSections)
+        : '',
+    [previewOpen, hasAnyPrintSection, sheet, row, rowIndex, printSections]
   );
 
   const emitNotice = (notice: { type: 'ok' | 'err'; text: string }) => {
@@ -80,10 +136,17 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
   };
 
   const handlePrintCode = async () => {
+    if (!hasAnyPrintSection) {
+      setLocalNotice({
+        type: 'err',
+        text: 'لطفاً حداقل یک بخش را برای چاپ انتخاب کنید.',
+      });
+      return;
+    }
     setBusy('print');
     setLocalNotice(null);
     try {
-      const outcome = await printSingleProposalRow(sheet, row, rowIndex);
+      const outcome = await printSingleProposalRow(sheet, row, rowIndex, printSections);
       if (outcome && !outcome.ok && !outcome.cancelled) {
         emitNotice({
           type: 'err',
@@ -101,10 +164,23 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
   };
 
   const handleDownloadPdf = async () => {
+    if (!hasAnyPrintSection) {
+      setLocalNotice({
+        type: 'err',
+        text: 'لطفاً حداقل یک بخش را برای خروجی PDF انتخاب کنید.',
+      });
+      return;
+    }
     setBusy('pdf');
     setLocalNotice(null);
     try {
-      const outcome = await exportSingleProposalRowPdf(sheet, row, rowIndex);
+      const outcome = await exportSingleProposalRowPdf(
+        sheet,
+        row,
+        rowIndex,
+        undefined,
+        printSections
+      );
       if (outcome.ok) {
         emitNotice({
           type: 'ok',
@@ -129,15 +205,48 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
     }
   };
 
+  const handleSaveOperationalPlan = async (nextPlan: OrgBudgetOperationalPlan | undefined) => {
+    const updatedRow: OrgBudgetProposalRow = {
+      ...row,
+      operationalPlan: nextPlan,
+    };
+    await onUpdateRow(updatedRow, 'برنامه عملیاتی و اصول اجرایی کد بودجه با موفقیت ذخیره شد.');
+    setLocalNotice({
+      type: 'ok',
+      text: 'برنامه عملیاتی و اصول اجرایی این کد بودجه در سامانه ذخیره شد.',
+    });
+  };
+
+  const handleSaveCostAnalysis = async (
+    nextAnalysis: OrgBudgetCostAnalysis | undefined,
+    syncEstimatedBudgetMillionRial?: string
+  ) => {
+    const updatedRow: OrgBudgetProposalRow = {
+      ...row,
+      costAnalysis: nextAnalysis,
+      ...(syncEstimatedBudgetMillionRial !== undefined
+        ? { estimatedBudgetMillionRial: syncEstimatedBudgetMillionRial }
+        : {}),
+    };
+    const msg =
+      syncEstimatedBudgetMillionRial !== undefined
+        ? 'آنالیز هزینه‌ای و تاریخی ذخیره و جمع آنالیز به برآورد بودجه کد منتقل شد.'
+        : 'آنالیز هزینه‌ای و تاریخی کد بودجه با موفقیت ذخیره شد.';
+    await onUpdateRow(updatedRow, msg);
+    setLocalNotice({ type: 'ok', text: msg });
+  };
+
   const modalTitle = row.prevCode.trim()
-    ? `اطلاعات کامل کد پروژه ${toPersianDigits(row.prevCode.trim())}`
-    : `اطلاعات کامل ردیف ${toPersianDigits(rowIndex + 1)} بودجه پیشنهادی`;
+    ? `پرونده کامل کد بودجه ${toPersianDigits(row.prevCode.trim())}`
+    : `پرونده کامل ردیف ${toPersianDigits(rowIndex + 1)} بودجه پیشنهادی`;
+
+  const modalWidth = previewOpen ? 1040 : activeTab === 'base' ? 920 : 1080;
 
   return (
-    <FloatingWindow title={modalTitle} onClose={onClose} width={previewOpen ? 980 : 880}>
-      <div className="space-y-4 text-xs">
-        {/* Clean Top Action Bar (Print + PDF + Edit + Delete) */}
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
+    <FloatingWindow title={modalTitle} onClose={onClose} width={modalWidth}>
+      <div className="space-y-3.5 text-xs">
+        {/* Clean Top Action Bar (Title + Print/PDF Controls) */}
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFECE4] pb-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5B6573] tabular-nums">
               <span className="font-semibold text-[#243B5A]">
@@ -160,26 +269,27 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={!hasAnyPrintSection}
               onClick={() => setPreviewOpen((prev) => !prev)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] transition-colors hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3 text-xs font-medium text-[#243B5A] transition-colors hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Eye className="h-3.5 w-3.5 shrink-0" />
-              <span>{previewOpen ? 'بازگشت به اطلاعات' : 'پیش‌نمایش چاپ'}</span>
+              <span>{previewOpen ? 'بازگشت به پرونده' : 'پیش‌نمایش چاپ'}</span>
             </button>
 
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || !hasAnyPrintSection}
               onClick={() => void handlePrintCode()}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-semibold text-[#FFFFFF] transition-colors hover:bg-[#354F73] disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
               <Printer className="h-3.5 w-3.5 shrink-0" />
-              <span>{busy === 'print' ? 'در حال چاپ...' : 'پرینت این کد پروژه'}</span>
+              <span>{busy === 'print' ? 'در حال چاپ...' : 'پرینت این کد'}</span>
             </button>
 
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || !hasAnyPrintSection}
               onClick={() => void handleDownloadPdf()}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#FFFFFF] px-3 text-xs font-semibold text-[#2E524E] transition-colors hover:bg-[#EEF4F0] disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
@@ -188,6 +298,148 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
             </button>
           </div>
         </div>
+
+        {/* Selectable Sections for Single-Code Print / PDF */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EAE5DA] bg-[#FAF8F3] px-3 py-2 text-[11px] text-[#5B6573]">
+          <span className="font-medium text-[#243B5A]">بخش‌های مشمول چاپ و PDF این کد:</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={printSections.includeBaseInfo}
+                onChange={(e) =>
+                  setPrintSections((prev) => ({ ...prev, includeBaseInfo: e.target.checked }))
+                }
+                className="h-3.5 w-3.5 accent-[#243B5A]"
+              />
+              <span className="text-[#1D3250]">اطلاعات پایه</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={printSections.includeOperationalPlan}
+                onChange={(e) =>
+                  setPrintSections((prev) => ({
+                    ...prev,
+                    includeOperationalPlan: e.target.checked,
+                  }))
+                }
+                className="h-3.5 w-3.5 accent-[#2E524E]"
+              />
+              <span className="text-[#1D3250]">
+                برنامه عملیاتی
+                {opSummary.stepCount > 0 && ` (${toPersianDigits(opSummary.stepCount)} گام)`}
+              </span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={printSections.includeCostAnalysis}
+                onChange={(e) =>
+                  setPrintSections((prev) => ({
+                    ...prev,
+                    includeCostAnalysis: e.target.checked,
+                  }))
+                }
+                className="h-3.5 w-3.5 accent-[#785616]"
+              />
+              <span className="text-[#1D3250]">
+                آنالیز هزینه‌ای و تاریخی
+                {costSummary.itemCount + costSummary.historicalCount > 0 &&
+                  ` (${toPersianDigits(costSummary.itemCount)} قلم)`}
+              </span>
+            </label>
+          </div>
+        </div>
+
+        {/* 3 Independent Dossier Tabs */}
+        {!previewOpen && (
+          <nav
+            aria-label="بخش‌های پرونده کد بودجه"
+            className="flex flex-wrap items-center gap-1.5 border-b border-[#E2DDD0] pb-2.5"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab('base')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'base'
+                  ? 'border-[#243B5A] bg-[#243B5A] text-[#FFFFFF]'
+                  : 'border-[#DDD7C9] bg-[#FAF8F3] text-[#243B5A] hover:bg-[#EAEFF5]'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>۱. اطلاعات پایه کد</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('operational')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'operational'
+                  ? 'border-[#2E524E] bg-[#2E524E] text-[#FFFFFF]'
+                  : 'border-[#DDD7C9] bg-[#FAF8F3] text-[#2E524E] hover:bg-[#E7F0EC]'
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+              <span>۲. برنامه عملیاتی و اصول اجرایی</span>
+              {opSummary.stepCount > 0 && (
+                <span
+                  className={`text-[10.5px] tabular-nums ${
+                    activeTab === 'operational' ? 'text-[#DCE9E4]' : 'text-[#5B6573]'
+                  }`}
+                >
+                  ({toPersianDigits(opSummary.stepCount)} گام)
+                </span>
+              )}
+              {opDirty && (
+                <span
+                  className={`text-[11px] font-bold ${
+                    activeTab === 'operational' ? 'text-[#FDE68A]' : 'text-[#B38834]'
+                  }`}
+                  title="دارای تغییرات ذخیره‌نشده"
+                >
+                  *
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('cost')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'cost'
+                  ? 'border-[#785616] bg-[#785616] text-[#FFFFFF]'
+                  : 'border-[#DDD7C9] bg-[#FAF8F3] text-[#785616] hover:bg-[#F7EEDB]'
+              }`}
+            >
+              <Calculator className="h-3.5 w-3.5 shrink-0" />
+              <span>۳. آنالیز هزینه‌ای و تاریخی</span>
+              {(costSummary.itemCount > 0 || costSummary.historicalCount > 0) && (
+                <span
+                  className={`text-[10.5px] tabular-nums ${
+                    activeTab === 'cost' ? 'text-[#F5E4C3]' : 'text-[#5B6573]'
+                  }`}
+                >
+                  ({toPersianDigits(costSummary.itemCount)} قلم
+                  {costSummary.historicalCount > 0
+                    ? ` / ${toPersianDigits(costSummary.historicalCount)} سال`
+                    : ''}
+                  )
+                </span>
+              )}
+              {costDirty && (
+                <span
+                  className={`text-[11px] font-bold ${
+                    activeTab === 'cost' ? 'text-[#FDE68A]' : 'text-[#B38834]'
+                  }`}
+                  title="دارای تغییرات ذخیره‌نشده"
+                >
+                  *
+                </span>
+              )}
+            </button>
+          </nav>
+        )}
 
         {localNotice && (
           <div
@@ -207,6 +459,19 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
             title="پیش‌نمایش چاپ اختصاصی کد پروژه"
             srcDoc={printPreviewHtml}
             className="h-[64vh] w-full rounded-xl border border-[#D4CEBF] bg-[#FFFFFF]"
+          />
+        ) : activeTab === 'operational' ? (
+          <ProposalOperationalPlanPanel
+            row={row}
+            onSavePlan={handleSaveOperationalPlan}
+            onDirtyChange={setOpDirty}
+          />
+        ) : activeTab === 'cost' ? (
+          <ProposalCostAnalysisPanel
+            row={row}
+            sheetFiscalYear={sheet.fiscalYear}
+            onSaveAnalysis={handleSaveCostAnalysis}
+            onDirtyChange={setCostDirty}
           />
         ) : (
           <div className="space-y-4">
@@ -390,7 +655,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
           </div>
         )}
 
-        {/* Footer Management Actions (Edit, Delete, Close) */}
+        {/* Footer Management Actions (Edit Base, Delete, Close) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2DDD0] pt-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -402,7 +667,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-3.5 text-xs font-medium text-[#243B5A] transition-colors hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
             >
               <Edit2 className="h-3.5 w-3.5 shrink-0" />
-              <span>ویرایش اطلاعات این کد پروژه</span>
+              <span>ویرایش اطلاعات پایه این کد</span>
             </button>
 
             <button
@@ -423,7 +688,7 @@ export const BudgetProposalRowDetailModal: React.FC<BudgetProposalRowDetailModal
             onClick={onClose}
             className="inline-flex h-9 items-center rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-4 text-xs font-medium text-[#5B6573] transition-colors hover:bg-[#FAF8F3] cursor-pointer whitespace-nowrap"
           >
-            بستن پنجره
+            بستن پرونده
           </button>
         </div>
       </div>

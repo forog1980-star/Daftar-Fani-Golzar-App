@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
+  Calculator,
   CheckSquare,
+  ClipboardList,
   Eye,
   FileDown,
   FileSpreadsheet,
@@ -14,6 +16,8 @@ import {
 import { toPersianDigits } from '../../utils/format';
 import {
   OrgBudgetProposalSheet,
+  summarizeCostAnalysis,
+  summarizeOperationalPlan,
   summarizeOrgBudgetProposalSheet,
 } from '../../utils/orgBudgetForms';
 import {
@@ -42,6 +46,8 @@ interface SectionOptionDef {
     | 'includeCodeBreakdown'
     | 'includeBarChart'
     | 'includeProposalTable'
+    | 'includeOperationalPlans'
+    | 'includeCostAnalyses'
   >;
   title: string;
   description: string;
@@ -64,6 +70,18 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
 
   const summary = useMemo(() => summarizeOrgBudgetProposalSheet(sheet), [sheet]);
 
+  const operationalPlanCount = useMemo(
+    () => sheet.rows.filter((r) => summarizeOperationalPlan(r.operationalPlan).hasContent).length,
+    [sheet.rows]
+  );
+  const costAnalysisCount = useMemo(
+    () =>
+      sheet.rows.filter((r) =>
+        summarizeCostAnalysis(r.costAnalysis, r.estimatedBudgetMillionRial).hasContent
+      ).length,
+    [sheet.rows]
+  );
+
   const anySelected = hasAnyProposalExportSection(selection);
   const anyVisualSelected = Boolean(
     selection.includeSummaryKpis ||
@@ -78,6 +96,8 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
     selection.includeCodeBreakdown,
     selection.includeBarChart,
     selection.includeProposalTable,
+    Boolean(selection.includeOperationalPlans),
+    Boolean(selection.includeCostAnalyses),
   ].filter(Boolean).length;
 
   const previewHtml = useMemo(() => {
@@ -116,6 +136,18 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
       description: 'جدول افقی کامل همه ستون‌های پروژه‌های معرفی‌شده همراه با ملاحظات فرم',
       icon: <Table2 className="h-4 w-4 text-[#2E524E]" />,
     },
+    {
+      key: 'includeOperationalPlans',
+      title: `پیوست برنامه‌های عملیاتی کدها (${toPersianDigits(operationalPlanCount)} کد دارای برنامه)`,
+      description: 'اصول اجرایی، اهداف و جدول گام‌های زمان‌بندی‌شده شمسی برای کدهای دارای برنامه عملیاتی',
+      icon: <ClipboardList className="h-4 w-4 text-[#2E524E]" />,
+    },
+    {
+      key: 'includeCostAnalyses',
+      title: `پیوست آنالیز هزینه‌ای و تاریخی کدها (${toPersianDigits(costAnalysisCount)} کد دارای آنالیز)`,
+      description: 'جدول ریزهزینه‌ها، مبنای قیمت‌گذاری و سوابق تاریخی مقایسه سال‌های قبل کدهای دارای آنالیز',
+      icon: <Calculator className="h-4 w-4 text-[#B38834]" />,
+    },
   ];
 
   const toggleSection = (key: SectionOptionDef['key']) => {
@@ -133,6 +165,8 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
         includeCodeBreakdown: true,
         includeBarChart: true,
         includeProposalTable: false,
+        includeOperationalPlans: false,
+        includeCostAnalyses: false,
       }));
     } else if (preset === 'table_only') {
       setSelection((prev) => ({
@@ -142,6 +176,8 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
         includeCodeBreakdown: false,
         includeBarChart: false,
         includeProposalTable: true,
+        includeOperationalPlans: false,
+        includeCostAnalyses: false,
       }));
     } else {
       setSelection((prev) => ({
@@ -151,6 +187,8 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
         includeCodeBreakdown: true,
         includeBarChart: true,
         includeProposalTable: true,
+        includeOperationalPlans: operationalPlanCount > 0,
+        includeCostAnalyses: costAnalysisCount > 0,
       }));
     }
   };

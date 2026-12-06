@@ -7,6 +7,104 @@ export const ORG_BUDGET_PROPOSAL_TEMPLATE_CODE = 'ORG-BUDGET-1406';
 export const ORG_BUDGET_TRACKING_TEMPLATE_ID = 'org_budget_tracking_sheet';
 export const ORG_BUDGET_TRACKING_TEMPLATE_CODE = 'ORG-BUDGET-1405';
 
+export type OrgBudgetSeason = 'بهار' | 'تابستان' | 'پاییز' | 'زمستان';
+export const ORG_BUDGET_SEASONS: readonly OrgBudgetSeason[] = [
+  'بهار',
+  'تابستان',
+  'پاییز',
+  'زمستان',
+] as const;
+
+export type OrgBudgetStepStatus =
+  | 'برنامه‌ریزی‌شده'
+  | 'آماده اجرا'
+  | 'نیازمند هماهنگی'
+  | 'اولویت فوری';
+export const ORG_BUDGET_STEP_STATUS_OPTIONS: readonly OrgBudgetStepStatus[] = [
+  'برنامه‌ریزی‌شده',
+  'آماده اجرا',
+  'نیازمند هماهنگی',
+  'اولویت فوری',
+] as const;
+
+export interface OrgBudgetOperationalStep {
+  id: string;
+  title: string;
+  season: OrgBudgetSeason;
+  startDate: string; // ISO YYYY-MM-DD (rendered as RTL Jalali)
+  endDate: string; // ISO YYYY-MM-DD (rendered as RTL Jalali)
+  weightPercent: string; // 0..100 numeric string
+  responsible: string;
+  deliverable: string;
+  status: OrgBudgetStepStatus;
+  notes: string;
+}
+
+export interface OrgBudgetOperationalPlan {
+  objectives: string;
+  principles: string;
+  prerequisitesAndRisks: string;
+  steps: OrgBudgetOperationalStep[];
+}
+
+export type OrgBudgetCostCategory =
+  | 'عملیات اجرایی'
+  | 'مصالح و تجهیزات'
+  | 'خدمات فنی و مشاوره'
+  | 'نگهداشت و بهره‌برداری'
+  | 'هزینه‌های جانبی و متفرقه';
+export const ORG_BUDGET_COST_CATEGORIES: readonly OrgBudgetCostCategory[] = [
+  'عملیات اجرایی',
+  'مصالح و تجهیزات',
+  'خدمات فنی و مشاوره',
+  'نگهداشت و بهره‌برداری',
+  'هزینه‌های جانبی و متفرقه',
+] as const;
+
+export type OrgBudgetPricingBasis =
+  | 'فهرست بها'
+  | 'استعلام بازار'
+  | 'قرارداد مشابه'
+  | 'برآورد کارشناسی'
+  | 'ترکیبی';
+export const ORG_BUDGET_PRICING_BASIS_OPTIONS: readonly OrgBudgetPricingBasis[] = [
+  'فهرست بها',
+  'استعلام بازار',
+  'قرارداد مشابه',
+  'برآورد کارشناسی',
+  'ترکیبی',
+] as const;
+
+export interface OrgBudgetCostItem {
+  id: string;
+  title: string;
+  category: OrgBudgetCostCategory;
+  unit: string;
+  quantity: string;
+  unitPriceMillionRial: string;
+  manualTotalMillionRial?: string; // optional override if quantity/unitPrice omitted
+  priceBasis: string;
+  notes: string;
+}
+
+export interface OrgBudgetHistoricalRecord {
+  id: string;
+  fiscalYear: string;
+  approvedMillionRial: string;
+  actualMillionRial: string;
+  referenceDate: string; // ISO YYYY-MM-DD
+  inflationOrAdjustmentPercent: string;
+  varianceReason: string;
+}
+
+export interface OrgBudgetCostAnalysis {
+  pricingBasis: OrgBudgetPricingBasis | '';
+  analysisDate: string; // ISO YYYY-MM-DD
+  costItems: OrgBudgetCostItem[];
+  historicalRecords: OrgBudgetHistoricalRecord[];
+  justificationNotes: string;
+}
+
 export interface OrgBudgetProposalRow {
   id: string;
   prevProjectTitle: string; // ۱. پروژه/اقدام سال قبل (جهت اطلاع)
@@ -29,6 +127,8 @@ export interface OrgBudgetProposalRow {
   prevCode: string; // ۱۸. کد سال قبل (ذخیره متنی برای حفظ صفر ابتدایی و خط تیره)
   continuous: boolean; // ۱۹. مستمر
   nonContinuous: boolean; // ۲۰. غیرمستمر
+  operationalPlan?: OrgBudgetOperationalPlan;
+  costAnalysis?: OrgBudgetCostAnalysis;
 }
 
 export interface OrgBudgetProposalSheet {
@@ -43,7 +143,7 @@ export interface OrgBudgetProposalSheet {
 }
 
 export const ORG_BUDGET_PROPOSAL_COLUMNS: Array<{
-  key: keyof OrgBudgetProposalRow;
+  key: Exclude<keyof OrgBudgetProposalRow, 'id' | 'operationalPlan' | 'costAnalysis'>;
   label: string;
   kind: 'text' | 'textarea' | 'number' | 'money' | 'code' | 'checkbox' | 'priority';
   excelWidth: number;
@@ -386,6 +486,417 @@ export const ORG_BUDGET_TRACKING_COLUMNS: Array<{
   { key: 'relatedEntityName', label: 'شرکت / شخص / معاونت / قرارداد مرتبط', kind: 'text', excelWidth: 22 },
 ];
 
+export function createEmptyOperationalStep(
+  season: OrgBudgetSeason = 'بهار'
+): OrgBudgetOperationalStep {
+  return {
+    id: generateId('obp_step'),
+    title: '',
+    season,
+    startDate: '',
+    endDate: '',
+    weightPercent: '',
+    responsible: '',
+    deliverable: '',
+    status: 'برنامه‌ریزی‌شده',
+    notes: '',
+  };
+}
+
+export function createDefaultOperationalPlan(): OrgBudgetOperationalPlan {
+  return {
+    objectives: '',
+    principles: '',
+    prerequisitesAndRisks: '',
+    steps: [],
+  };
+}
+
+export function createStandardOperationalStepsTemplate(
+  defaultResponsible = ''
+): OrgBudgetOperationalStep[] {
+  return [
+    {
+      id: generateId('obp_step'),
+      title: 'مطالعه، برداشت میدانی، برآورد و تهیه اسناد فنی',
+      season: 'بهار',
+      startDate: '',
+      endDate: '',
+      weightPercent: '15',
+      responsible: defaultResponsible,
+      deliverable: 'اسناد برآورد و مشخصات فنی تأییدشده',
+      status: 'برنامه‌ریزی‌شده',
+      notes: '',
+    },
+    {
+      id: generateId('obp_step'),
+      title: 'برگزاری مناقصه / استعلام بها، انتخاب پیمانکار و عقد قرارداد',
+      season: 'تابستان',
+      startDate: '',
+      endDate: '',
+      weightPercent: '20',
+      responsible: defaultResponsible,
+      deliverable: 'قرارداد مبادله‌شده و تحویل زمین',
+      status: 'برنامه‌ریزی‌شده',
+      notes: '',
+    },
+    {
+      id: generateId('obp_step'),
+      title: 'اجرای عملیات اصلی و نظارت مستمر کارگاهی',
+      season: 'پاییز',
+      startDate: '',
+      endDate: '',
+      weightPercent: '50',
+      responsible: defaultResponsible,
+      deliverable: 'صورت‌وضعیت‌های موقت و گزارش پیشرفت فیزیکی',
+      status: 'برنامه‌ریزی‌شده',
+      notes: '',
+    },
+    {
+      id: generateId('obp_step'),
+      title: 'تحویل موقت، رفع نواقص، صورت‌وضعیت قطعی و بهره‌برداری',
+      season: 'زمستان',
+      startDate: '',
+      endDate: '',
+      weightPercent: '15',
+      responsible: defaultResponsible,
+      deliverable: 'صورتجلسه تحویل و تسویه حساب نهایی',
+      status: 'برنامه‌ریزی‌شده',
+      notes: '',
+    },
+  ];
+}
+
+export function createEmptyCostItem(): OrgBudgetCostItem {
+  return {
+    id: generateId('obp_cost'),
+    title: '',
+    category: 'عملیات اجرایی',
+    unit: '',
+    quantity: '',
+    unitPriceMillionRial: '',
+    manualTotalMillionRial: '',
+    priceBasis: '',
+    notes: '',
+  };
+}
+
+export function createEmptyHistoricalRecord(fiscalYear = ''): OrgBudgetHistoricalRecord {
+  return {
+    id: generateId('obp_hist'),
+    fiscalYear,
+    approvedMillionRial: '',
+    actualMillionRial: '',
+    referenceDate: '',
+    inflationOrAdjustmentPercent: '',
+    varianceReason: '',
+  };
+}
+
+export function createDefaultCostAnalysis(): OrgBudgetCostAnalysis {
+  return {
+    pricingBasis: '',
+    analysisDate: '',
+    costItems: [],
+    historicalRecords: [],
+    justificationNotes: '',
+  };
+}
+
+export function normalizeOperationalPlan(raw: unknown): OrgBudgetOperationalPlan | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawSteps = Array.isArray(obj.steps) ? obj.steps : [];
+  const steps: OrgBudgetOperationalStep[] = rawSteps.map((st) => {
+    const s = (st ?? {}) as Record<string, unknown>;
+    const seasonVal = String(s.season ?? 'بهار');
+    const season: OrgBudgetSeason = (ORG_BUDGET_SEASONS as readonly string[]).includes(seasonVal)
+      ? (seasonVal as OrgBudgetSeason)
+      : 'بهار';
+    const statusVal = String(s.status ?? 'برنامه‌ریزی‌شده');
+    const status: OrgBudgetStepStatus = (ORG_BUDGET_STEP_STATUS_OPTIONS as readonly string[]).includes(
+      statusVal
+    )
+      ? (statusVal as OrgBudgetStepStatus)
+      : 'برنامه‌ریزی‌شده';
+    return {
+      id: typeof s.id === 'string' && s.id ? s.id : generateId('obp_step'),
+      title: String(s.title ?? ''),
+      season,
+      startDate: String(s.startDate ?? ''),
+      endDate: String(s.endDate ?? ''),
+      weightPercent: String(s.weightPercent ?? ''),
+      responsible: String(s.responsible ?? ''),
+      deliverable: String(s.deliverable ?? ''),
+      status,
+      notes: String(s.notes ?? ''),
+    };
+  });
+  const plan: OrgBudgetOperationalPlan = {
+    objectives: String(obj.objectives ?? ''),
+    principles: String(obj.principles ?? ''),
+    prerequisitesAndRisks: String(obj.prerequisitesAndRisks ?? ''),
+    steps,
+  };
+  if (
+    !plan.objectives.trim() &&
+    !plan.principles.trim() &&
+    !plan.prerequisitesAndRisks.trim() &&
+    plan.steps.length === 0
+  ) {
+    return undefined;
+  }
+  return plan;
+}
+
+export function normalizeCostAnalysis(raw: unknown): OrgBudgetCostAnalysis | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const basisVal = String(obj.pricingBasis ?? '');
+  const pricingBasis: OrgBudgetPricingBasis | '' = (
+    ORG_BUDGET_PRICING_BASIS_OPTIONS as readonly string[]
+  ).includes(basisVal)
+    ? (basisVal as OrgBudgetPricingBasis)
+    : '';
+  const rawItems = Array.isArray(obj.costItems) ? obj.costItems : [];
+  const costItems: OrgBudgetCostItem[] = rawItems.map((it) => {
+    const c = (it ?? {}) as Record<string, unknown>;
+    const catVal = String(c.category ?? 'عملیات اجرایی');
+    const category: OrgBudgetCostCategory = (
+      ORG_BUDGET_COST_CATEGORIES as readonly string[]
+    ).includes(catVal)
+      ? (catVal as OrgBudgetCostCategory)
+      : 'عملیات اجرایی';
+    return {
+      id: typeof c.id === 'string' && c.id ? c.id : generateId('obp_cost'),
+      title: String(c.title ?? ''),
+      category,
+      unit: String(c.unit ?? ''),
+      quantity: String(c.quantity ?? ''),
+      unitPriceMillionRial: String(c.unitPriceMillionRial ?? ''),
+      manualTotalMillionRial: String(c.manualTotalMillionRial ?? ''),
+      priceBasis: String(c.priceBasis ?? ''),
+      notes: String(c.notes ?? ''),
+    };
+  });
+  const rawHist = Array.isArray(obj.historicalRecords) ? obj.historicalRecords : [];
+  const historicalRecords: OrgBudgetHistoricalRecord[] = rawHist.map((hr) => {
+    const h = (hr ?? {}) as Record<string, unknown>;
+    return {
+      id: typeof h.id === 'string' && h.id ? h.id : generateId('obp_hist'),
+      fiscalYear: String(h.fiscalYear ?? ''),
+      approvedMillionRial: String(h.approvedMillionRial ?? ''),
+      actualMillionRial: String(h.actualMillionRial ?? ''),
+      referenceDate: String(h.referenceDate ?? ''),
+      inflationOrAdjustmentPercent: String(h.inflationOrAdjustmentPercent ?? ''),
+      varianceReason: String(h.varianceReason ?? ''),
+    };
+  });
+  const analysis: OrgBudgetCostAnalysis = {
+    pricingBasis,
+    analysisDate: String(obj.analysisDate ?? ''),
+    costItems,
+    historicalRecords,
+    justificationNotes: String(obj.justificationNotes ?? ''),
+  };
+  if (
+    !analysis.pricingBasis &&
+    !analysis.analysisDate.trim() &&
+    !analysis.justificationNotes.trim() &&
+    analysis.costItems.length === 0 &&
+    analysis.historicalRecords.length === 0
+  ) {
+    return undefined;
+  }
+  return analysis;
+}
+
+export function cloneProposalRowSubData(row: OrgBudgetProposalRow): {
+  operationalPlan?: OrgBudgetOperationalPlan;
+  costAnalysis?: OrgBudgetCostAnalysis;
+} {
+  return {
+    operationalPlan: row.operationalPlan
+      ? {
+          ...row.operationalPlan,
+          steps: row.operationalPlan.steps.map((s) => ({ ...s, id: generateId('obp_step') })),
+        }
+      : undefined,
+    costAnalysis: row.costAnalysis
+      ? {
+          ...row.costAnalysis,
+          costItems: row.costAnalysis.costItems.map((c) => ({
+            ...c,
+            id: generateId('obp_cost'),
+          })),
+          historicalRecords: row.costAnalysis.historicalRecords.map((h) => ({
+            ...h,
+            id: generateId('obp_hist'),
+          })),
+        }
+      : undefined,
+  };
+}
+
+function parsePositiveFloat(raw: string | undefined | null): number {
+  const clean = sanitizeNumericInputString(String(raw ?? ''), { allowDecimal: true });
+  if (!clean) return 0;
+  const num = Number(clean);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+export function computeCostItemTotalMillionRial(item: OrgBudgetCostItem): number {
+  const qty = parsePositiveFloat(item.quantity);
+  const unitPrice = parsePositiveFloat(item.unitPriceMillionRial);
+  if (qty > 0 && unitPrice > 0) {
+    return Number((qty * unitPrice).toFixed(4));
+  }
+  const manual = parsePositiveFloat(item.manualTotalMillionRial);
+  if (manual > 0) return Number(manual.toFixed(4));
+  if (unitPrice > 0 && !item.quantity.trim()) return Number(unitPrice.toFixed(4));
+  return 0;
+}
+
+export interface OperationalPlanSummary {
+  stepCount: number;
+  totalWeight: number;
+  isWeightBalanced: boolean;
+  hasTextFields: boolean;
+  hasContent: boolean;
+  bySeason: Record<OrgBudgetSeason, { count: number; weight: number }>;
+}
+
+export function summarizeOperationalPlan(
+  plan?: OrgBudgetOperationalPlan
+): OperationalPlanSummary {
+  const bySeason: Record<OrgBudgetSeason, { count: number; weight: number }> = {
+    بهار: { count: 0, weight: 0 },
+    تابستان: { count: 0, weight: 0 },
+    پاییز: { count: 0, weight: 0 },
+    زمستان: { count: 0, weight: 0 },
+  };
+  const steps = plan?.steps ?? [];
+  let totalWeight = 0;
+  for (const step of steps) {
+    const w = parsePositiveFloat(step.weightPercent);
+    totalWeight += w;
+    if (bySeason[step.season]) {
+      bySeason[step.season].count += 1;
+      bySeason[step.season].weight = Number((bySeason[step.season].weight + w).toFixed(2));
+    }
+  }
+  totalWeight = Number(totalWeight.toFixed(2));
+  const hasTextFields = Boolean(
+    plan?.objectives.trim() || plan?.principles.trim() || plan?.prerequisitesAndRisks.trim()
+  );
+  return {
+    stepCount: steps.length,
+    totalWeight,
+    isWeightBalanced: steps.length > 0 && Math.abs(totalWeight - 100) < 0.05,
+    hasTextFields,
+    hasContent: steps.length > 0 || hasTextFields,
+    bySeason,
+  };
+}
+
+export interface CostAnalysisSummary {
+  itemCount: number;
+  historicalCount: number;
+  totalMillionRial: number;
+  budgetEstimateMillionRial: number;
+  varianceMillionRial: number;
+  variancePercent: number | null;
+  categoryTotals: Array<{
+    category: OrgBudgetCostCategory;
+    amountMillionRial: number;
+    sharePercent: number;
+  }>;
+  latestHistorical: OrgBudgetHistoricalRecord | null;
+  latestHistoricalActualMillionRial: number;
+  growthVsLatestActualPercent: number | null;
+  hasContent: boolean;
+}
+
+export function summarizeCostAnalysis(
+  analysis?: OrgBudgetCostAnalysis,
+  estimatedBudgetMillionRial?: string
+): CostAnalysisSummary {
+  const items = analysis?.costItems ?? [];
+  const hist = analysis?.historicalRecords ?? [];
+  const catMap = new Map<OrgBudgetCostCategory, number>();
+
+  let totalMillionRial = 0;
+  for (const item of items) {
+    const rowSum = computeCostItemTotalMillionRial(item);
+    totalMillionRial += rowSum;
+    catMap.set(item.category, Number(((catMap.get(item.category) ?? 0) + rowSum).toFixed(4)));
+  }
+  totalMillionRial = Number(totalMillionRial.toFixed(4));
+
+  const budgetEstimateMillionRial = parseProposalRowBudgetMillionRial(estimatedBudgetMillionRial);
+  const varianceMillionRial = Number((totalMillionRial - budgetEstimateMillionRial).toFixed(4));
+  const variancePercent =
+    budgetEstimateMillionRial > 0 && totalMillionRial > 0
+      ? Number(((varianceMillionRial / budgetEstimateMillionRial) * 100).toFixed(1))
+      : null;
+
+  const categoryTotals = ORG_BUDGET_COST_CATEGORIES.map((category) => {
+    const amountMillionRial = catMap.get(category) ?? 0;
+    return {
+      category,
+      amountMillionRial,
+      sharePercent:
+        totalMillionRial > 0 ? Number(((amountMillionRial / totalMillionRial) * 100).toFixed(1)) : 0,
+    };
+  }).filter((entry) => entry.amountMillionRial > 0);
+
+  // Determine latest historical record by fiscalYear descending (numeric comparison)
+  const sortedHist = [...hist].sort((a, b) => {
+    const ya = Number(toAsciiDigits(a.fiscalYear).replace(/[^0-9]/g, '')) || 0;
+    const yb = Number(toAsciiDigits(b.fiscalYear).replace(/[^0-9]/g, '')) || 0;
+    return yb - ya;
+  });
+  const latestHistorical = sortedHist[0] ?? null;
+  const latestHistoricalActualMillionRial = latestHistorical
+    ? parsePositiveFloat(latestHistorical.actualMillionRial) ||
+      parsePositiveFloat(latestHistorical.approvedMillionRial)
+    : 0;
+
+  const baseForGrowth = totalMillionRial > 0 ? totalMillionRial : budgetEstimateMillionRial;
+  const growthVsLatestActualPercent =
+    latestHistoricalActualMillionRial > 0 && baseForGrowth > 0
+      ? Number(
+          (
+            ((baseForGrowth - latestHistoricalActualMillionRial) /
+              latestHistoricalActualMillionRial) *
+            100
+          ).toFixed(1)
+        )
+      : null;
+
+  const hasContent = Boolean(
+    items.length > 0 ||
+      hist.length > 0 ||
+      analysis?.pricingBasis ||
+      analysis?.analysisDate.trim() ||
+      analysis?.justificationNotes.trim()
+  );
+
+  return {
+    itemCount: items.length,
+    historicalCount: hist.length,
+    totalMillionRial,
+    budgetEstimateMillionRial,
+    varianceMillionRial,
+    variancePercent,
+    categoryTotals,
+    latestHistorical,
+    latestHistoricalActualMillionRial,
+    growthVsLatestActualPercent,
+    hasContent,
+  };
+}
+
 export function createEmptyBudgetProposalRow(): OrgBudgetProposalRow {
   return {
     id: generateId('obp_row'),
@@ -518,6 +1029,8 @@ export function formSubmissionToProposalSheet(sub: FormSubmission): OrgBudgetPro
       prevCode: String(r.prevCode ?? ''),
       continuous: Boolean(r.continuous),
       nonContinuous: Boolean(r.nonContinuous),
+      operationalPlan: normalizeOperationalPlan(r.operationalPlan),
+      costAnalysis: normalizeCostAnalysis(r.costAnalysis),
     };
   });
   return {

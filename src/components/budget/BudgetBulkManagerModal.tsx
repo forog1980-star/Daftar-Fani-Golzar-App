@@ -26,6 +26,7 @@ import {
   toPersianDigits,
 } from '../../utils/format';
 import {
+  cloneProposalRowSubData,
   createEmptyBudgetProposalRow,
   createEmptyBudgetTrackingRow,
   normalizeTrackingPercent,
@@ -291,6 +292,7 @@ export const BudgetBulkManagerModal: React.FC<BudgetBulkManagerModalProps> = (pr
         if (idx < 0) return prev;
         const copy: OrgBudgetProposalRow = {
           ...prev[idx],
+          ...cloneProposalRowSubData(prev[idx]),
           id: generateId('obp_row'),
           proposedTitle: prev[idx].proposedTitle ? `${prev[idx].proposedTitle} (کپی)` : '',
         };

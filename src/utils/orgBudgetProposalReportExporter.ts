@@ -1,4 +1,5 @@
 import {
+  formatCleanNumericString,
   formatCurrencyWordsHelper,
   formatGroupedNumericString,
   formatJalaliDate,
@@ -11,10 +12,13 @@ import {
   toPersianDigits,
 } from './format';
 import {
+  computeCostItemTotalMillionRial,
   ORG_BUDGET_PROPOSAL_COLUMNS,
   OrgBudgetProposalRow,
   OrgBudgetProposalSheet,
   parseProposalRowBudgetMillionRial,
+  summarizeCostAnalysis,
+  summarizeOperationalPlan,
   summarizeOrgBudgetProposalSheet,
 } from './orgBudgetForms';
 import {
@@ -43,6 +47,8 @@ export interface ProposalExportSelection {
   includeCodeBreakdown: boolean;
   includeBarChart: boolean;
   includeProposalTable: boolean;
+  includeOperationalPlans?: boolean;
+  includeCostAnalyses?: boolean;
   unitScale: ProposalBudgetUnitScale;
   breakdownScope: ProposalBreakdownScope;
 }
@@ -53,8 +59,22 @@ export const DEFAULT_PROPOSAL_EXPORT_SELECTION: ProposalExportSelection = {
   includeCodeBreakdown: true,
   includeBarChart: true,
   includeProposalTable: false,
+  includeOperationalPlans: false,
+  includeCostAnalyses: false,
   unitScale: 'million_rial',
   breakdownScope: 'by_code',
+};
+
+export interface SingleProposalRowExportOptions {
+  includeBaseInfo: boolean;
+  includeOperationalPlan: boolean;
+  includeCostAnalysis: boolean;
+}
+
+export const DEFAULT_SINGLE_ROW_EXPORT_OPTIONS: SingleProposalRowExportOptions = {
+  includeBaseInfo: true,
+  includeOperationalPlan: true,
+  includeCostAnalysis: true,
 };
 
 export function hasAnyProposalExportSection(selection: ProposalExportSelection): boolean {
@@ -63,7 +83,9 @@ export function hasAnyProposalExportSection(selection: ProposalExportSelection):
       selection.includeDonutChart ||
       selection.includeCodeBreakdown ||
       selection.includeBarChart ||
-      selection.includeProposalTable
+      selection.includeProposalTable ||
+      selection.includeOperationalPlans ||
+      selection.includeCostAnalyses
   );
 }
 
@@ -566,6 +588,56 @@ export function buildSelectiveProposalPrintHtml(
           </tbody>
         </table>
         ${sheet.notes ? `<div class="notes-box"><strong>ملاحظات:</strong> ${esc(sheet.notes)}</div>` : ''}
+      </section>
+    `);
+  }
+
+  if (selection.includeOperationalPlans) {
+    const rowsWithPlans = sheet.rows
+      .map((r, idx) => ({ row: r, idx }))
+      .filter(({ row }) => summarizeOperationalPlan(row.operationalPlan).hasContent);
+    const pageBreakClass = sectionsHtml.length > 0 ? ' page-break-before' : '';
+    const innerHtml =
+      rowsWithPlans.length === 0
+        ? '<div class="empty-cell">برای هیچ‌یک از کدهای این فرم هنوز برنامه عملیاتی ثبت نشده است.</div>'
+        : rowsWithPlans
+            .map(({ row, idx }) => {
+              const label = `${toPersianDigits(idx + 1)}. ${row.proposedTitle || row.prevProjectTitle || 'بدون عنوان'}${row.prevCode.trim() ? ` (کد ${toPersianDigits(row.prevCode.trim())})` : ''}`;
+              return `<div style="padding:8px 10px;border-bottom:1px solid #EFECE4">${buildOperationalPlanHtmlInner(row, label)}</div>`;
+            })
+            .join('');
+    sectionsHtml.push(`
+      <section class="block${pageBreakClass}">
+        <div class="block-header">
+          <h2>پیوست برنامه‌های عملیاتی و اصول اجرایی کدهای بودجه (${esc(toPersianDigits(rowsWithPlans.length))} کد)</h2>
+          <span class="block-meta">سال مالی ${esc(toPersianDigits(sheet.fiscalYear || '—'))}</span>
+        </div>
+        ${innerHtml}
+      </section>
+    `);
+  }
+
+  if (selection.includeCostAnalyses) {
+    const rowsWithCost = sheet.rows
+      .map((r, idx) => ({ row: r, idx }))
+      .filter(({ row }) => summarizeCostAnalysis(row.costAnalysis, row.estimatedBudgetMillionRial).hasContent);
+    const pageBreakClass = sectionsHtml.length > 0 ? ' page-break-before' : '';
+    const innerHtml =
+      rowsWithCost.length === 0
+        ? '<div class="empty-cell">برای هیچ‌یک از کدهای این فرم هنوز آنالیز هزینه‌ای یا تاریخی ثبت نشده است.</div>'
+        : rowsWithCost
+            .map(({ row, idx }) => {
+              const label = `${toPersianDigits(idx + 1)}. ${row.proposedTitle || row.prevProjectTitle || 'بدون عنوان'}${row.prevCode.trim() ? ` (کد ${toPersianDigits(row.prevCode.trim())})` : ''}`;
+              return `<div style="padding:8px 10px;border-bottom:1px solid #EFECE4">${buildCostAnalysisHtmlInner(row, label)}</div>`;
+            })
+            .join('');
+    sectionsHtml.push(`
+      <section class="block${pageBreakClass}">
+        <div class="block-header">
+          <h2>پیوست آنالیز هزینه‌ای و تاریخی کدهای بودجه (${esc(toPersianDigits(rowsWithCost.length))} کد)</h2>
+          <span class="block-meta">سال مالی ${esc(toPersianDigits(sheet.fiscalYear || '—'))}</span>
+        </div>
+        ${innerHtml}
       </section>
     `);
   }
@@ -1351,6 +1423,30 @@ export function buildSelectiveProposalPdfBlob(
     pages.push(...tablePages);
   }
 
+  // 6. Optional Operational Plans Appendix PDF pages
+  if (selection.includeOperationalPlans) {
+    const rowsWithPlans = sheet.rows
+      .map((r, idx) => ({ row: r, idx }))
+      .filter(({ row }) => summarizeOperationalPlan(row.operationalPlan).hasContent);
+    for (const { row, idx } of rowsWithPlans) {
+      const heading = `${row.proposedTitle || row.prevProjectTitle || `ردیف ${toPersianDigits(idx + 1)}`}${row.prevCode.trim() ? ` (کد ${toPersianDigits(row.prevCode.trim())})` : ''}`;
+      appendOperationalPlanPdfPages(row, heading, sheet.fiscalYear, pages);
+    }
+  }
+
+  // 7. Optional Cost & Historical Analysis Appendix PDF pages
+  if (selection.includeCostAnalyses) {
+    const rowsWithCost = sheet.rows
+      .map((r, idx) => ({ row: r, idx }))
+      .filter(({ row }) =>
+        summarizeCostAnalysis(row.costAnalysis, row.estimatedBudgetMillionRial).hasContent
+      );
+    for (const { row, idx } of rowsWithCost) {
+      const heading = `${row.proposedTitle || row.prevProjectTitle || `ردیف ${toPersianDigits(idx + 1)}`}${row.prevCode.trim() ? ` (کد ${toPersianDigits(row.prevCode.trim())})` : ''}`;
+      appendCostAnalysisPdfPages(row, heading, sheet.fiscalYear, pages);
+    }
+  }
+
   return buildPdfBlobFromRasterPages(pages);
 }
 
@@ -1417,10 +1513,613 @@ function resolveRowBudgetReadout(sheet: OrgBudgetProposalSheet, row: OrgBudgetPr
   };
 }
 
+function formatMrValue(val: number): string {
+  if (!Number.isFinite(val) || val === 0) return '۰';
+  return formatGroupedNumericString(formatCleanNumericString(val, 2));
+}
+
+function buildOperationalPlanHtmlInner(row: OrgBudgetProposalRow, customHeading?: string): string {
+  const esc = sanitizeCsvOrXml;
+  const plan = row.operationalPlan;
+  const summary = summarizeOperationalPlan(plan);
+  if (!plan || !summary.hasContent) {
+    return `<div style="padding:10px;text-align:center;color:#788290;font-size:9pt">برنامه عملیاتی برای این کد بودجه ثبت نشده است.</div>`;
+  }
+
+  const stepsRowsHtml =
+    plan.steps.length === 0
+      ? `<tr><td colspan="7" style="text-align:center;padding:8px;color:#788290">گام عملیاتی ثبت نشده است.</td></tr>`
+      : plan.steps
+          .map(
+            (st, i) => `
+          <tr>
+            <td style="text-align:center">${esc(toPersianDigits(i + 1))}</td>
+            <td style="text-align:right;font-weight:bold;color:#1D3250">${esc(st.title || '—')}</td>
+            <td style="text-align:center">${esc(st.season)}</td>
+            <td style="text-align:center;white-space:nowrap">${esc(st.startDate ? formatJalaliDate(st.startDate) : '—')} تا ${esc(st.endDate ? formatJalaliDate(st.endDate) : '—')}</td>
+            <td style="text-align:center;font-weight:bold;color:#2E524E">${esc(st.weightPercent ? `${toPersianDigits(st.weightPercent)}٪` : '—')}</td>
+            <td style="text-align:right">${esc(st.responsible || '—')}</td>
+            <td style="text-align:right">${esc(st.deliverable || st.status || '—')}</td>
+          </tr>`
+          )
+          .join('');
+
+  return `
+    ${customHeading ? `<div style="font-weight:bold;color:#1D3250;font-size:10pt;margin-bottom:6px">${esc(customHeading)}</div>` : ''}
+    ${
+      plan.objectives || plan.principles || plan.prerequisitesAndRisks
+        ? `<div style="display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:8px">
+            ${plan.objectives ? `<div><span style="font-size:8.5pt;color:#5B6573;font-weight:bold">اهداف کلان: </span><span style="font-size:9.2pt;color:#1D3250;white-space:pre-wrap">${esc(plan.objectives)}</span></div>` : ''}
+            ${plan.principles ? `<div><span style="font-size:8.5pt;color:#5B6573;font-weight:bold">اصول و ضوابط اجرایی: </span><span style="font-size:9.2pt;color:#1D3250;white-space:pre-wrap">${esc(plan.principles)}</span></div>` : ''}
+            ${plan.prerequisitesAndRisks ? `<div><span style="font-size:8.5pt;color:#5B6573;font-weight:bold">پیش‌نیازها و ریسک‌ها: </span><span style="font-size:9.2pt;color:#1D3250;white-space:pre-wrap">${esc(plan.prerequisitesAndRisks)}</span></div>` : ''}
+          </div>`
+        : ''
+    }
+    <table class="summary-table" style="width:100%;border-collapse:collapse;font-size:8.3pt">
+      <thead>
+        <tr>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:6%">ردیف</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:27%">عنوان گام عملیاتی</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:9%">فصل</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:19%">بازه زمانی (شمسی)</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:8%">وزن</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:14%">مسئول</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:17%">خروجی / وضعیت</th>
+        </tr>
+      </thead>
+      <tbody>${stepsRowsHtml}</tbody>
+      <tfoot>
+        <tr style="background:#FAF8F3;font-weight:bold">
+          <td colspan="4" style="padding:5px;border:1px solid #E2DDD0;text-align:left">جمع وزن گام‌ها (${esc(toPersianDigits(summary.stepCount))} گام):</td>
+          <td style="padding:5px;border:1px solid #E2DDD0;text-align:center;color:#2E524E">${esc(formatPercent(summary.totalWeight))}</td>
+          <td colspan="2" style="padding:5px;border:1px solid #E2DDD0;text-align:right;font-weight:normal;color:#5B6573">
+            بهار: ${esc(formatPercent(summary.bySeason['بهار'].weight))} · تابستان: ${esc(formatPercent(summary.bySeason['تابستان'].weight))} · پاییز: ${esc(formatPercent(summary.bySeason['پاییز'].weight))} · زمستان: ${esc(formatPercent(summary.bySeason['زمستان'].weight))}
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+}
+
+function buildCostAnalysisHtmlInner(row: OrgBudgetProposalRow, customHeading?: string): string {
+  const esc = sanitizeCsvOrXml;
+  const analysis = row.costAnalysis;
+  const summary = summarizeCostAnalysis(analysis, row.estimatedBudgetMillionRial);
+  if (!analysis || !summary.hasContent) {
+    return `<div style="padding:10px;text-align:center;color:#788290;font-size:9pt">آنالیز هزینه‌ای و تاریخی برای این کد بودجه ثبت نشده است.</div>`;
+  }
+
+  const tomanWords =
+    summary.totalMillionRial > 0
+      ? formatCurrencyWordsHelper(summary.totalMillionRial, 'میلیون ریال')
+      : '';
+
+  const costRowsHtml =
+    analysis.costItems.length === 0
+      ? `<tr><td colspan="7" style="text-align:center;padding:8px;color:#788290">قلم هزینه‌ای ثبت نشده است.</td></tr>`
+      : analysis.costItems
+          .map((item, i) => {
+            const total = computeCostItemTotalMillionRial(item);
+            const share =
+              summary.totalMillionRial > 0 && total > 0
+                ? Number(((total / summary.totalMillionRial) * 100).toFixed(1))
+                : 0;
+            return `
+              <tr>
+                <td style="text-align:center">${esc(toPersianDigits(i + 1))}</td>
+                <td style="text-align:right;font-weight:bold;color:#1D3250">${esc(item.title || '—')}</td>
+                <td style="text-align:center">${esc(item.category)}</td>
+                <td style="text-align:center">${esc(item.quantity ? toPersianDigits(item.quantity) : '—')} ${esc(item.unit || '')}</td>
+                <td style="text-align:center">${esc(item.unitPriceMillionRial ? formatGroupedNumericString(item.unitPriceMillionRial) : '—')}</td>
+                <td style="text-align:center;font-weight:bold;color:#1D3250">${esc(formatMrValue(total))} ${share > 0 ? `<span style="color:#2D6A4F;font-size:7.5pt">(${esc(formatPercent(share))})</span>` : ''}</td>
+                <td style="text-align:right">${esc(item.priceBasis || '—')}</td>
+              </tr>`;
+          })
+          .join('');
+
+  const histRowsHtml =
+    analysis.historicalRecords.length > 0
+      ? `
+        <div style="margin-top:8px;font-weight:bold;color:#243B5A;font-size:8.8pt;margin-bottom:4px">سوابق تاریخی سال‌های قبل</div>
+        <table class="summary-table" style="width:100%;border-collapse:collapse;font-size:8.2pt">
+          <thead>
+            <tr>
+              <th style="background:#243B5A;color:#fff;padding:4px 5px;border:1px solid #1B2D46;width:12%">سال مالی</th>
+              <th style="background:#243B5A;color:#fff;padding:4px 5px;border:1px solid #1B2D46;width:16%">مصوب (میلیون ریال)</th>
+              <th style="background:#243B5A;color:#fff;padding:4px 5px;border:1px solid #1B2D46;width:16%">عملکرد (میلیون ریال)</th>
+              <th style="background:#243B5A;color:#fff;padding:4px 5px;border:1px solid #1B2D46;width:16%">تاریخ مرجع (شمسی)</th>
+              <th style="background:#243B5A;color:#fff;padding:4px 5px;border:1px solid #1B2D46;width:12%">تعدیل/تورم</th>
+              <th style="background:#243B5A;color:#fff;padding:4px 5px;border:1px solid #1B2D46;width:28%">توضیح / علت انحراف</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${analysis.historicalRecords
+              .map(
+                (h) => `
+              <tr>
+                <td style="text-align:center;font-weight:bold">${esc(toPersianDigits(h.fiscalYear || '—'))}</td>
+                <td style="text-align:center">${esc(h.approvedMillionRial ? formatGroupedNumericString(h.approvedMillionRial) : '—')}</td>
+                <td style="text-align:center;font-weight:bold;color:#2D6A4F">${esc(h.actualMillionRial ? formatGroupedNumericString(h.actualMillionRial) : '—')}</td>
+                <td style="text-align:center">${esc(h.referenceDate ? formatJalaliDate(h.referenceDate) : '—')}</td>
+                <td style="text-align:center">${esc(h.inflationOrAdjustmentPercent ? `${toPersianDigits(h.inflationOrAdjustmentPercent)}٪` : '—')}</td>
+                <td style="text-align:right">${esc(h.varianceReason || '—')}</td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>`
+      : '';
+
+  return `
+    ${customHeading ? `<div style="font-weight:bold;color:#1D3250;font-size:10pt;margin-bottom:6px">${esc(customHeading)}</div>` : ''}
+    <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:8.5pt;color:#5B6573;margin-bottom:6px">
+      <span><strong>مبنای قیمت‌گذاری:</strong> ${esc(analysis.pricingBasis || 'ثبت‌نشده')}</span>
+      <span>·</span>
+      <span><strong>تاریخ تنظیم آنالیز:</strong> ${esc(analysis.analysisDate ? formatJalaliDate(analysis.analysisDate) : 'ثبت‌نشده')}</span>
+      <span>·</span>
+      <span><strong>جمع کل آنالیز:</strong> <strong style="color:#1D3250">${esc(formatMrValue(summary.totalMillionRial))} میلیون ریال</strong>${tomanWords ? ` (${esc(tomanWords)})` : ''}</span>
+      ${summary.growthVsLatestActualPercent !== null && summary.latestHistorical ? `<span>·</span><span><strong>تغییر نسبت به سال ${esc(toPersianDigits(summary.latestHistorical.fiscalYear))}:</strong> ${summary.growthVsLatestActualPercent > 0 ? '+' : ''}${esc(formatPercent(summary.growthVsLatestActualPercent))}</span>` : ''}
+    </div>
+    <table class="summary-table" style="width:100%;border-collapse:collapse;font-size:8.2pt">
+      <thead>
+        <tr>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:6%">ردیف</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:27%">شرح قلم هزینه</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:16%">دسته‌بندی</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:12%">مقدار / واحد</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:12%">بهای واحد</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:15%">جمع (میلیون ریال)</th>
+          <th style="background:#2E524E;color:#fff;padding:5px;border:1px solid #223E3B;width:12%">مبنای قیمت</th>
+        </tr>
+      </thead>
+      <tbody>${costRowsHtml}</tbody>
+      <tfoot>
+        <tr style="background:#FAF8F3;font-weight:bold">
+          <td colspan="5" style="padding:5px;border:1px solid #E2DDD0;text-align:left">جمع کل آنالیز هزینه‌ای:</td>
+          <td colspan="2" style="padding:5px;border:1px solid #E2DDD0;text-align:center;color:#1D3250">
+            ${esc(formatMrValue(summary.totalMillionRial))} میلیون ریال ${tomanWords ? `(${esc(tomanWords)})` : ''}
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+    ${histRowsHtml}
+    ${analysis.justificationNotes ? `<div style="margin-top:6px;padding:6px 8px;background:#FAF8F3;border:1px solid #E2DDD0;border-radius:6px;font-size:8.5pt;color:#263448"><strong>جمع‌بندی و توجیه تغییر بودجه:</strong> ${esc(analysis.justificationNotes)}</div>` : ''}
+  `;
+}
+
+function appendOperationalPlanPdfPages(
+  row: OrgBudgetProposalRow,
+  headingTitle: string,
+  fiscalYear: string,
+  pages: PdfRasterPageInput[]
+): void {
+  const plan = row.operationalPlan;
+  const summary = summarizeOperationalPlan(plan);
+  if (!plan || !summary.hasContent) return;
+
+  const pageW = 1190;
+  const pageH = 1684;
+  const marginX = 54;
+  const marginY = 48;
+  const contentW = pageW - marginX * 2;
+  const maxY = pageH - marginY - 46;
+
+  let currentCanvas!: HTMLCanvasElement;
+  let ctx!: CanvasRenderingContext2D;
+  let hasPage = false;
+  let y = marginY;
+
+  const finish = () => {
+    if (!hasPage) return;
+    ctx.fillStyle = '#64748B';
+    ctx.font = `14px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('مدیریت اداره گلزار شهدا — برنامه عملیاتی کد بودجه پیشنهادی', pageW - marginX, pageH - 22);
+    pages.push(canvasToRasterPage(currentCanvas, PDF_A4_PORTRAIT_PT));
+  };
+
+  const start = () => {
+    if (hasPage) finish();
+    const created = createHiResCanvas(pageW, pageH);
+    currentCanvas = created.canvas;
+    ctx = created.ctx;
+    hasPage = true;
+    y = marginY;
+    ctx.direction = 'rtl';
+    ctx.fillStyle = '#1D3250';
+    ctx.font = `bold 21px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`برنامه عملیاتی — ${headingTitle}`, pageW - marginX, y, contentW - 220);
+    ctx.fillStyle = '#5B6573';
+    ctx.font = `14px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`سال مالی ${toPersianDigits(fiscalYear || '—')} | ${formatJalaliDate(todayIsoDate())}`, marginX, y + 4);
+    y += 38;
+    ctx.strokeStyle = '#2E524E';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(marginX, y);
+    ctx.lineTo(pageW - marginX, y);
+    ctx.stroke();
+    y += 16;
+  };
+
+  const ensure = (h: number) => {
+    if (!hasPage || y + h > maxY) start();
+  };
+
+  start();
+
+  const drawTextBlock = (label: string, body: string) => {
+    if (!body.trim()) return;
+    ctx.font = `15px ${PDF_FONT_FAMILY}`;
+    const lines = wrapTextLines(ctx, body, contentW - 28);
+    const boxH = 34 + lines.length * 24 + 14;
+    ensure(boxH + 10);
+    ctx.fillStyle = '#FAF8F3';
+    ctx.fillRect(marginX, y, contentW, boxH);
+    ctx.strokeStyle = '#DFD6C2';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(marginX, y, contentW, boxH);
+    ctx.fillStyle = '#2E524E';
+    ctx.font = `bold 15px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText(label, pageW - marginX - 14, y + 10);
+    ctx.fillStyle = '#1D3250';
+    ctx.font = `15px ${PDF_FONT_FAMILY}`;
+    lines.forEach((ln, idx) => ctx.fillText(ln, pageW - marginX - 14, y + 34 + idx * 24));
+    y += boxH + 10;
+  };
+
+  drawTextBlock('اهداف کلان و دستاورد مورد انتظار', plan.objectives);
+  drawTextBlock('اصول و ضوابط اجرایی حاکم', plan.principles);
+  drawTextBlock('پیش‌نیازها و ریسک‌های اجرایی', plan.prerequisitesAndRisks);
+
+  if (plan.steps.length > 0) {
+    const cols = [
+      { label: 'ردیف', w: contentW * 0.06 },
+      { label: 'عنوان گام عملیاتی', w: contentW * 0.30 },
+      { label: 'فصل', w: contentW * 0.09 },
+      { label: 'بازه زمانی شمسی', w: contentW * 0.21 },
+      { label: 'وزن', w: contentW * 0.08 },
+      { label: 'مسئول', w: contentW * 0.13 },
+      { label: 'خروجی / وضعیت', w: contentW * 0.13 },
+    ];
+    const drawHead = () => {
+      ensure(42);
+      let rx = pageW - marginX;
+      cols.forEach((col) => {
+        const cx = rx - col.w;
+        ctx.fillStyle = '#2E524E';
+        ctx.fillRect(cx, y, col.w, 34);
+        ctx.strokeStyle = '#223E3B';
+        ctx.strokeRect(cx, y, col.w, 34);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `bold 13.5px ${PDF_FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(col.label, cx + col.w / 2, y + 17, col.w - 6);
+        rx = cx;
+      });
+      y += 34;
+    };
+    drawHead();
+
+    plan.steps.forEach((st, idx) => {
+      ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
+      const titleLines = wrapTextLines(ctx, st.title || '—', cols[1].w - 12).slice(0, 3);
+      const rowH = Math.max(40, titleLines.length * 20 + 16);
+      if (y + rowH > maxY) {
+        start();
+        drawHead();
+      }
+      const dateStr = `${st.startDate ? formatJalaliDate(st.startDate) : '—'} تا ${st.endDate ? formatJalaliDate(st.endDate) : '—'}`;
+      const cells = [
+        toPersianDigits(idx + 1),
+        st.title || '—',
+        st.season,
+        dateStr,
+        st.weightPercent ? `${toPersianDigits(st.weightPercent)}٪` : '—',
+        st.responsible || '—',
+        st.deliverable || st.status || '—',
+      ];
+      let rx = pageW - marginX;
+      cols.forEach((col, cIdx) => {
+        const cx = rx - col.w;
+        ctx.fillStyle = idx % 2 === 1 ? '#FAF8F3' : '#FFFFFF';
+        ctx.fillRect(cx, y, col.w, rowH);
+        ctx.strokeStyle = '#DFD6C2';
+        ctx.strokeRect(cx, y, col.w, rowH);
+        ctx.fillStyle = cIdx === 4 ? '#2E524E' : '#1D3250';
+        ctx.font = `${cIdx === 1 || cIdx === 4 ? 'bold ' : ''}13px ${PDF_FONT_FAMILY}`;
+        if (cIdx === 1) {
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          titleLines.forEach((ln, li) => ctx.fillText(ln, cx + col.w - 8, y + 8 + li * 20));
+        } else {
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(cells[cIdx], cx + col.w / 2, y + rowH / 2, col.w - 8);
+        }
+        rx = cx;
+      });
+      y += rowH;
+    });
+
+    ensure(36);
+    ctx.fillStyle = '#F4F1E8';
+    ctx.fillRect(marginX, y, contentW, 34);
+    ctx.strokeStyle = '#DFD6C2';
+    ctx.strokeRect(marginX, y, contentW, 34);
+    ctx.fillStyle = '#1D3250';
+    ctx.font = `bold 14px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `جمع وزن گام‌ها (${toPersianDigits(summary.stepCount)} گام): ${formatPercent(summary.totalWeight)}  ·  بهار ${formatPercent(summary.bySeason['بهار'].weight)} · تابستان ${formatPercent(summary.bySeason['تابستان'].weight)} · پاییز ${formatPercent(summary.bySeason['پاییز'].weight)} · زمستان ${formatPercent(summary.bySeason['زمستان'].weight)}`,
+      pageW - marginX - 14,
+      y + 17,
+      contentW - 28
+    );
+  }
+
+  finish();
+}
+
+function appendCostAnalysisPdfPages(
+  row: OrgBudgetProposalRow,
+  headingTitle: string,
+  fiscalYear: string,
+  pages: PdfRasterPageInput[]
+): void {
+  const analysis = row.costAnalysis;
+  const summary = summarizeCostAnalysis(analysis, row.estimatedBudgetMillionRial);
+  if (!analysis || !summary.hasContent) return;
+
+  const pageW = 1190;
+  const pageH = 1684;
+  const marginX = 54;
+  const marginY = 48;
+  const contentW = pageW - marginX * 2;
+  const maxY = pageH - marginY - 46;
+
+  let currentCanvas!: HTMLCanvasElement;
+  let ctx!: CanvasRenderingContext2D;
+  let hasPage = false;
+  let y = marginY;
+
+  const finish = () => {
+    if (!hasPage) return;
+    ctx.fillStyle = '#64748B';
+    ctx.font = `14px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('مدیریت اداره گلزار شهدا — آنالیز هزینه‌ای و تاریخی کد بودجه پیشنهادی', pageW - marginX, pageH - 22);
+    pages.push(canvasToRasterPage(currentCanvas, PDF_A4_PORTRAIT_PT));
+  };
+
+  const start = () => {
+    if (hasPage) finish();
+    const created = createHiResCanvas(pageW, pageH);
+    currentCanvas = created.canvas;
+    ctx = created.ctx;
+    hasPage = true;
+    y = marginY;
+    ctx.direction = 'rtl';
+    ctx.fillStyle = '#1D3250';
+    ctx.font = `bold 21px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`آنالیز هزینه‌ای و تاریخی — ${headingTitle}`, pageW - marginX, y, contentW - 220);
+    ctx.fillStyle = '#5B6573';
+    ctx.font = `14px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`سال مالی ${toPersianDigits(fiscalYear || '—')} | ${formatJalaliDate(todayIsoDate())}`, marginX, y + 4);
+    y += 38;
+    ctx.strokeStyle = '#B38834';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(marginX, y);
+    ctx.lineTo(pageW - marginX, y);
+    ctx.stroke();
+    y += 16;
+  };
+
+  const ensure = (h: number) => {
+    if (!hasPage || y + h > maxY) start();
+  };
+
+  start();
+
+  // Summary strip
+  const tomanWords =
+    summary.totalMillionRial > 0
+      ? formatCurrencyWordsHelper(summary.totalMillionRial, 'میلیون ریال')
+      : '';
+  ctx.fillStyle = '#FDF8EA';
+  ctx.fillRect(marginX, y, contentW, 56);
+  ctx.strokeStyle = '#D4B46A';
+  ctx.strokeRect(marginX, y, contentW, 56);
+  ctx.fillStyle = '#1D3250';
+  ctx.font = `bold 15px ${PDF_FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `جمع آنالیز: ${formatMrValue(summary.totalMillionRial)} میلیون ریال${tomanWords ? ` (${tomanWords})` : ''}  ·  مبنا: ${analysis.pricingBasis || '—'}  ·  تاریخ آنالیز: ${analysis.analysisDate ? formatJalaliDate(analysis.analysisDate) : '—'}`,
+    pageW - marginX - 14,
+    y + 28,
+    contentW - 28
+  );
+  y += 72;
+
+  // Cost Items Table
+  if (analysis.costItems.length > 0) {
+    const cols = [
+      { label: 'ردیف', w: contentW * 0.06 },
+      { label: 'شرح قلم هزینه', w: contentW * 0.30 },
+      { label: 'دسته‌بندی', w: contentW * 0.16 },
+      { label: 'مقدار / واحد', w: contentW * 0.12 },
+      { label: 'بهای واحد', w: contentW * 0.11 },
+      { label: 'جمع (میلیون ریال)', w: contentW * 0.14 },
+      { label: 'مبنای قیمت', w: contentW * 0.11 },
+    ];
+    const drawHead = () => {
+      ensure(40);
+      let rx = pageW - marginX;
+      cols.forEach((col) => {
+        const cx = rx - col.w;
+        ctx.fillStyle = '#2E524E';
+        ctx.fillRect(cx, y, col.w, 34);
+        ctx.strokeStyle = '#223E3B';
+        ctx.strokeRect(cx, y, col.w, 34);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `bold 13px ${PDF_FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(col.label, cx + col.w / 2, y + 17, col.w - 6);
+        rx = cx;
+      });
+      y += 34;
+    };
+    drawHead();
+
+    analysis.costItems.forEach((item, idx) => {
+      ctx.font = `13px ${PDF_FONT_FAMILY}`;
+      const titleLines = wrapTextLines(ctx, item.title || '—', cols[1].w - 12).slice(0, 2);
+      const rowH = Math.max(38, titleLines.length * 20 + 14);
+      if (y + rowH > maxY) {
+        start();
+        drawHead();
+      }
+      const total = computeCostItemTotalMillionRial(item);
+      const cells = [
+        toPersianDigits(idx + 1),
+        item.title || '—',
+        item.category,
+        `${item.quantity ? toPersianDigits(item.quantity) : '—'} ${item.unit || ''}`.trim(),
+        item.unitPriceMillionRial ? formatGroupedNumericString(item.unitPriceMillionRial) : '—',
+        formatMrValue(total),
+        item.priceBasis || '—',
+      ];
+      let rx = pageW - marginX;
+      cols.forEach((col, cIdx) => {
+        const cx = rx - col.w;
+        ctx.fillStyle = idx % 2 === 1 ? '#FAF8F3' : '#FFFFFF';
+        ctx.fillRect(cx, y, col.w, rowH);
+        ctx.strokeStyle = '#DFD6C2';
+        ctx.strokeRect(cx, y, col.w, rowH);
+        ctx.fillStyle = cIdx === 5 ? '#1D3250' : '#263448';
+        ctx.font = `${cIdx === 1 || cIdx === 5 ? 'bold ' : ''}13px ${PDF_FONT_FAMILY}`;
+        if (cIdx === 1) {
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          titleLines.forEach((ln, li) => ctx.fillText(ln, cx + col.w - 8, y + 8 + li * 20));
+        } else {
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(cells[cIdx], cx + col.w / 2, y + rowH / 2, col.w - 8);
+        }
+        rx = cx;
+      });
+      y += rowH;
+    });
+    y += 18;
+  }
+
+  // Historical Records Table
+  if (analysis.historicalRecords.length > 0) {
+    ensure(80);
+    ctx.fillStyle = '#243B5A';
+    ctx.font = `bold 16px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText('سوابق تاریخی سال‌های گذشته', pageW - marginX, y);
+    y += 28;
+
+    const hCols = [
+      { label: 'سال مالی', w: contentW * 0.12 },
+      { label: 'مصوب (میلیون ریال)', w: contentW * 0.16 },
+      { label: 'عملکرد (میلیون ریال)', w: contentW * 0.16 },
+      { label: 'تاریخ مرجع', w: contentW * 0.16 },
+      { label: 'تعدیل ٪', w: contentW * 0.10 },
+      { label: 'توضیح / علت تغییر', w: contentW * 0.30 },
+    ];
+    let rx = pageW - marginX;
+    hCols.forEach((col) => {
+      const cx = rx - col.w;
+      ctx.fillStyle = '#243B5A';
+      ctx.fillRect(cx, y, col.w, 34);
+      ctx.strokeStyle = '#1B2D46';
+      ctx.strokeRect(cx, y, col.w, 34);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `bold 13px ${PDF_FONT_FAMILY}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(col.label, cx + col.w / 2, y + 17, col.w - 6);
+      rx = cx;
+    });
+    y += 34;
+
+    analysis.historicalRecords.forEach((h, idx) => {
+      ensure(42);
+      const rowH = 38;
+      const cells = [
+        toPersianDigits(h.fiscalYear || '—'),
+        h.approvedMillionRial ? formatGroupedNumericString(h.approvedMillionRial) : '—',
+        h.actualMillionRial ? formatGroupedNumericString(h.actualMillionRial) : '—',
+        h.referenceDate ? formatJalaliDate(h.referenceDate) : '—',
+        h.inflationOrAdjustmentPercent ? `${toPersianDigits(h.inflationOrAdjustmentPercent)}٪` : '—',
+        h.varianceReason || '—',
+      ];
+      let rxx = pageW - marginX;
+      hCols.forEach((col, cIdx) => {
+        const cx = rxx - col.w;
+        ctx.fillStyle = idx % 2 === 1 ? '#FAF8F3' : '#FFFFFF';
+        ctx.fillRect(cx, y, col.w, rowH);
+        ctx.strokeStyle = '#DFD6C2';
+        ctx.strokeRect(cx, y, col.w, rowH);
+        ctx.fillStyle = cIdx === 2 ? '#2D6A4F' : '#1D3250';
+        ctx.font = `${cIdx === 0 || cIdx === 2 ? 'bold ' : ''}13px ${PDF_FONT_FAMILY}`;
+        ctx.textAlign = cIdx === 5 ? 'right' : 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cells[cIdx], cIdx === 5 ? cx + col.w - 8 : cx + col.w / 2, y + rowH / 2, col.w - 10);
+        rxx = cx;
+      });
+      y += rowH;
+    });
+    y += 16;
+  }
+
+  if (analysis.justificationNotes.trim()) {
+    ctx.font = `15px ${PDF_FONT_FAMILY}`;
+    const lines = wrapTextLines(ctx, analysis.justificationNotes, contentW - 28);
+    const boxH = 34 + lines.length * 24 + 14;
+    ensure(boxH + 10);
+    ctx.fillStyle = '#FAF8F3';
+    ctx.fillRect(marginX, y, contentW, boxH);
+    ctx.strokeStyle = '#DFD6C2';
+    ctx.strokeRect(marginX, y, contentW, boxH);
+    ctx.fillStyle = '#243B5A';
+    ctx.font = `bold 15px ${PDF_FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText('جمع‌بندی و توجیه تغییر بودجه نسبت به سوابق تاریخی', pageW - marginX - 14, y + 10);
+    ctx.fillStyle = '#1D3250';
+    ctx.font = `15px ${PDF_FONT_FAMILY}`;
+    lines.forEach((ln, idx) => ctx.fillText(ln, pageW - marginX - 14, y + 34 + idx * 24));
+  }
+
+  finish();
+}
+
 export function buildSingleProposalRowPrintHtml(
   sheet: OrgBudgetProposalSheet,
   row: OrgBudgetProposalRow,
-  rowIndex: number
+  rowIndex: number,
+  options: SingleProposalRowExportOptions = DEFAULT_SINGLE_ROW_EXPORT_OPTIONS
 ): string {
   const esc = sanitizeCsvOrXml;
   const readout = resolveRowBudgetReadout(sheet, row);
@@ -1434,115 +2133,11 @@ export function buildSingleProposalRowPrintHtml(
           : 'مشخص‌نشده';
 
   const headingTitle = row.proposedTitle || row.prevProjectTitle || `ردیف ${toPersianDigits(rowIndex + 1)}`;
+  const opSummary = summarizeOperationalPlan(row.operationalPlan);
+  const costSummary = summarizeCostAnalysis(row.costAnalysis, row.estimatedBudgetMillionRial);
 
-  return `<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <title>شناسنامه کد پروژه بودجه پیشنهادی — ${esc(headingTitle)}</title>
-  <style>
-    @page { size: A4 portrait; margin: 11mm 11mm; }
-    * { box-sizing: border-box; }
-    body {
-      font-family: 'B Zar', 'BZar', 'Zar', Tahoma, Arial, sans-serif;
-      color: #1F2937;
-      direction: rtl;
-      margin: 0;
-      padding: 10px;
-      background: #FFFFFF;
-      font-size: 10.5pt;
-      line-height: 1.55;
-    }
-    .header {
-      border-bottom: 2px solid #2E524E;
-      padding-bottom: 8px;
-      margin-bottom: 14px;
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 12px;
-    }
-    .header h1 { margin: 0 0 4px 0; font-size: 14pt; color: #1D3250; }
-    .header .sub { font-size: 9.5pt; color: #5B6573; }
-    .header .meta { font-size: 9pt; color: #4B5563; text-align: left; white-space: nowrap; }
-    .highlight-strip {
-      display: grid;
-      grid-template-columns: 1.5fr 1fr 1fr;
-      border: 1.5px solid #D4B46A;
-      border-radius: 8px;
-      background: #FDF8EA;
-      margin-bottom: 14px;
-      overflow: hidden;
-    }
-    .hl-cell { padding: 10px 12px; border-left: 1px solid #E8D9B0; }
-    .hl-cell:last-child { border-left: 0; }
-    .hl-label { font-size: 8.5pt; color: #785616; }
-    .hl-val { font-size: 12.5pt; font-weight: bold; color: #1D3250; margin-top: 2px; }
-    .hl-sub { font-size: 9pt; color: #2D6A4F; font-weight: bold; margin-top: 2px; }
-    .section {
-      border: 1px solid #DFD6C2;
-      border-radius: 8px;
-      margin-bottom: 12px;
-      overflow: hidden;
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
-    .section-title {
-      background: #F4F1E8;
-      border-bottom: 1px solid #E2DDD0;
-      padding: 6px 12px;
-      font-size: 10.5pt;
-      font-weight: bold;
-      color: #2E524E;
-    }
-    .section-body { padding: 10px 12px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-    .field { margin-bottom: 6px; }
-    .field-label { font-size: 8.5pt; color: #5B6573; margin-bottom: 2px; }
-    .field-value {
-      font-size: 10pt;
-      color: #1D3250;
-      font-weight: bold;
-      white-space: pre-wrap;
-    }
-    .field-value.normal { font-weight: normal; }
-    .box-cell {
-      border: 1px solid #E6E1D6;
-      border-radius: 6px;
-      padding: 7px 9px;
-      text-align: center;
-      background: #FAF8F3;
-    }
-    .footer {
-      margin-top: 16px;
-      padding-top: 8px;
-      border-top: 1px solid #E2DDD0;
-      display: flex;
-      justify-content: space-between;
-      font-size: 8.5pt;
-      color: #64748B;
-    }
-    @media print {
-      body { padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    }
-  </style>
-</head>
-<body>
-  <header class="header">
-    <div>
-      <h1>${esc(headingTitle)}</h1>
-      <div class="sub">
-        ${esc(sheet.sheetTitle)} · ردیف ${esc(toPersianDigits(rowIndex + 1))} · کد سال قبل: ${esc(row.prevCode ? toPersianDigits(row.prevCode) : 'ثبت‌نشده')} · متولی: ${esc(row.department || 'ثبت‌نشده')}
-      </div>
-    </div>
-    <div class="meta">
-      <div>سال مالی: ${esc(toPersianDigits(sheet.fiscalYear || '—'))}</div>
-      <div>تاریخ چاپ: ${esc(formatJalaliDate(todayIsoDate()))}</div>
-    </div>
-  </header>
-
+  const baseSectionsHtml = options.includeBaseInfo
+    ? `
   <section class="highlight-strip">
     <div class="hl-cell">
       <div class="hl-label">برآورد بودجه سال جدید</div>
@@ -1661,7 +2256,140 @@ export function buildSingleProposalRowPrintHtml(
         </div>
       </div>
     </div>
-  </section>
+  </section>`
+    : '';
+
+  const operationalSectionHtml =
+    options.includeOperationalPlan && (opSummary.hasContent || !options.includeBaseInfo)
+      ? `
+  <section class="section">
+    <div class="section-title">${options.includeBaseInfo ? '۵. ' : ''}برنامه عملیاتی و اصول اجرایی</div>
+    <div class="section-body">${buildOperationalPlanHtmlInner(row)}</div>
+  </section>`
+      : '';
+
+  const costSectionHtml =
+    options.includeCostAnalysis && (costSummary.hasContent || !options.includeBaseInfo)
+      ? `
+  <section class="section">
+    <div class="section-title">${options.includeBaseInfo ? (operationalSectionHtml ? '۶. ' : '۵. ') : ''}آنالیز هزینه‌ای و تاریخی</div>
+    <div class="section-body">${buildCostAnalysisHtmlInner(row)}</div>
+  </section>`
+      : '';
+
+  return `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>شناسنامه کد پروژه بودجه پیشنهادی — ${esc(headingTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 11mm 11mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'B Zar', 'BZar', 'Zar', Tahoma, Arial, sans-serif;
+      color: #1F2937;
+      direction: rtl;
+      margin: 0;
+      padding: 10px;
+      background: #FFFFFF;
+      font-size: 10.5pt;
+      line-height: 1.55;
+    }
+    .header {
+      border-bottom: 2px solid #2E524E;
+      padding-bottom: 8px;
+      margin-bottom: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .header h1 { margin: 0 0 4px 0; font-size: 14pt; color: #1D3250; }
+    .header .sub { font-size: 9.5pt; color: #5B6573; }
+    .header .meta { font-size: 9pt; color: #4B5563; text-align: left; white-space: nowrap; }
+    .highlight-strip {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr 1fr;
+      border: 1.5px solid #D4B46A;
+      border-radius: 8px;
+      background: #FDF8EA;
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .hl-cell { padding: 10px 12px; border-left: 1px solid #E8D9B0; }
+    .hl-cell:last-child { border-left: 0; }
+    .hl-label { font-size: 8.5pt; color: #785616; }
+    .hl-val { font-size: 12.5pt; font-weight: bold; color: #1D3250; margin-top: 2px; }
+    .hl-sub { font-size: 9pt; color: #2D6A4F; font-weight: bold; margin-top: 2px; }
+    .section {
+      border: 1px solid #DFD6C2;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .section-title {
+      background: #F4F1E8;
+      border-bottom: 1px solid #E2DDD0;
+      padding: 6px 12px;
+      font-size: 10.5pt;
+      font-weight: bold;
+      color: #2E524E;
+    }
+    .section-body { padding: 10px 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .field { margin-bottom: 6px; }
+    .field-label { font-size: 8.5pt; color: #5B6573; margin-bottom: 2px; }
+    .field-value {
+      font-size: 10pt;
+      color: #1D3250;
+      font-weight: bold;
+      white-space: pre-wrap;
+    }
+    .field-value.normal { font-weight: normal; }
+    .box-cell {
+      border: 1px solid #E6E1D6;
+      border-radius: 6px;
+      padding: 7px 9px;
+      text-align: center;
+      background: #FAF8F3;
+    }
+    table.summary-table td { padding: 5px 6px; border: 1px solid #E2DDD0; }
+    table.summary-table tbody tr:nth-child(even) td { background: #FAF8F3; }
+    .footer {
+      margin-top: 16px;
+      padding-top: 8px;
+      border-top: 1px solid #E2DDD0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5pt;
+      color: #64748B;
+    }
+    @media print {
+      body { padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1>${esc(headingTitle)}</h1>
+      <div class="sub">
+        ${esc(sheet.sheetTitle)} · ردیف ${esc(toPersianDigits(rowIndex + 1))} · کد سال قبل: ${esc(row.prevCode ? toPersianDigits(row.prevCode) : 'ثبت‌نشده')} · متولی: ${esc(row.department || 'ثبت‌نشده')}
+      </div>
+    </div>
+    <div class="meta">
+      <div>سال مالی: ${esc(toPersianDigits(sheet.fiscalYear || '—'))}</div>
+      <div>تاریخ چاپ: ${esc(formatJalaliDate(todayIsoDate()))}</div>
+    </div>
+  </header>
+
+  ${baseSectionsHtml}
+  ${operationalSectionHtml}
+  ${costSectionHtml}
 
   <footer class="footer">
     <span>مدیریت اداره گلزار شهدا — شناسنامه اختصاصی کد بودجه پیشنهادی</span>
@@ -1674,7 +2402,8 @@ export function buildSingleProposalRowPrintHtml(
 export function buildSingleProposalRowPdfBlob(
   sheet: OrgBudgetProposalSheet,
   row: OrgBudgetProposalRow,
-  rowIndex: number
+  rowIndex: number,
+  options: SingleProposalRowExportOptions = DEFAULT_SINGLE_ROW_EXPORT_OPTIONS
 ): Blob {
   const pageW = 1190;
   const pageH = 1684;
@@ -1696,282 +2425,301 @@ export function buildSingleProposalRowPdfBlob(
           : 'مشخص‌نشده';
 
   const pages: PdfRasterPageInput[] = [];
-  let currentCanvas!: HTMLCanvasElement;
-  let ctx!: CanvasRenderingContext2D;
-  let hasPage = false;
-  let y = marginY;
-  let pageNum = 0;
 
-  const finishPage = () => {
-    if (!hasPage) return;
-    ctx.fillStyle = '#64748B';
-    ctx.font = `14px ${PDF_FONT_FAMILY}`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(
-      'مدیریت اداره گلزار شهدا — شناسنامه اختصاصی کد بودجه پیشنهادی',
-      pageW - marginX,
-      pageH - 22
-    );
-    ctx.textAlign = 'left';
-    ctx.fillText(`صفحه ${toPersianDigits(pageNum)}`, marginX, pageH - 22);
-    pages.push(canvasToRasterPage(currentCanvas, PDF_A4_PORTRAIT_PT));
-  };
+  if (options.includeBaseInfo) {
+    let currentCanvas!: HTMLCanvasElement;
+    let ctx!: CanvasRenderingContext2D;
+    let hasPage = false;
+    let y = marginY;
+    let pageNum = 0;
 
-  const newPage = () => {
-    if (hasPage) finishPage();
-    pageNum += 1;
-    const created = createHiResCanvas(pageW, pageH);
-    currentCanvas = created.canvas;
-    ctx = created.ctx;
-    hasPage = true;
-    y = marginY;
-
-    ctx.direction = 'rtl';
-    ctx.fillStyle = '#1D3250';
-    ctx.font = `bold 24px ${PDF_FONT_FAMILY}`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'top';
-    ctx.fillText(headingTitle, pageW - marginX, y, contentW - 240);
-
-    ctx.fillStyle = '#4B5563';
-    ctx.font = `15px ${PDF_FONT_FAMILY}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(
-      `سال مالی: ${toPersianDigits(sheet.fiscalYear || '—')} | تاریخ: ${formatJalaliDate(todayIsoDate())}`,
-      marginX,
-      y + 5
-    );
-
-    y += 36;
-    ctx.fillStyle = '#5B6573';
-    ctx.font = `15px ${PDF_FONT_FAMILY}`;
-    ctx.textAlign = 'right';
-    ctx.fillText(
-      `${sheet.sheetTitle} · ردیف ${toPersianDigits(rowIndex + 1)} · کد سال قبل: ${row.prevCode ? toPersianDigits(row.prevCode) : 'ثبت‌نشده'} · متولی: ${row.department || 'ثبت‌نشده'}`,
-      pageW - marginX,
-      y,
-      contentW
-    );
-    y += 28;
-    ctx.strokeStyle = '#2E524E';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(marginX, y);
-    ctx.lineTo(pageW - marginX, y);
-    ctx.stroke();
-    y += 18;
-  };
-
-  const ensureSpace = (needed: number) => {
-    if (!ctx || y + needed > maxY) newPage();
-  };
-
-  newPage();
-
-  // Top Budget Highlight Strip
-  if (ctx) {
-    const stripH = 114;
-    const colW = contentW / 3;
-    ctx.fillStyle = '#FDF8EA';
-    ctx.fillRect(marginX, y, contentW, stripH);
-    ctx.strokeStyle = '#D4B46A';
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(marginX, y, contentW, stripH);
-
-    for (let i = 1; i < 3; i += 1) {
-      ctx.strokeStyle = '#E8D9B0';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(marginX + colW * i, y);
-      ctx.lineTo(marginX + colW * i, y + stripH);
-      ctx.stroke();
-    }
-
-    const drawHl = (
-      colIndexFromRight: number,
-      label: string,
-      val: string,
-      sub: string,
-      subColor: string
-    ) => {
-      const rx = pageW - marginX - colIndexFromRight * colW - 16;
-      ctx!.textAlign = 'right';
-      ctx!.textBaseline = 'top';
-      ctx!.fillStyle = '#785616';
-      ctx!.font = `14px ${PDF_FONT_FAMILY}`;
-      ctx!.fillText(label, rx, y + 14);
-      ctx!.fillStyle = '#1D3250';
-      ctx!.font = `bold 20px ${PDF_FONT_FAMILY}`;
-      ctx!.fillText(val, rx, y + 40, colW - 28);
-      if (sub) {
-        ctx!.fillStyle = subColor;
-        ctx!.font = `bold 14px ${PDF_FONT_FAMILY}`;
-        ctx!.fillText(sub, rx, y + 76, colW - 28);
-      }
+    const finishPage = () => {
+      if (!hasPage) return;
+      ctx.fillStyle = '#64748B';
+      ctx.font = `14px ${PDF_FONT_FAMILY}`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(
+        'مدیریت اداره گلزار شهدا — شناسنامه اختصاصی کد بودجه پیشنهادی',
+        pageW - marginX,
+        pageH - 22
+      );
+      ctx.textAlign = 'left';
+      ctx.fillText(`صفحه ${toPersianDigits(pageNum)}`, marginX, pageH - 22);
+      pages.push(canvasToRasterPage(currentCanvas, PDF_A4_PORTRAIT_PT));
     };
 
-    drawHl(0, 'برآورد بودجه سال جدید', readout.formattedMillion, readout.tomanWords, '#2D6A4F');
-    drawHl(
-      1,
-      'سهم از کل بودجه فرم',
-      readout.numVal > 0 ? formatPercent(readout.sharePercent) : '—',
-      `کد بودجه: ${row.prevCode ? toPersianDigits(row.prevCode) : '—'}`,
-      '#5B6573'
-    );
-    drawHl(
-      2,
-      'نوع استمرار',
-      continuityLabel,
-      `${row.continuous ? '✓ مستمر' : '□ مستمر'} · ${row.nonContinuous ? '✓ غیرمستمر' : '□ غیرمستمر'}`,
-      '#5B6573'
+    const newPage = () => {
+      if (hasPage) finishPage();
+      pageNum += 1;
+      const created = createHiResCanvas(pageW, pageH);
+      currentCanvas = created.canvas;
+      ctx = created.ctx;
+      hasPage = true;
+      y = marginY;
+
+      ctx.direction = 'rtl';
+      ctx.fillStyle = '#1D3250';
+      ctx.font = `bold 24px ${PDF_FONT_FAMILY}`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillText(headingTitle, pageW - marginX, y, contentW - 240);
+
+      ctx.fillStyle = '#4B5563';
+      ctx.font = `15px ${PDF_FONT_FAMILY}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        `سال مالی: ${toPersianDigits(sheet.fiscalYear || '—')} | تاریخ: ${formatJalaliDate(todayIsoDate())}`,
+        marginX,
+        y + 5
+      );
+
+      y += 36;
+      ctx.fillStyle = '#5B6573';
+      ctx.font = `15px ${PDF_FONT_FAMILY}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        `${sheet.sheetTitle} · ردیف ${toPersianDigits(rowIndex + 1)} · کد سال قبل: ${row.prevCode ? toPersianDigits(row.prevCode) : 'ثبت‌نشده'} · متولی: ${row.department || 'ثبت‌نشده'}`,
+        pageW - marginX,
+        y,
+        contentW
+      );
+      y += 28;
+      ctx.strokeStyle = '#2E524E';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(marginX, y);
+      ctx.lineTo(pageW - marginX, y);
+      ctx.stroke();
+      y += 18;
+    };
+
+    const ensureSpace = (needed: number) => {
+      if (!ctx || y + needed > maxY) newPage();
+    };
+
+    newPage();
+
+    if (ctx) {
+      const stripH = 114;
+      const colW = contentW / 3;
+      ctx.fillStyle = '#FDF8EA';
+      ctx.fillRect(marginX, y, contentW, stripH);
+      ctx.strokeStyle = '#D4B46A';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(marginX, y, contentW, stripH);
+
+      for (let i = 1; i < 3; i += 1) {
+        ctx.strokeStyle = '#E8D9B0';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(marginX + colW * i, y);
+        ctx.lineTo(marginX + colW * i, y + stripH);
+        ctx.stroke();
+      }
+
+      const drawHl = (
+        colIndexFromRight: number,
+        label: string,
+        val: string,
+        sub: string,
+        subColor: string
+      ) => {
+        const rx = pageW - marginX - colIndexFromRight * colW - 16;
+        ctx!.textAlign = 'right';
+        ctx!.textBaseline = 'top';
+        ctx!.fillStyle = '#785616';
+        ctx!.font = `14px ${PDF_FONT_FAMILY}`;
+        ctx!.fillText(label, rx, y + 14);
+        ctx!.fillStyle = '#1D3250';
+        ctx!.font = `bold 20px ${PDF_FONT_FAMILY}`;
+        ctx!.fillText(val, rx, y + 40, colW - 28);
+        if (sub) {
+          ctx!.fillStyle = subColor;
+          ctx!.font = `bold 14px ${PDF_FONT_FAMILY}`;
+          ctx!.fillText(sub, rx, y + 76, colW - 28);
+        }
+      };
+
+      drawHl(0, 'برآورد بودجه سال جدید', readout.formattedMillion, readout.tomanWords, '#2D6A4F');
+      drawHl(
+        1,
+        'سهم از کل بودجه فرم',
+        readout.numVal > 0 ? formatPercent(readout.sharePercent) : '—',
+        `کد بودجه: ${row.prevCode ? toPersianDigits(row.prevCode) : '—'}`,
+        '#5B6573'
+      );
+      drawHl(
+        2,
+        'نوع استمرار',
+        continuityLabel,
+        `${row.continuous ? '✓ مستمر' : '□ مستمر'} · ${row.nonContinuous ? '✓ غیرمستمر' : '□ غیرمستمر'}`,
+        '#5B6573'
+      );
+
+      y += stripH + 20;
+    }
+
+    const drawKeyValSection = (
+      sectionTitle: string,
+      pairs: Array<{ label: string; value: string; fullWidth?: boolean }>,
+      gridBoxes?: Array<{ label: string; value: string }>
+    ) => {
+      if (!ctx) return;
+      ctx.font = `16px ${PDF_FONT_FAMILY}`;
+      const fullWidthItems = pairs.filter((p) => p.fullWidth);
+      const halfItems = pairs.filter((p) => !p.fullWidth);
+      const halfRows = Math.ceil(halfItems.length / 2);
+
+      let bodyH = 16 + halfRows * 58;
+      for (const fw of fullWidthItems) {
+        const lines = wrapTextLines(ctx, fw.value || '—', contentW - 32);
+        bodyH += 30 + Math.max(1, lines.length) * 26 + 12;
+      }
+      if (gridBoxes && gridBoxes.length > 0) {
+        bodyH += 86;
+      }
+      const totalH = 40 + bodyH;
+      ensureSpace(totalH + 14);
+      if (!ctx) return;
+
+      const topY = y;
+      ctx.fillStyle = '#F4F1E8';
+      ctx.fillRect(marginX, topY, contentW, 38);
+      ctx.strokeStyle = '#DFD6C2';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(marginX, topY, contentW, 38);
+      ctx.fillStyle = '#2E524E';
+      ctx.font = `bold 17px ${PDF_FONT_FAMILY}`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(sectionTitle, pageW - marginX - 16, topY + 19);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(marginX, topY + 38, contentW, bodyH);
+      ctx.strokeStyle = '#DFD6C2';
+      ctx.strokeRect(marginX, topY + 38, contentW, bodyH);
+
+      let cy = topY + 52;
+      const halfW = (contentW - 48) / 2;
+      for (let i = 0; i < halfItems.length; i += 2) {
+        const rightItem = halfItems[i];
+        const leftItem = halfItems[i + 1];
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+
+        if (rightItem) {
+          ctx.fillStyle = '#5B6573';
+          ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
+          ctx.fillText(rightItem.label, pageW - marginX - 16, cy);
+          ctx.fillStyle = '#1D3250';
+          ctx.font = `bold 16px ${PDF_FONT_FAMILY}`;
+          ctx.fillText(rightItem.value || '—', pageW - marginX - 16, cy + 22, halfW);
+        }
+        if (leftItem) {
+          const lx = pageW - marginX - 32 - halfW;
+          ctx.fillStyle = '#5B6573';
+          ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
+          ctx.fillText(leftItem.label, lx, cy);
+          ctx.fillStyle = '#1D3250';
+          ctx.font = `bold 16px ${PDF_FONT_FAMILY}`;
+          ctx.fillText(leftItem.value || '—', lx, cy + 22, halfW);
+        }
+        cy += 58;
+      }
+
+      for (const fw of fullWidthItems) {
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#5B6573';
+        ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
+        ctx.fillText(fw.label, pageW - marginX - 16, cy);
+        cy += 24;
+        ctx.fillStyle = '#1D3250';
+        ctx.font = `16px ${PDF_FONT_FAMILY}`;
+        const lines = wrapTextLines(ctx, fw.value || '—', contentW - 32);
+        const safeLines = lines.length > 0 ? lines : ['—'];
+        safeLines.forEach((ln, idx) => ctx!.fillText(ln, pageW - marginX - 16, cy + idx * 26));
+        cy += safeLines.length * 26 + 14;
+      }
+
+      if (gridBoxes && gridBoxes.length > 0) {
+        const gap = 14;
+        const boxW = (contentW - 32 - gap * (gridBoxes.length - 1)) / gridBoxes.length;
+        gridBoxes.forEach((box, idx) => {
+          const bx = pageW - marginX - 16 - boxW - idx * (boxW + gap);
+          ctx!.fillStyle = '#FAF8F3';
+          ctx!.fillRect(bx, cy, boxW, 66);
+          ctx!.strokeStyle = '#E6E1D6';
+          ctx!.strokeRect(bx, cy, boxW, 66);
+          ctx!.textAlign = 'center';
+          ctx!.textBaseline = 'top';
+          ctx!.fillStyle = '#5B6573';
+          ctx!.font = `13px ${PDF_FONT_FAMILY}`;
+          ctx!.fillText(box.label, bx + boxW / 2, cy + 10, boxW - 12);
+          ctx!.fillStyle = '#1D3250';
+          ctx!.font = `bold 16px ${PDF_FONT_FAMILY}`;
+          ctx!.fillText(box.value || '—', bx + boxW / 2, cy + 34, boxW - 12);
+        });
+      }
+
+      y = topY + totalH + 16;
+    };
+
+    drawKeyValSection('۱. سوابق سال قبل', [
+      { label: 'پروژه / اقدام سال قبل', value: row.prevProjectTitle || '—' },
+      { label: 'کد سال قبل', value: row.prevCode ? toPersianDigits(row.prevCode) : '—' },
+      { label: 'شرح سال قبل', value: row.prevDescription || '—', fullWidth: true },
+    ]);
+
+    drawKeyValSection(
+      '۲. پیشنهاد سال جدید و اولویت‌ها',
+      [
+        { label: 'عنوان پیشنهادی پروژه / اقدام سال جدید', value: row.proposedTitle || '—' },
+        { label: 'معاونت / اداره متولی', value: row.department || '—' },
+        { label: 'شرح جزئیات سال جدید', value: row.proposedDetails || '—', fullWidth: true },
+      ],
+      [
+        { label: 'اولویت ۱', value: row.priority1 ? toPersianDigits(row.priority1) : '—' },
+        { label: 'اولویت ۲', value: row.priority2 ? toPersianDigits(row.priority2) : '—' },
+        { label: 'اولویت ۳', value: row.priority3 ? toPersianDigits(row.priority3) : '—' },
+      ]
     );
 
-    y += stripH + 20;
+    drawKeyValSection('۳. واحد و مقدار سنجش', [], [
+      { label: 'واحد سنجش سال قبل', value: row.prevUnit || '—' },
+      { label: 'مقدار / حجم سال قبل', value: row.prevVolume ? toPersianDigits(row.prevVolume) : '—' },
+      { label: 'واحد سنجش سال جدید', value: row.newUnit || '—' },
+      { label: 'مقدار / حجم سال جدید', value: row.newVolume ? toPersianDigits(row.newVolume) : '—' },
+    ]);
+
+    drawKeyValSection('۴. توزیع فصلی', [], [
+      { label: 'سهم بهار', value: row.springShare ? toPersianDigits(row.springShare) : '—' },
+      { label: 'سهم تابستان', value: row.summerShare ? toPersianDigits(row.summerShare) : '—' },
+      { label: 'سهم پاییز', value: row.autumnShare ? toPersianDigits(row.autumnShare) : '—' },
+      { label: 'سهم زمستان', value: row.winterShare ? toPersianDigits(row.winterShare) : '—' },
+    ]);
+
+    finishPage();
   }
 
-  const drawKeyValSection = (
-    sectionTitle: string,
-    pairs: Array<{ label: string; value: string; fullWidth?: boolean }>,
-    gridBoxes?: Array<{ label: string; value: string }>
-  ) => {
-    if (!ctx) return;
-    // Pre-calculate height
-    ctx.font = `16px ${PDF_FONT_FAMILY}`;
-    const fullWidthItems = pairs.filter((p) => p.fullWidth);
-    const halfItems = pairs.filter((p) => !p.fullWidth);
-    const halfRows = Math.ceil(halfItems.length / 2);
+  if (options.includeOperationalPlan) {
+    appendOperationalPlanPdfPages(row, headingTitle, sheet.fiscalYear, pages);
+  }
 
-    let bodyH = 16 + halfRows * 58;
-    for (const fw of fullWidthItems) {
-      const lines = wrapTextLines(ctx, fw.value || '—', contentW - 32);
-      bodyH += 30 + Math.max(1, lines.length) * 26 + 12;
-    }
-    if (gridBoxes && gridBoxes.length > 0) {
-      bodyH += 86;
-    }
-    const totalH = 40 + bodyH;
-    ensureSpace(totalH + 14);
-    if (!ctx) return;
+  if (options.includeCostAnalysis) {
+    appendCostAnalysisPdfPages(row, headingTitle, sheet.fiscalYear, pages);
+  }
 
-    const topY = y;
-    ctx.fillStyle = '#F4F1E8';
-    ctx.fillRect(marginX, topY, contentW, 38);
-    ctx.strokeStyle = '#DFD6C2';
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(marginX, topY, contentW, 38);
-    ctx.fillStyle = '#2E524E';
-    ctx.font = `bold 17px ${PDF_FONT_FAMILY}`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(sectionTitle, pageW - marginX - 16, topY + 19);
+  if (pages.length === 0) {
+    // Fallback to base info if user selected only empty tabs
+    return buildSingleProposalRowPdfBlob(sheet, row, rowIndex, {
+      includeBaseInfo: true,
+      includeOperationalPlan: false,
+      includeCostAnalysis: false,
+    });
+  }
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(marginX, topY + 38, contentW, bodyH);
-    ctx.strokeStyle = '#DFD6C2';
-    ctx.strokeRect(marginX, topY + 38, contentW, bodyH);
-
-    let cy = topY + 52;
-    const halfW = (contentW - 48) / 2;
-    for (let i = 0; i < halfItems.length; i += 2) {
-      const rightItem = halfItems[i];
-      const leftItem = halfItems[i + 1];
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'top';
-
-      if (rightItem) {
-        ctx.fillStyle = '#5B6573';
-        ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
-        ctx.fillText(rightItem.label, pageW - marginX - 16, cy);
-        ctx.fillStyle = '#1D3250';
-        ctx.font = `bold 16px ${PDF_FONT_FAMILY}`;
-        ctx.fillText(rightItem.value || '—', pageW - marginX - 16, cy + 22, halfW);
-      }
-      if (leftItem) {
-        const lx = pageW - marginX - 32 - halfW;
-        ctx.fillStyle = '#5B6573';
-        ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
-        ctx.fillText(leftItem.label, lx, cy);
-        ctx.fillStyle = '#1D3250';
-        ctx.font = `bold 16px ${PDF_FONT_FAMILY}`;
-        ctx.fillText(leftItem.value || '—', lx, cy + 22, halfW);
-      }
-      cy += 58;
-    }
-
-    for (const fw of fullWidthItems) {
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = '#5B6573';
-      ctx.font = `13.5px ${PDF_FONT_FAMILY}`;
-      ctx.fillText(fw.label, pageW - marginX - 16, cy);
-      cy += 24;
-      ctx.fillStyle = '#1D3250';
-      ctx.font = `16px ${PDF_FONT_FAMILY}`;
-      const lines = wrapTextLines(ctx, fw.value || '—', contentW - 32);
-      const safeLines = lines.length > 0 ? lines : ['—'];
-      safeLines.forEach((ln, idx) => ctx!.fillText(ln, pageW - marginX - 16, cy + idx * 26));
-      cy += safeLines.length * 26 + 14;
-    }
-
-    if (gridBoxes && gridBoxes.length > 0) {
-      const gap = 14;
-      const boxW = (contentW - 32 - gap * (gridBoxes.length - 1)) / gridBoxes.length;
-      gridBoxes.forEach((box, idx) => {
-        const bx = pageW - marginX - 16 - boxW - idx * (boxW + gap);
-        ctx!.fillStyle = '#FAF8F3';
-        ctx!.fillRect(bx, cy, boxW, 66);
-        ctx!.strokeStyle = '#E6E1D6';
-        ctx!.strokeRect(bx, cy, boxW, 66);
-        ctx!.textAlign = 'center';
-        ctx!.textBaseline = 'top';
-        ctx!.fillStyle = '#5B6573';
-        ctx!.font = `13px ${PDF_FONT_FAMILY}`;
-        ctx!.fillText(box.label, bx + boxW / 2, cy + 10, boxW - 12);
-        ctx!.fillStyle = '#1D3250';
-        ctx!.font = `bold 16px ${PDF_FONT_FAMILY}`;
-        ctx!.fillText(box.value || '—', bx + boxW / 2, cy + 34, boxW - 12);
-      });
-    }
-
-    y = topY + totalH + 16;
-  };
-
-  drawKeyValSection('۱. سوابق سال قبل', [
-    { label: 'پروژه / اقدام سال قبل', value: row.prevProjectTitle || '—' },
-    { label: 'کد سال قبل', value: row.prevCode ? toPersianDigits(row.prevCode) : '—' },
-    { label: 'شرح سال قبل', value: row.prevDescription || '—', fullWidth: true },
-  ]);
-
-  drawKeyValSection(
-    '۲. پیشنهاد سال جدید و اولویت‌ها',
-    [
-      { label: 'عنوان پیشنهادی پروژه / اقدام سال جدید', value: row.proposedTitle || '—' },
-      { label: 'معاونت / اداره متولی', value: row.department || '—' },
-      { label: 'شرح جزئیات سال جدید', value: row.proposedDetails || '—', fullWidth: true },
-    ],
-    [
-      { label: 'اولویت ۱', value: row.priority1 ? toPersianDigits(row.priority1) : '—' },
-      { label: 'اولویت ۲', value: row.priority2 ? toPersianDigits(row.priority2) : '—' },
-      { label: 'اولویت ۳', value: row.priority3 ? toPersianDigits(row.priority3) : '—' },
-    ]
-  );
-
-  drawKeyValSection('۳. واحد و مقدار سنجش', [], [
-    { label: 'واحد سنجش سال قبل', value: row.prevUnit || '—' },
-    { label: 'مقدار / حجم سال قبل', value: row.prevVolume ? toPersianDigits(row.prevVolume) : '—' },
-    { label: 'واحد سنجش سال جدید', value: row.newUnit || '—' },
-    { label: 'مقدار / حجم سال جدید', value: row.newVolume ? toPersianDigits(row.newVolume) : '—' },
-  ]);
-
-  drawKeyValSection('۴. توزیع فصلی', [], [
-    { label: 'سهم بهار', value: row.springShare ? toPersianDigits(row.springShare) : '—' },
-    { label: 'سهم تابستان', value: row.summerShare ? toPersianDigits(row.summerShare) : '—' },
-    { label: 'سهم پاییز', value: row.autumnShare ? toPersianDigits(row.autumnShare) : '—' },
-    { label: 'سهم زمستان', value: row.winterShare ? toPersianDigits(row.winterShare) : '—' },
-  ]);
-
-  finishPage();
   return buildPdfBlobFromRasterPages(pages);
 }
 
@@ -1979,9 +2727,10 @@ export async function exportSingleProposalRowPdf(
   sheet: OrgBudgetProposalSheet,
   row: OrgBudgetProposalRow,
   rowIndex: number,
-  fileName?: string
+  fileName?: string,
+  options: SingleProposalRowExportOptions = DEFAULT_SINGLE_ROW_EXPORT_OPTIONS
 ): Promise<SaveFileOutcome> {
-  const blob = buildSingleProposalRowPdfBlob(sheet, row, rowIndex);
+  const blob = buildSingleProposalRowPdfBlob(sheet, row, rowIndex, options);
   const codePart = row.prevCode.trim() || `ردیف-${rowIndex + 1}`;
   const name = sanitizeExportFileName(
     fileName || `شناسنامه-کد-بودجه-${codePart}-${sheet.fiscalYear || 'جدید'}`,
@@ -1993,9 +2742,10 @@ export async function exportSingleProposalRowPdf(
 export async function printSingleProposalRow(
   sheet: OrgBudgetProposalSheet,
   row: OrgBudgetProposalRow,
-  rowIndex: number
+  rowIndex: number,
+  options: SingleProposalRowExportOptions = DEFAULT_SINGLE_ROW_EXPORT_OPTIONS
 ): Promise<SaveFileOutcome | void> {
-  const html = buildSingleProposalRowPrintHtml(sheet, row, rowIndex);
+  const html = buildSingleProposalRowPrintHtml(sheet, row, rowIndex, options);
   if (detectRuntimePlatform() === 'android') {
     const codePart = row.prevCode.trim() || `row-${rowIndex + 1}`;
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });

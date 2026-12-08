@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { FolderOpen, ListChecks, Plus, Printer } from 'lucide-react';
 import { formatJalaliDate, toPersianDigits } from '../../utils/format';
-import { exportOrgBudgetProposalExcel } from '../../utils/orgBudgetExcelExporter';
 import { OrgBudgetProposalSheet } from '../../utils/orgBudgetForms';
 import { BudgetProposalStatusVisualizer } from './BudgetProposalStatusVisualizer';
 import { ProposalExportSelectorModal } from './ProposalExportSelectorModal';
@@ -99,12 +98,6 @@ export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCard
         <ProposalExportSelectorModal
           sheet={sheet}
           onClose={() => setExportModalOpen(false)}
-          onExportExcel={async () => {
-            await exportOrgBudgetProposalExcel(
-              sheet,
-              `بودجه-پیشنهادی-${sheet.fiscalYear || 'جدید'}`
-            );
-          }}
         />
       )}
     </>

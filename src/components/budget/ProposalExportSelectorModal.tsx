@@ -117,7 +117,7 @@ export const ProposalExportSelectorModal: React.FC<ProposalExportSelectorModalPr
     {
       key: 'includeDonutChart',
       title: 'نمودار دوناتی وضعیت بودجه',
-      description: 'نمودار حلقه‌ای سهم هر کد بودجه همراه با جمع کل در مرکز نمودار',
+      description: 'نمودار حلقه‌ای سهم هر ردیف بودجه همراه با جمع کل در مرکز نمودار (در PDF، Word و Excel)',
       icon: <PieChart className="h-4 w-4 text-[#2E524E]" />,
     },
     {

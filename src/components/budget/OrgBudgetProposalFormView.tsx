@@ -24,7 +24,8 @@ import {
   sanitizeNumericInputString,
   toPersianDigits,
 } from '../../utils/format';
-import { exportOrgBudgetProposalExcel } from '../../utils/orgBudgetExcelExporter';
+import { exportSelectiveProposalExcel } from '../../utils/orgBudgetProposalMultiFormatExporter';
+import { DEFAULT_PROPOSAL_EXPORT_SELECTION } from '../../utils/orgBudgetProposalReportExporter';
 import {
   createEmptyBudgetProposalRow,
   createEmptyBudgetProposalSheet,
@@ -222,17 +223,25 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
 
   const handleExportExcel = async () => {
     setFeedback(null);
-    const outcome = await exportOrgBudgetProposalExcel(
-      sheet,
-      `بودجه-پیشنهادی-${sheet.fiscalYear || 'جدید'}`
-    );
+    const outcome = await exportSelectiveProposalExcel(sheet, {
+      ...DEFAULT_PROPOSAL_EXPORT_SELECTION,
+      includeSummaryKpis: true,
+      includeDonutChart: true,
+      includeCodeBreakdown: true,
+      includeBarChart: true,
+      includeProposalTable: true,
+      includeOperationalPlans: sheet.rows.some((r) => summarizeOperationalPlan(r.operationalPlan).hasContent),
+      includeCostAnalyses: sheet.rows.some((r) =>
+        summarizeCostAnalysis(r.costAnalysis, r.estimatedBudgetMillionRial).hasContent
+      ),
+    });
     if (outcome.ok) {
       setFeedback({
         type: 'ok',
         text:
           outcome.method === 'electron-disk' && outcome.savedPath
-            ? `فایل اکسل فرم بودجه پیشنهادی ذخیره شد: ${outcome.savedPath}`
-            : `فایل اکسل فرم بودجه پیشنهادی (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+            ? `فایل اکسل کامل فرم بودجه پیشنهادی (شامل نمودارها و جدول رسمی) ذخیره شد: ${outcome.savedPath}`
+            : `فایل اکسل کامل فرم بودجه پیشنهادی (${outcome.filename}) شامل نمودار دوناتی، میله‌ای و جدول رسمی بارگیری شد.`,
       });
     } else if (!outcome.cancelled) {
       setFeedback({
@@ -791,8 +800,8 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
         <div>
           <div className="text-xs font-bold text-[#1D3250]">چاپ و دریافت خروجی تفکیکی فرم</div>
           <div className="mt-0.5 text-[11px] text-[#5B6573]">
-            امکان انتخاب مجزای خلاصه آماری، نمودار دوناتی، نمودار میله‌ای، وضعیت به تفکیک هر کد و
-            جدول رسمی ۲۰ ستونه
+            امکان انتخاب مجزای خلاصه آماری، نمودار دوناتی، نمودار میله‌ای، وضعیت به تفکیک هر ردیف و
+            جدول رسمی ۲۰ ستونه در قالب‌های PDF، Word و Excel
           </div>
         </div>
 
@@ -803,7 +812,7 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#2E524E]/40 bg-[#F2F7F5] px-3.5 text-xs font-semibold text-[#2E524E] transition-colors hover:bg-[#E3EFEA] cursor-pointer whitespace-nowrap"
           >
             <FileSpreadsheet className="h-4 w-4 shrink-0" />
-            <span>خروجی Excel (جدول رسمی)</span>
+            <span>خروجی Excel کامل (با نمودارها)</span>
           </button>
 
           <button
@@ -812,7 +821,7 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-semibold text-[#FAF8F3] transition-colors hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
           >
             <Printer className="h-4 w-4 shrink-0" />
-            <span>انتخاب بخش‌ها برای چاپ و خروجی PDF</span>
+            <span>انتخاب بخش‌ها برای چاپ و خروجی (PDF / Word / Excel)</span>
           </button>
         </div>
       </div>

@@ -1496,7 +1496,7 @@ export function buildSelectiveProposalPdfBlob(
     // 3. Code Breakdown Summary Table
     if (selection.includeCodeBreakdown && ctx) {
       drawSectionHeaderBar(
-        `وضعیت بودجه به تفکیک هر کد (${toPersianDigits(entries.length)} مورد)`,
+        `وضعیت بودجه به تفکیک هر ردیف (${toPersianDigits(entries.length)} ردیف)`,
         `جمع کل: ${totalFormatted.fullText}`
       );
 
@@ -1608,7 +1608,7 @@ export function buildSelectiveProposalPdfBlob(
     // 4. RTL Horizontal Bar Chart
     if (selection.includeBarChart && ctx) {
       drawSectionHeaderBar(
-        `نمودار میله‌ای مقایسه کدهای بودجه سال ${toPersianDigits(sheet.fiscalYear)}`,
+        `نمودار میله‌ای مقایسه ردیف‌های بودجه سال ${toPersianDigits(sheet.fiscalYear)}`,
         `شاخص: ${totalFormatted.unitText} · جمع کل: ${totalFormatted.fullText}`
       );
       const maxBarAmount = largestEntry?.amountMillionRial ?? 0;

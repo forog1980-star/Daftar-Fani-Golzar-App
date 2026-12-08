@@ -814,11 +814,12 @@ export async function buildSelectiveProposalWordBlob(
   // 2. Embedded Donut Chart PNG
   if (selection.includeDonutChart && typeof document !== 'undefined') {
     const donutImg = renderProposalDonutChartPng(sheet, selection.unitScale);
-    const displayW = 640;
+    const displayW = 580;
     const displayH = Math.round((donutImg.logicalHeightPx / donutImg.logicalWidthPx) * displayW);
     children.push(
       makeSectionBanner(`نمودار دوناتی وضعیت بودجه سال ${toPersianDigits(sheet.fiscalYear || '—')}`, TEAL_HEADER),
       new Paragraph({
+        bidirectional: true,
         alignment: AlignmentType.CENTER,
         spacing: { before: 100, after: 140 },
         children: [
@@ -878,7 +879,7 @@ export async function buildSelectiveProposalWordBlob(
   // 4. Embedded RTL Horizontal Bar Chart PNG
   if (selection.includeBarChart && typeof document !== 'undefined') {
     const barImg = renderProposalBarChartPng(sheet, selection.unitScale);
-    const displayW = 640;
+    const displayW = 580;
     const displayH = Math.round((barImg.logicalHeightPx / barImg.logicalWidthPx) * displayW);
     children.push(
       makeSectionBanner(
@@ -886,6 +887,7 @@ export async function buildSelectiveProposalWordBlob(
         NAVY_HEADER
       ),
       new Paragraph({
+        bidirectional: true,
         alignment: AlignmentType.CENTER,
         spacing: { before: 100, after: 140 },
         children: [
@@ -1126,7 +1128,7 @@ function buildDrawingXml(images: ExcelEmbeddedImageSpec[]): string {
       const cx = Math.round(img.displayWidthPx * 9525);
       const cy = Math.round(img.displayHeightPx * 9525);
       const picId = idx + 2;
-      const safeName = sanitizeCsvOrXml(img.name || `Chart ${idx + 1}`);
+      const safeName = `BudgetChart_${idx + 1}`;
       return `  <xdr:oneCellAnchor>
     <xdr:from>
       <xdr:col>${img.fromCol}</xdr:col>
@@ -1909,10 +1911,10 @@ export async function buildSelectiveProposalExcelBlob(
 
     if (selection.includeDonutChart && typeof document !== 'undefined') {
       const donut = renderProposalDonutChartPng(sheet, selection.unitScale);
-      const displayW = 860;
+      const displayW = 760;
       const displayH = Math.round((donut.logicalHeightPx / donut.logicalWidthPx) * displayW);
       images.push({
-        name: 'نمودار دوناتی بودجه',
+        name: 'BudgetDonutChart',
         pngBytes: donut.pngBytes,
         fromCol: 0,
         fromRow: nextChartRow,
@@ -1925,10 +1927,10 @@ export async function buildSelectiveProposalExcelBlob(
 
     if (selection.includeBarChart && typeof document !== 'undefined') {
       const bar = renderProposalBarChartPng(sheet, selection.unitScale);
-      const displayW = 860;
+      const displayW = 760;
       const displayH = Math.round((bar.logicalHeightPx / bar.logicalWidthPx) * displayW);
       images.push({
-        name: 'نمودار میله‌ای بودجه',
+        name: 'BudgetBarChart',
         pngBytes: bar.pngBytes,
         fromCol: 0,
         fromRow: nextChartRow,

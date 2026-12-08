@@ -1032,10 +1032,20 @@ interface ExcelCellSpec {
   style?: number; // 1=header, 2=text-even, 3=text-odd, 4=center-even, 5=center-odd, 6=num-even, 7=num-odd, 8=banner
 }
 
+interface ExcelEmbeddedImageSpec {
+  name: string;
+  pngBytes: Uint8Array;
+  fromCol: number;
+  fromRow: number;
+  displayWidthPx: number;
+  displayHeightPx: number;
+}
+
 interface ExcelWorksheetSpec {
   name: string;
   colWidths: number[];
   rows: Array<{ height?: number; cells: ExcelCellSpec[] }>;
+  images?: ExcelEmbeddedImageSpec[];
 }
 
 function buildMultiSheetXlsxStyles(): string {
@@ -1110,7 +1120,56 @@ function buildMultiSheetXlsxStyles(): string {
 </styleSheet>`;
 }
 
-function buildWorksheetXml(spec: ExcelWorksheetSpec): string {
+function buildDrawingXml(images: ExcelEmbeddedImageSpec[]): string {
+  const anchors = images
+    .map((img, idx) => {
+      const cx = Math.round(img.displayWidthPx * 9525);
+      const cy = Math.round(img.displayHeightPx * 9525);
+      const picId = idx + 2;
+      const safeName = sanitizeCsvOrXml(img.name || `Chart ${idx + 1}`);
+      return `  <xdr:oneCellAnchor>
+    <xdr:from>
+      <xdr:col>${img.fromCol}</xdr:col>
+      <xdr:colOff>0</xdr:colOff>
+      <xdr:row>${img.fromRow}</xdr:row>
+      <xdr:rowOff>0</xdr:rowOff>
+    </xdr:from>
+    <xdr:ext cx="${cx}" cy="${cy}"/>
+    <xdr:pic>
+      <xdr:nvPicPr>
+        <xdr:cNvPr id="${picId}" name="${safeName}"/>
+        <xdr:cNvPicPr>
+          <a:picLocks noChangeAspect="1"/>
+        </xdr:cNvPicPr>
+      </xdr:nvPicPr>
+      <xdr:blipFill>
+        <a:blip r:embed="rId${idx + 1}"/>
+        <a:stretch>
+          <a:fillRect/>
+        </a:stretch>
+      </xdr:blipFill>
+      <xdr:spPr>
+        <a:xfrm>
+          <a:off x="0" y="0"/>
+          <a:ext cx="${cx}" cy="${cy}"/>
+        </a:xfrm>
+        <a:prstGeom prst="rect">
+          <a:avLst/>
+        </a:prstGeom>
+      </xdr:spPr>
+    </xdr:pic>
+    <xdr:clientData/>
+  </xdr:oneCellAnchor>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+${anchors}
+</xdr:wsDr>`;
+}
+
+function buildWorksheetXml(spec: ExcelWorksheetSpec, hasDrawing = false): string {
   const colCount = Math.max(1, spec.colWidths.length);
   const rowCount = Math.max(1, spec.rows.length);
   const lastCol = excelColLetter(colCount - 1);
@@ -1143,6 +1202,8 @@ function buildWorksheetXml(spec: ExcelWorksheetSpec): string {
     })
     .join('');
 
+  const drawingTag = hasDrawing ? '\n  <drawing r:id="rId1"/>' : '';
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
@@ -1154,13 +1215,30 @@ function buildWorksheetXml(spec: ExcelWorksheetSpec): string {
   <cols>${colsXml}</cols>
   <sheetData>${rowsXml}</sheetData>
   <pageMargins left="0.3" right="0.3" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
-  <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+  <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>${drawingTag}
 </worksheet>`;
 }
 
 async function packMultiSheetXlsx(title: string, sheets: ExcelWorksheetSpec[]): Promise<Blob> {
   const zip = new JSZip();
   const isoNow = new Date().toISOString();
+
+  const drawingOverrides: string[] = [];
+  let hasAnyPng = false;
+  let drawingCounter = 0;
+  let mediaCounter = 0;
+
+  const sheetDrawingIndex = new Map<number, number>();
+  sheets.forEach((s, i) => {
+    if (s.images && s.images.length > 0) {
+      drawingCounter += 1;
+      hasAnyPng = true;
+      sheetDrawingIndex.set(i, drawingCounter);
+      drawingOverrides.push(
+        `  <Override PartName="/xl/drawings/drawing${drawingCounter}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`
+      );
+    }
+  });
 
   const sheetOverrides = sheets
     .map(
@@ -1169,14 +1247,20 @@ async function packMultiSheetXlsx(title: string, sheets: ExcelWorksheetSpec[]): 
     )
     .join('\n');
 
+  const pngDefaultLine = hasAnyPng
+    ? '\n  <Default Extension="png" ContentType="image/png"/>'
+    : '';
+  const drawingOverridesBlock =
+    drawingOverrides.length > 0 ? `\n${drawingOverrides.join('\n')}` : '';
+
   zip.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>${pngDefaultLine}
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-${sheetOverrides}
+${sheetOverrides}${drawingOverridesBlock}
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
   <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
   <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
@@ -1250,7 +1334,38 @@ ${sheetRels}
 
   zip.file('xl/styles.xml', buildMultiSheetXlsxStyles());
   sheets.forEach((s, i) => {
-    zip.file(`xl/worksheets/sheet${i + 1}.xml`, buildWorksheetXml(s));
+    const drawingIdx = sheetDrawingIndex.get(i);
+    const hasDrawing = drawingIdx !== undefined && Boolean(s.images && s.images.length > 0);
+    zip.file(`xl/worksheets/sheet${i + 1}.xml`, buildWorksheetXml(s, hasDrawing));
+
+    if (hasDrawing && drawingIdx !== undefined && s.images) {
+      zip.file(
+        `xl/worksheets/_rels/sheet${i + 1}.xml.rels`,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawingIdx}.xml"/>
+</Relationships>`
+      );
+
+      zip.file(`xl/drawings/drawing${drawingIdx}.xml`, buildDrawingXml(s.images));
+
+      const imgRels: string[] = [];
+      s.images.forEach((img, idx) => {
+        mediaCounter += 1;
+        zip.file(`xl/media/image${mediaCounter}.png`, img.pngBytes, { binary: true });
+        imgRels.push(
+          `  <Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${mediaCounter}.png"/>`
+        );
+      });
+
+      zip.file(
+        `xl/drawings/_rels/drawing${drawingIdx}.xml.rels`,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+${imgRels.join('\n')}
+</Relationships>`
+      );
+    }
   });
 
   return zip.generateAsync({

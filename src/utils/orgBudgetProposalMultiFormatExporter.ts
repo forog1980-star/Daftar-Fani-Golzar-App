@@ -2,6 +2,7 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
+  ImageRun,
   Packer,
   PageOrientation,
   Paragraph,
@@ -15,6 +16,7 @@ import {
   WidthType,
 } from 'docx';
 import JSZip from 'jszip';
+import { formatScaledBudgetAmount } from '../components/budget/BudgetProposalStatusVisualizer';
 import { sanitizeExportFileName } from './exportEngine';
 import {
   formatCleanNumericString,
@@ -22,6 +24,7 @@ import {
   formatGroupedNumericString,
   formatJalaliDate,
   formatPercent,
+  formatTomanEquivalentFromMillionRial,
   sanitizeCsvOrXml,
   sanitizeNumericInputString,
   splitRtlTextWithLtrTokens,
@@ -30,6 +33,7 @@ import {
 } from './format';
 import {
   computeCostItemTotalMillionRial,
+  ORG_BUDGET_PROPOSAL_COLUMNS,
   ORG_BUDGET_SEASONS,
   OrgBudgetProposalRow,
   OrgBudgetProposalSheet,
@@ -41,6 +45,8 @@ import {
 import {
   DEFAULT_SINGLE_ROW_EXPORT_OPTIONS,
   ProposalExportSelection,
+  renderProposalBarChartPng,
+  renderProposalDonutChartPng,
   SingleProposalRowExportOptions,
 } from './orgBudgetProposalReportExporter';
 import { saveBinaryFile, SaveFileOutcome } from './platformBridge';
@@ -722,13 +728,29 @@ export async function exportSingleProposalRowWord(
 }
 
 /**
- * Selective full-sheet Word (.docx) export honoring ProposalExportSelection.
+ * Selective full-sheet Word (.docx) export honoring every option in ProposalExportSelection
+ * (including KPI summary, lossless Donut Chart PNG, Per-Row Breakdown, RTL Bar Chart PNG,
+ * 20-column table summary, Operational Plans, and Cost & Historical Analyses).
  */
 export async function buildSelectiveProposalWordBlob(
   sheet: OrgBudgetProposalSheet,
   selection: ProposalExportSelection
 ): Promise<Blob> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
   const summary = summarizeOrgBudgetProposalSheet(sheet);
+  const totalFormatted = formatScaledBudgetAmount(summary.totalMillionRial, selection.unitScale);
+  const totalMillionFormatted = formatScaledBudgetAmount(summary.totalMillionRial, 'million_rial');
+  const totalBillionFormatted = formatScaledBudgetAmount(summary.totalMillionRial, 'billion_rial');
+  const totalTomanWords =
+    summary.totalMillionRial > 0
+      ? formatTomanEquivalentFromMillionRial(summary.totalMillionRial)
+      : 'هنوز مبلغی ثبت نشده است';
+  const largestItem = summary.largestItem;
+  const explicitCodesCount = summary.codeGroups.filter((g) => g.hasExplicitCode).length;
+
   const children: Array<Paragraph | Table> = [
     makePara(sheet.sheetTitle || `گزارش بودجه پیشنهادی سالانه (${sheet.fiscalYear})`, {
       bold: true,
@@ -738,66 +760,146 @@ export async function buildSelectiveProposalWordBlob(
       after: 40,
     }),
     makePara(
-      `سال مالی: ${toPersianDigits(sheet.fiscalYear || '—')}  |  تعداد کل ردیف‌ها: ${toPersianDigits(
+      `سال مالی: ${toPersianDigits(sheet.fiscalYear || '—')}  |  تعداد ردیف‌ها: ${toPersianDigits(
         sheet.rows.length
-      )}  |  تاریخ خروجی: ${formatJalaliDate(todayIsoDate())}`,
+      )}  |  شاخص نمایش مبالغ: ${totalFormatted.unitText}  |  تاریخ خروجی: ${formatJalaliDate(
+        todayIsoDate()
+      )}`,
       { size: 20, color: INK_MUTED, before: 0, after: 140 }
     ),
   ];
 
+  // 1. KPI Summary
   if (selection.includeSummaryKpis) {
+    const largestDesc = largestItem
+      ? `${largestItem.code ? `کد ${toPersianDigits(largestItem.code)} · ` : ''}${
+          largestItem.title
+        } — ${formatScaledBudgetAmount(largestItem.amountMillionRial, selection.unitScale).fullText} (${formatPercent(
+          largestItem.sharePercent
+        )} از کل)`
+      : 'پس از ثبت مبلغ نمایش داده می‌شود';
+
     children.push(
       makeSectionBanner('خلاصه آماری بودجه پیشنهادی', NAVY_HEADER),
       makePara('', { before: 40, after: 20 }),
       buildKeyValueTable([
         {
-          label: 'جمع کل بودجه پیشنهادی',
-          value: `${fmtNum(summary.totalMillionRial)} میلیون ریال (${formatCurrencyWordsHelper(
-            summary.totalMillionRial,
-            'میلیون ریال'
-          )})`,
+          label: `جمع کل بودجه پیشنهادی (${totalFormatted.unitText})`,
+          value: `${totalFormatted.fullText}  (${totalTomanWords})`,
         },
         {
-          label: 'تعداد ردیف‌ها و کدهای فعال',
+          label: 'معادل ریالی و میلیاردی',
+          value:
+            summary.totalMillionRial > 0
+              ? `${totalMillionFormatted.fullText}  |  ${totalBillionFormatted.fullText}`
+              : '—',
+        },
+        {
+          label: 'وضعیت ردیف‌ها و کدهای بودجه',
           value: `${toPersianDigits(summary.totalRows)} ردیف (${toPersianDigits(
             summary.pricedRowsCount
-          )} ردیف دارای مبلغ)  |  ${toPersianDigits(summary.codeGroups.length)} کد بودجه`,
+          )} دارای برآورد · ${toPersianDigits(summary.unpricedRowsCount)} بدون مبلغ)${
+            explicitCodesCount > 0 ? `  |  ${toPersianDigits(explicitCodesCount)} کد بودجه مشخص` : ''
+          }`,
+        },
+        {
+          label: 'بیشترین سهم بودجه',
+          value: largestDesc,
         },
       ]),
       makePara('', { before: 100, after: 40 })
     );
   }
 
-  if (selection.includeCodeBreakdown || selection.includeDonutChart || selection.includeBarChart) {
+  // 2. Embedded Donut Chart PNG
+  if (selection.includeDonutChart && typeof document !== 'undefined') {
+    const donutImg = renderProposalDonutChartPng(sheet, selection.unitScale);
+    const displayW = 640;
+    const displayH = Math.round((donutImg.logicalHeightPx / donutImg.logicalWidthPx) * displayW);
     children.push(
-      makeSectionBanner('وضعیت بودجه به تفکیک کد پروژه', TEAL_HEADER),
+      makeSectionBanner(`نمودار دوناتی وضعیت بودجه سال ${toPersianDigits(sheet.fiscalYear || '—')}`, TEAL_HEADER),
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 100, after: 140 },
+        children: [
+          new ImageRun({
+            type: 'png',
+            data: donutImg.pngBytes,
+            transformation: { width: displayW, height: displayH },
+          }),
+        ],
+      })
+    );
+  }
+
+  // 3. Per-Row Budget Breakdown Table
+  if (selection.includeCodeBreakdown) {
+    children.push(
+      makeSectionBanner(
+        `وضعیت بودجه به تفکیک هر ردیف (${toPersianDigits(summary.items.length)} ردیف)`,
+        GOLD_HEADER
+      ),
       makePara('', { before: 40, after: 20 }),
       buildRtlWordTable({
-        headers: ['ردیف', 'کد بودجه', 'عنوان پروژه / اقدام', 'معاونت متولی', 'مبلغ (میلیون ریال)', 'سهم ٪'],
-        rows: sheet.rows.map((r, idx) => {
-          const val = parseProposalRowBudgetMillionRial(r.estimatedBudgetMillionRial);
-          const pct =
-            summary.totalMillionRial > 0 && val > 0
-              ? formatPercent(Number(((val / summary.totalMillionRial) * 100).toFixed(1)))
+        headers: [
+          'ردیف',
+          'کد بودجه',
+          'عنوان پروژه / اقدام',
+          'معاونت متولی',
+          `مبلغ (${totalFormatted.unitText})`,
+          'معادل تومانی',
+          'سهم ٪',
+        ],
+        rows: summary.items.map((item) => {
+          const scaled = formatScaledBudgetAmount(item.amountMillionRial, selection.unitScale);
+          const toman =
+            item.amountMillionRial > 0
+              ? formatTomanEquivalentFromMillionRial(item.amountMillionRial)
               : '—';
           return [
-            toPersianDigits(idx + 1),
-            r.prevCode.trim() ? toPersianDigits(r.prevCode.trim()) : '—',
-            r.proposedTitle || r.prevProjectTitle || '—',
-            r.department || '—',
-            val > 0 ? fmtNum(val) : '—',
-            pct,
+            toPersianDigits(item.index),
+            item.code ? toPersianDigits(item.code) : '—',
+            item.title || '—',
+            item.department || '—',
+            item.amountMillionRial > 0 ? scaled.fullText : 'ثبت‌نشده',
+            toman,
+            item.amountMillionRial > 0 ? formatPercent(item.sharePercent) : '—',
           ];
         }),
-        weights: [0.6, 1.2, 2.8, 1.6, 1.5, 0.9],
-        aligns: ['center', 'center', 'right', 'right', 'center', 'center'],
-        headerFill: TEAL_HEADER,
-        fontSize: 19,
+        weights: [0.55, 1.0, 2.3, 1.35, 1.45, 1.85, 0.8],
+        aligns: ['center', 'center', 'right', 'right', 'center', 'center', 'center'],
+        headerFill: GOLD_HEADER,
+        fontSize: 18,
       }),
       makePara('', { before: 100, after: 40 })
     );
   }
 
+  // 4. Embedded RTL Horizontal Bar Chart PNG
+  if (selection.includeBarChart && typeof document !== 'undefined') {
+    const barImg = renderProposalBarChartPng(sheet, selection.unitScale);
+    const displayW = 640;
+    const displayH = Math.round((barImg.logicalHeightPx / barImg.logicalWidthPx) * displayW);
+    children.push(
+      makeSectionBanner(
+        `نمودار میله‌ای مقایسه ردیف‌های بودجه سال ${toPersianDigits(sheet.fiscalYear || '—')}`,
+        NAVY_HEADER
+      ),
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 100, after: 140 },
+        children: [
+          new ImageRun({
+            type: 'png',
+            data: barImg.pngBytes,
+            transformation: { width: displayW, height: displayH },
+          }),
+        ],
+      })
+    );
+  }
+
+  // 5. Full Proposal Table
   if (selection.includeProposalTable) {
     children.push(
       makeSectionBanner('فهرست کامل مشخصات ردیف‌های بودجه پیشنهادی', NAVY_HEADER),
@@ -836,6 +938,7 @@ export async function buildSelectiveProposalWordBlob(
     );
   }
 
+  // 6 & 7. Operational Plans & Cost Analyses Appendices
   if (selection.includeOperationalPlans || selection.includeCostAnalyses) {
     sheet.rows.forEach((row, idx) => {
       const hasOp =
@@ -1489,6 +1592,435 @@ export async function exportSingleProposalRowExcel(
   const codePart = row.prevCode.trim() || `ردیف-${rowIndex + 1}`;
   const name = sanitizeExportFileName(
     `پرونده-کد-بودجه-${codePart}-${sheet.fiscalYear || 'جدید'}`,
+    '.xlsx'
+  );
+  return saveBinaryFile(
+    blob,
+    name,
+    'exports',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+}
+
+/**
+ * Selective full-sheet Excel (.xlsx) export honoring EVERY section checked in
+ * ProposalExportSelection — including KPI summary, per-row breakdown, embedded Donut Chart PNG,
+ * embedded RTL Horizontal Bar Chart PNG, 20-column official table, Operational Plans, and Cost Analyses.
+ */
+export async function buildSelectiveProposalExcelBlob(
+  sheet: OrgBudgetProposalSheet,
+  selection: ProposalExportSelection
+): Promise<Blob> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const summary = summarizeOrgBudgetProposalSheet(sheet);
+  const totalFormatted = formatScaledBudgetAmount(summary.totalMillionRial, selection.unitScale);
+  const totalMillionFormatted = formatScaledBudgetAmount(summary.totalMillionRial, 'million_rial');
+  const totalBillionFormatted = formatScaledBudgetAmount(summary.totalMillionRial, 'billion_rial');
+  const totalTomanWords =
+    summary.totalMillionRial > 0
+      ? formatTomanEquivalentFromMillionRial(summary.totalMillionRial)
+      : 'هنوز مبلغی ثبت نشده است';
+  const explicitCodesCount = summary.codeGroups.filter((g) => g.hasExplicitCode).length;
+
+  const worksheets: ExcelWorksheetSpec[] = [];
+
+  // Sheet 1: Summary KPIs + Per-Row Breakdown + Embedded Donut & Bar Charts
+  const hasVisualSheet =
+    selection.includeSummaryKpis ||
+    selection.includeCodeBreakdown ||
+    selection.includeDonutChart ||
+    selection.includeBarChart;
+
+  if (hasVisualSheet) {
+    const rows: ExcelWorksheetSpec['rows'] = [
+      {
+        height: 34,
+        cells: [
+          {
+            value: `${sheet.sheetTitle || 'گزارش بودجه پیشنهادی'} — سال مالی ${toPersianDigits(
+              sheet.fiscalYear || '—'
+            )} | تاریخ: ${formatJalaliDate(todayIsoDate())}`,
+            style: 8,
+          },
+          { value: '', style: 8 },
+          { value: '', style: 8 },
+          { value: '', style: 8 },
+          { value: '', style: 8 },
+          { value: '', style: 8 },
+          { value: '', style: 8 },
+          { value: '', style: 8 },
+        ],
+      },
+    ];
+
+    if (selection.includeSummaryKpis) {
+      const largest = summary.largestItem;
+      rows.push(
+        {
+          height: 30,
+          cells: [
+            { value: 'خلاصه آماری بودجه', style: 1 },
+            { value: 'مقدار / شرح', style: 1 },
+            { value: 'توضیحات تکمیلی', style: 1 },
+            { value: '', style: 1 },
+            { value: '', style: 1 },
+            { value: '', style: 1 },
+            { value: '', style: 1 },
+            { value: '', style: 1 },
+          ],
+        },
+        {
+          height: 28,
+          cells: [
+            { value: `جمع کل بودجه پیشنهادی (${totalFormatted.unitText})`, style: 3 },
+            { value: totalFormatted.fullText, style: 4 },
+            { value: totalTomanWords, style: 2 },
+            { value: totalMillionFormatted.fullText, style: 4 },
+            { value: totalBillionFormatted.fullText, style: 4 },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+          ],
+        },
+        {
+          height: 28,
+          cells: [
+            { value: 'تعداد ردیف‌ها و کدهای بودجه', style: 3 },
+            { value: `${toPersianDigits(summary.totalRows)} ردیف`, style: 4 },
+            {
+              value: `${toPersianDigits(summary.pricedRowsCount)} دارای برآورد · ${toPersianDigits(
+                summary.unpricedRowsCount
+              )} بدون مبلغ`,
+              style: 2,
+            },
+            {
+              value:
+                explicitCodesCount > 0 ? `${toPersianDigits(explicitCodesCount)} کد بودجه مشخص` : '—',
+              style: 4,
+            },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+          ],
+        },
+        {
+          height: 28,
+          cells: [
+            { value: 'بیشترین سهم بودجه', style: 3 },
+            {
+              value: largest
+                ? `${largest.code ? `کد ${toPersianDigits(largest.code)} · ` : ''}${largest.title}`
+                : '—',
+              style: 2,
+            },
+            {
+              value: largest
+                ? formatScaledBudgetAmount(largest.amountMillionRial, selection.unitScale).fullText
+                : '—',
+              style: 4,
+            },
+            {
+              value: largest ? `${formatPercent(largest.sharePercent)} از کل` : '—',
+              style: 4,
+            },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+            { value: '', style: 2 },
+          ],
+        },
+        { height: 14, cells: [] }
+      );
+    }
+
+    if (selection.includeCodeBreakdown) {
+      rows.push({
+        height: 34,
+        cells: [
+          { value: 'ردیف', style: 1 },
+          { value: 'کد بودجه', style: 1 },
+          { value: 'عنوان پروژه / اقدام', style: 1 },
+          { value: 'معاونت متولی', style: 1 },
+          { value: `مبلغ (${totalFormatted.unitText})`, style: 1 },
+          { value: 'مبلغ (میلیون ریال)', style: 1 },
+          { value: 'معادل تومانی', style: 1 },
+          { value: 'سهم از کل', style: 1 },
+        ],
+      });
+
+      summary.items.forEach((item, idx) => {
+        const odd = idx % 2 === 1;
+        const scaled = formatScaledBudgetAmount(item.amountMillionRial, selection.unitScale);
+        const toman =
+          item.amountMillionRial > 0
+            ? formatTomanEquivalentFromMillionRial(item.amountMillionRial)
+            : 'ثبت‌نشده';
+        rows.push({
+          height: 28,
+          cells: [
+            { value: item.index, style: odd ? 5 : 4 },
+            { value: item.code || '—', style: odd ? 5 : 4 },
+            { value: item.title || '—', style: odd ? 3 : 2 },
+            { value: item.department || '—', style: odd ? 3 : 2 },
+            { value: item.amountMillionRial > 0 ? scaled.fullText : 'ثبت‌نشده', style: odd ? 5 : 4 },
+            { value: item.amountMillionRial > 0 ? item.amountMillionRial : '—', style: item.amountMillionRial > 0 ? (odd ? 7 : 6) : (odd ? 5 : 4) },
+            { value: toman, style: odd ? 3 : 2 },
+            { value: item.amountMillionRial > 0 ? `${item.sharePercent}%` : '—', style: odd ? 5 : 4 },
+          ],
+        });
+      });
+
+      rows.push({
+        height: 30,
+        cells: [
+          { value: '', style: 8 },
+          { value: 'جمع کل', style: 8 },
+          { value: `${toPersianDigits(summary.items.length)} ردیف بودجه`, style: 8 },
+          { value: '', style: 8 },
+          { value: totalFormatted.fullText, style: 8 },
+          { value: summary.totalMillionRial, style: 6 },
+          { value: totalTomanWords, style: 8 },
+          { value: '۱۰۰٪', style: 8 },
+        ],
+      });
+    }
+
+    const images: ExcelEmbeddedImageSpec[] = [];
+    let nextChartRow = rows.length + 1;
+
+    if (selection.includeDonutChart && typeof document !== 'undefined') {
+      const donut = renderProposalDonutChartPng(sheet, selection.unitScale);
+      const displayW = 860;
+      const displayH = Math.round((donut.logicalHeightPx / donut.logicalWidthPx) * displayW);
+      images.push({
+        name: 'نمودار دوناتی بودجه',
+        pngBytes: donut.pngBytes,
+        fromCol: 0,
+        fromRow: nextChartRow,
+        displayWidthPx: displayW,
+        displayHeightPx: displayH,
+      });
+      // Advance row anchor based on default Excel row height (~32px at 24pt)
+      nextChartRow += Math.ceil(displayH / 32) + 2;
+    }
+
+    if (selection.includeBarChart && typeof document !== 'undefined') {
+      const bar = renderProposalBarChartPng(sheet, selection.unitScale);
+      const displayW = 860;
+      const displayH = Math.round((bar.logicalHeightPx / bar.logicalWidthPx) * displayW);
+      images.push({
+        name: 'نمودار میله‌ای بودجه',
+        pngBytes: bar.pngBytes,
+        fromCol: 0,
+        fromRow: nextChartRow,
+        displayWidthPx: displayW,
+        displayHeightPx: displayH,
+      });
+    }
+
+    worksheets.push({
+      name: 'خلاصه و نمودارها',
+      colWidths: [10, 16, 36, 22, 22, 20, 32, 13],
+      rows,
+      images: images.length > 0 ? images : undefined,
+    });
+  }
+
+  // Sheet 2: Official 20-Column Proposal Table
+  if (selection.includeProposalTable) {
+    const headerRow: ExcelWorksheetSpec['rows'][number] = {
+      height: 44,
+      cells: ORG_BUDGET_PROPOSAL_COLUMNS.map((col) => ({ value: col.label, style: 1 })),
+    };
+
+    const dataRows: ExcelWorksheetSpec['rows'] = sheet.rows.map((r, rIdx) => {
+      const odd = rIdx % 2 === 1;
+      return {
+        height: 30,
+        cells: ORG_BUDGET_PROPOSAL_COLUMNS.map((col) => {
+          const val = r[col.key];
+          if (typeof val === 'boolean') {
+            return { value: val ? '✓' : '', style: odd ? 5 : 4 };
+          }
+          if (col.kind === 'money' || col.kind === 'number') {
+            const parsed = parseExcelNumOrStr(String(val ?? ''));
+            return {
+              value: parsed,
+              style: typeof parsed === 'number' ? (odd ? 7 : 6) : odd ? 5 : 4,
+            };
+          }
+          const isCenter = col.kind === 'code' || col.kind === 'priority';
+          return {
+            value: String(val ?? ''),
+            style: isCenter ? (odd ? 5 : 4) : odd ? 3 : 2,
+          };
+        }),
+      };
+    });
+
+    worksheets.push({
+      name: 'جدول رسمی ۲۰ ستونه',
+      colWidths: ORG_BUDGET_PROPOSAL_COLUMNS.map((c) => Math.max(10, c.excelWidth)),
+      rows: [headerRow, ...dataRows],
+    });
+  }
+
+  // Sheet 3: Operational Plans Appendix
+  if (selection.includeOperationalPlans) {
+    const opRows: ExcelWorksheetSpec['rows'] = [
+      {
+        height: 36,
+        cells: [
+          { value: 'کد بودجه', style: 1 },
+          { value: 'عنوان ردیف بودجه', style: 1 },
+          { value: 'ردیف گام', style: 1 },
+          { value: 'شرح گام اجرایی', style: 1 },
+          { value: 'فصل اجرا', style: 1 },
+          { value: 'تاریخ شروع (شمسی)', style: 1 },
+          { value: 'تاریخ پایان (شمسی)', style: 1 },
+          { value: 'وزن ٪', style: 1 },
+          { value: 'مسئول اجرا', style: 1 },
+          { value: 'خروجی / مستند', style: 1 },
+          { value: 'وضعیت', style: 1 },
+        ],
+      },
+    ];
+
+    let rowCursor = 0;
+    sheet.rows.forEach((row) => {
+      const opSum = summarizeOperationalPlan(row.operationalPlan);
+      if (!opSum.hasContent || !row.operationalPlan) return;
+      const steps = row.operationalPlan.steps;
+      const codeStr = row.prevCode.trim() || '—';
+      const rowTitle = row.proposedTitle || row.prevProjectTitle || '—';
+      if (steps.length === 0) {
+        const odd = rowCursor % 2 === 1;
+        rowCursor += 1;
+        opRows.push({
+          height: 28,
+          cells: [
+            { value: codeStr, style: odd ? 5 : 4 },
+            { value: rowTitle, style: odd ? 3 : 2 },
+            { value: '—', style: odd ? 5 : 4 },
+            { value: row.operationalPlan.objectives || row.operationalPlan.principles || '—', style: odd ? 3 : 2 },
+            { value: '—', style: odd ? 5 : 4 },
+            { value: '—', style: odd ? 5 : 4 },
+            { value: '—', style: odd ? 5 : 4 },
+            { value: '—', style: odd ? 5 : 4 },
+            { value: '—', style: odd ? 3 : 2 },
+            { value: '—', style: odd ? 3 : 2 },
+            { value: '—', style: odd ? 5 : 4 },
+          ],
+        });
+      } else {
+        steps.forEach((st, sIdx) => {
+          const odd = rowCursor % 2 === 1;
+          rowCursor += 1;
+          opRows.push({
+            height: 28,
+            cells: [
+              { value: codeStr, style: odd ? 5 : 4 },
+              { value: rowTitle, style: odd ? 3 : 2 },
+              { value: sIdx + 1, style: odd ? 5 : 4 },
+              { value: st.title || '—', style: odd ? 3 : 2 },
+              { value: st.season || '—', style: odd ? 5 : 4 },
+              { value: fmtDate(st.startDate), style: odd ? 5 : 4 },
+              { value: fmtDate(st.endDate), style: odd ? 5 : 4 },
+              { value: parseExcelNumOrStr(st.weightPercent), style: odd ? 5 : 4 },
+              { value: st.responsible || '—', style: odd ? 3 : 2 },
+              { value: st.deliverable || '—', style: odd ? 3 : 2 },
+              { value: st.status || '—', style: odd ? 5 : 4 },
+            ],
+          });
+        });
+      }
+    });
+
+    worksheets.push({
+      name: 'برنامه‌های عملیاتی',
+      colWidths: [14, 28, 10, 30, 12, 15, 15, 10, 18, 24, 15],
+      rows: opRows,
+    });
+  }
+
+  // Sheet 4: Cost & Historical Analyses Appendix
+  if (selection.includeCostAnalyses) {
+    const costRows: ExcelWorksheetSpec['rows'] = [
+      {
+        height: 36,
+        cells: [
+          { value: 'کد بودجه', style: 1 },
+          { value: 'عنوان ردیف بودجه', style: 1 },
+          { value: 'شرح قلم هزینه', style: 1 },
+          { value: 'دسته هزینه', style: 1 },
+          { value: 'واحد', style: 1 },
+          { value: 'مقدار', style: 1 },
+          { value: 'نرخ واحد (میلیون ریال)', style: 1 },
+          { value: 'جمع قلم (میلیون ریال)', style: 1 },
+          { value: 'مرجع قیمت', style: 1 },
+        ],
+      },
+    ];
+
+    let rowCursor = 0;
+    sheet.rows.forEach((row) => {
+      const cSum = summarizeCostAnalysis(row.costAnalysis, row.estimatedBudgetMillionRial);
+      if (!cSum.hasContent || !row.costAnalysis) return;
+      const codeStr = row.prevCode.trim() || '—';
+      const rowTitle = row.proposedTitle || row.prevProjectTitle || '—';
+      row.costAnalysis.costItems.forEach((item) => {
+        const odd = rowCursor % 2 === 1;
+        rowCursor += 1;
+        const total = computeCostItemTotalMillionRial(item);
+        costRows.push({
+          height: 28,
+          cells: [
+            { value: codeStr, style: odd ? 5 : 4 },
+            { value: rowTitle, style: odd ? 3 : 2 },
+            { value: item.title || '—', style: odd ? 3 : 2 },
+            { value: item.category || '—', style: odd ? 5 : 4 },
+            { value: item.unit || '—', style: odd ? 5 : 4 },
+            { value: parseExcelNumOrStr(item.quantity), style: odd ? 7 : 6 },
+            { value: parseExcelNumOrStr(item.unitPriceMillionRial), style: odd ? 7 : 6 },
+            { value: total, style: odd ? 7 : 6 },
+            { value: item.priceBasis || '—', style: odd ? 3 : 2 },
+          ],
+        });
+      });
+    });
+
+    worksheets.push({
+      name: 'آنالیز هزینه‌ای',
+      colWidths: [14, 28, 28, 20, 11, 12, 18, 18, 20],
+      rows: costRows,
+    });
+  }
+
+  if (worksheets.length === 0) {
+    return buildSelectiveProposalExcelBlob(sheet, {
+      ...selection,
+      includeSummaryKpis: true,
+      includeCodeBreakdown: true,
+    });
+  }
+
+  return packMultiSheetXlsx(
+    sheet.sheetTitle || `گزارش بودجه پیشنهادی (${sheet.fiscalYear || 'جدید'})`,
+    worksheets
+  );
+}
+
+export async function exportSelectiveProposalExcel(
+  sheet: OrgBudgetProposalSheet,
+  selection: ProposalExportSelection
+): Promise<SaveFileOutcome> {
+  const blob = await buildSelectiveProposalExcelBlob(sheet, selection);
+  const name = sanitizeExportFileName(
+    `گزارش-بودجه-پیشنهادی-${sheet.fiscalYear || 'جدید'}`,
     '.xlsx'
   );
   return saveBinaryFile(

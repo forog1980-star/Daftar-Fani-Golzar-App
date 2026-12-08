@@ -62,7 +62,7 @@ export const DEFAULT_PROPOSAL_EXPORT_SELECTION: ProposalExportSelection = {
   includeOperationalPlans: false,
   includeCostAnalyses: false,
   unitScale: 'million_rial',
-  breakdownScope: 'by_code',
+  breakdownScope: 'by_row',
 };
 
 export interface SingleProposalRowExportOptions {
@@ -104,7 +104,7 @@ interface ReportVisualEntry {
 
 function buildVisualEntries(
   sheet: OrgBudgetProposalSheet,
-  requestedScope: ProposalBreakdownScope
+  _requestedScope?: ProposalBreakdownScope
 ): {
   summary: ReturnType<typeof summarizeOrgBudgetProposalSheet>;
   effectiveScope: ProposalBreakdownScope;
@@ -114,64 +114,32 @@ function buildVisualEntries(
   explicitCodesCount: number;
 } {
   const summary = summarizeOrgBudgetProposalSheet(sheet);
-  const effectiveScope: ProposalBreakdownScope = summary.hasMergedCodeGroups
-    ? requestedScope
-    : 'by_row';
+  const effectiveScope: ProposalBreakdownScope = 'by_row';
 
-  const entries: ReportVisualEntry[] =
-    effectiveScope === 'by_code'
-      ? summary.codeGroups.map((group) => {
-          const primaryTitle = group.titles[0] || group.label;
-          const extraTitles =
-            group.titles.length > 1
-              ? `و ${toPersianDigits(group.titles.length - 1)} ردیف دیگر`
-              : '';
-          const subtitleParts = [
-            extraTitles,
-            group.departments.length > 0 ? group.departments.join('، ') : '',
-          ].filter(Boolean);
-          return {
-            index: group.index,
-            code: group.code,
-            hasExplicitCode: group.hasExplicitCode,
-            primaryTitle,
-            subtitle: subtitleParts.join(' · '),
-            rowCount: group.rowCount,
-            amountMillionRial: group.amountMillionRial,
-            sharePercent: group.sharePercent,
-            color: group.color,
-            statusText:
-              group.amountMillionRial > 0
-                ? group.pricedRowCount < group.rowCount
-                  ? `تکمیل ناقص (${toPersianDigits(group.pricedRowCount)} از ${toPersianDigits(group.rowCount)})`
-                  : 'دارای برآورد'
-                : 'بدون مبلغ برآورد',
-          };
-        })
-      : summary.items.map((item) => {
-          const continuity = item.continuous
-            ? 'مستمر'
-            : item.nonContinuous
-              ? 'غیرمستمر'
-              : '';
-          const subtitleParts = [
-            item.department,
-            continuity,
-            item.priority1 ? `اولویت ${toPersianDigits(item.priority1)}` : '',
-          ].filter(Boolean);
-          return {
-            index: item.index,
-            code: item.code,
-            hasExplicitCode: Boolean(item.code),
-            primaryTitle: item.title,
-            subtitle: subtitleParts.join(' · '),
-            rowCount: 1,
-            amountMillionRial: item.amountMillionRial,
-            sharePercent: item.sharePercent,
-            color: item.color,
-            statusText: item.amountMillionRial > 0 ? 'دارای برآورد' : 'بدون مبلغ برآورد',
-          };
-        });
+  const entries: ReportVisualEntry[] = summary.items.map((item) => {
+    const continuity = item.continuous
+      ? 'مستمر'
+      : item.nonContinuous
+        ? 'غیرمستمر'
+        : '';
+    const subtitleParts = [
+      item.department,
+      continuity,
+      item.priority1 ? `اولویت ${toPersianDigits(item.priority1)}` : '',
+    ].filter(Boolean);
+    return {
+      index: item.index,
+      code: item.code,
+      hasExplicitCode: Boolean(item.code),
+      primaryTitle: item.title,
+      subtitle: subtitleParts.join(' · '),
+      rowCount: 1,
+      amountMillionRial: item.amountMillionRial,
+      sharePercent: item.sharePercent,
+      color: item.color,
+      statusText: item.amountMillionRial > 0 ? 'دارای برآورد' : 'بدون مبلغ برآورد',
+    };
+  });
 
   const pricedEntriesSorted = entries
     .filter((entry) => entry.amountMillionRial > 0)
@@ -186,6 +154,319 @@ function buildVisualEntries(
     pricedEntriesSorted,
     largestEntry: pricedEntriesSorted[0] ?? null,
     explicitCodesCount,
+  };
+}
+
+export interface RenderedChartPng {
+  pngBytes: Uint8Array;
+  logicalWidthPx: number;
+  logicalHeightPx: number;
+}
+
+function canvasToPngUint8Array(canvas: HTMLCanvasElement): Uint8Array {
+  const dataUrl = canvas.toDataURL('image/png');
+  const commaIdx = dataUrl.indexOf(',');
+  const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * Renders the Proposal Donut Chart + complete per-row legend onto a crisp 2x high-DPI PNG
+ * for lossless embedding inside Word (.docx) and Excel (.xlsx) exports.
+ */
+export function renderProposalDonutChartPng(
+  sheet: OrgBudgetProposalSheet,
+  unitScale: ProposalBudgetUnitScale
+): RenderedChartPng {
+  const { summary, pricedEntriesSorted } = buildVisualEntries(sheet, 'by_row');
+  const totalFormatted = formatScaledBudgetAmount(summary.totalMillionRial, unitScale);
+
+  const width = 1080;
+  const padX = 28;
+  const headerH = 54;
+  const legendRowH = 34;
+  const legendCount = Math.max(1, pricedEntriesSorted.length);
+  const bodyH = Math.max(330, legendCount * legendRowH + 40);
+  const height = headerH + bodyH + 24;
+
+  const { canvas, ctx } = createHiResCanvas(width, height, 2);
+  ctx.direction = 'rtl';
+
+  // Outer card frame
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = '#DFD6C2';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, width - 2, height - 2);
+
+  // Header strip
+  ctx.fillStyle = '#FAF8F3';
+  ctx.fillRect(2, 2, width - 4, headerH - 2);
+  ctx.strokeStyle = '#E6E1D6';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(2, headerH);
+  ctx.lineTo(width - 2, headerH);
+  ctx.stroke();
+
+  ctx.fillStyle = '#1D3250';
+  ctx.font = `bold 20px ${PDF_FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `نمودار دوناتی وضعیت بودجه سال ${toPersianDigits(sheet.fiscalYear || '—')} (تفکیک همه ردیف‌ها)`,
+    width - padX,
+    headerH / 2
+  );
+
+  ctx.fillStyle = '#5B6573';
+  ctx.font = `14px ${PDF_FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`شاخص: ${totalFormatted.unitText}  ·  جمع کل: ${totalFormatted.fullText}`, padX, headerH / 2);
+
+  // Donut Ring on Right Side
+  const cx = width - 195;
+  const cy = headerH + Math.min(bodyH / 2, 185);
+  const outerR = 132;
+  const innerR = 82;
+
+  if (summary.totalMillionRial <= 0 || pricedEntriesSorted.length === 0) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, (outerR + innerR) / 2, 0, Math.PI * 2);
+    ctx.strokeStyle = '#E8E4DA';
+    ctx.lineWidth = outerR - innerR;
+    ctx.stroke();
+  } else if (pricedEntriesSorted.length === 1) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, (outerR + innerR) / 2, 0, Math.PI * 2);
+    ctx.strokeStyle = pricedEntriesSorted[0].color;
+    ctx.lineWidth = outerR - innerR;
+    ctx.stroke();
+  } else {
+    let angle = -Math.PI / 2;
+    for (const entry of pricedEntriesSorted) {
+      const fraction = entry.amountMillionRial / summary.totalMillionRial;
+      const sweep = Math.max(fraction * Math.PI * 2, 0.035);
+      const startAngle = angle;
+      const endAngle = Math.min(startAngle + sweep, -Math.PI / 2 + Math.PI * 2);
+      angle = endAngle;
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR, startAngle, endAngle);
+      ctx.arc(cx, cy, innerR, endAngle, startAngle, true);
+      ctx.closePath();
+      ctx.fillStyle = entry.color;
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+  }
+
+  // Donut Center Readout
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#5B6573';
+  ctx.font = `14px ${PDF_FONT_FAMILY}`;
+  ctx.fillText('جمع کل بودجه', cx, cy - 30);
+  ctx.fillStyle = '#1D3250';
+  ctx.font = `bold 21px ${PDF_FONT_FAMILY}`;
+  ctx.fillText(totalFormatted.numberText, cx, cy - 2, innerR * 1.85);
+  ctx.fillStyle = '#2E524E';
+  ctx.font = `bold 14px ${PDF_FONT_FAMILY}`;
+  ctx.fillText(totalFormatted.unitText, cx, cy + 22);
+  ctx.fillStyle = '#788290';
+  ctx.font = `13px ${PDF_FONT_FAMILY}`;
+  ctx.fillText(`${toPersianDigits(pricedEntriesSorted.length)} ردیف`, cx, cy + 44);
+
+  // Full Legend on Left Side (RTL)
+  const legendRight = width - 385;
+  const legendLeft = padX;
+  const legendMaxW = legendRight - legendLeft;
+  let ly = headerH + 20;
+
+  if (pricedEntriesSorted.length === 0) {
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#788290';
+    ctx.font = `15px ${PDF_FONT_FAMILY}`;
+    ctx.fillText('هنوز ردیف دارای مبلغی ثبت نشده است.', legendRight, ly + 40);
+  } else {
+    for (const entry of pricedEntriesSorted) {
+      const scaled = formatScaledBudgetAmount(entry.amountMillionRial, unitScale);
+      ctx.fillStyle = entry.color;
+      ctx.fillRect(legendRight - 14, ly + 6, 12, 12);
+
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#1D3250';
+      ctx.font = `bold 15px ${PDF_FONT_FAMILY}`;
+      const labelText = `${toPersianDigits(entry.index)}. ${entry.primaryTitle}${
+        entry.hasExplicitCode ? ` (کد ${toPersianDigits(entry.code)})` : ''
+      }`;
+      ctx.fillText(labelText, legendRight - 22, ly + 1, legendMaxW - 235);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#243B5A';
+      ctx.font = `bold 14px ${PDF_FONT_FAMILY}`;
+      ctx.fillText(
+        `${scaled.fullText} (${formatPercent(entry.sharePercent)})`,
+        legendLeft,
+        ly + 2
+      );
+
+      ly += legendRowH;
+      ctx.strokeStyle = '#EFECE4';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(legendLeft, ly - 5);
+      ctx.lineTo(legendRight, ly - 5);
+      ctx.stroke();
+    }
+  }
+
+  return {
+    pngBytes: canvasToPngUint8Array(canvas),
+    logicalWidthPx: width,
+    logicalHeightPx: height,
+  };
+}
+
+/**
+ * Renders the RTL Horizontal Bar Chart onto a crisp high-DPI PNG
+ * for lossless embedding inside Word (.docx) and Excel (.xlsx) exports.
+ */
+export function renderProposalBarChartPng(
+  sheet: OrgBudgetProposalSheet,
+  unitScale: ProposalBudgetUnitScale
+): RenderedChartPng {
+  const { summary, entries, largestEntry } = buildVisualEntries(sheet, 'by_row');
+  const totalFormatted = formatScaledBudgetAmount(summary.totalMillionRial, unitScale);
+  const maxBarAmount = largestEntry?.amountMillionRial ?? 0;
+
+  const width = 1080;
+  const padX = 28;
+  const headerH = 54;
+  const rowH = 74;
+  const bodyH = Math.max(120, entries.length * (rowH + 6) + 20);
+  const height = headerH + bodyH + 12;
+
+  const { canvas, ctx } = createHiResCanvas(width, height, 2);
+  ctx.direction = 'rtl';
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = '#DFD6C2';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, width - 2, height - 2);
+
+  // Header strip
+  ctx.fillStyle = '#FAF8F3';
+  ctx.fillRect(2, 2, width - 4, headerH - 2);
+  ctx.strokeStyle = '#E6E1D6';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(2, headerH);
+  ctx.lineTo(width - 2, headerH);
+  ctx.stroke();
+
+  ctx.fillStyle = '#1D3250';
+  ctx.font = `bold 20px ${PDF_FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `نمودار میله‌ای مقایسه ردیف‌های بودجه سال ${toPersianDigits(sheet.fiscalYear || '—')}`,
+    width - padX,
+    headerH / 2
+  );
+
+  ctx.fillStyle = '#5B6573';
+  ctx.font = `14px ${PDF_FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`شاخص: ${totalFormatted.unitText}  ·  جمع کل: ${totalFormatted.fullText}`, padX, headerH / 2);
+
+  let y = headerH + 14;
+  const innerW = width - padX * 2;
+
+  if (entries.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#788290';
+    ctx.font = `16px ${PDF_FONT_FAMILY}`;
+    ctx.fillText('ردیفی برای نمایش در نمودار میله‌ای ثبت نشده است.', width / 2, y + 40);
+  } else {
+    for (const entry of entries) {
+      const scaled = formatScaledBudgetAmount(entry.amountMillionRial, unitScale);
+      const toman =
+        entry.amountMillionRial > 0
+          ? formatTomanEquivalentFromMillionRial(entry.amountMillionRial)
+          : 'مبلغی ثبت نشده است';
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(padX, y, innerW, rowH);
+      ctx.strokeStyle = '#EFECE4';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padX, y, innerW, rowH);
+
+      // Swatch + Title on right
+      ctx.fillStyle = entry.amountMillionRial > 0 ? entry.color : '#CBD1D6';
+      ctx.fillRect(width - padX - 20, y + 12, 11, 11);
+
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#1D3250';
+      ctx.font = `bold 15px ${PDF_FONT_FAMILY}`;
+      const codeTag = entry.hasExplicitCode ? ` (کد ${toPersianDigits(entry.code)})` : '';
+      ctx.fillText(
+        `${toPersianDigits(entry.index)}. ${entry.primaryTitle}${codeTag}`,
+        width - padX - 28,
+        y + 8,
+        innerW - 280
+      );
+
+      // Amount + share on left
+      ctx.textAlign = 'left';
+      ctx.fillStyle = entry.amountMillionRial > 0 ? '#1D3250' : '#8E959C';
+      ctx.font = `bold 14px ${PDF_FONT_FAMILY}`;
+      const amountLabel =
+        entry.amountMillionRial > 0
+          ? `${scaled.fullText}  ·  ${formatPercent(entry.sharePercent)}`
+          : 'برآورد ثبت‌نشده';
+      ctx.fillText(amountLabel, padX + 12, y + 9);
+
+      // RTL bar track + fill (anchored right!)
+      const trackX = padX + 12;
+      const trackY = y + 34;
+      const trackW = innerW - 24;
+      const trackH = 14;
+      ctx.fillStyle = '#EFECE4';
+      ctx.fillRect(trackX, trackY, trackW, trackH);
+
+      if (maxBarAmount > 0 && entry.amountMillionRial > 0) {
+        const fillW = Math.max((entry.amountMillionRial / maxBarAmount) * trackW, 18);
+        ctx.fillStyle = entry.color;
+        ctx.fillRect(trackX + trackW - fillW, trackY, fillW, trackH);
+      }
+
+      // Toman equivalent line below bar
+      ctx.textAlign = 'right';
+      ctx.fillStyle = entry.amountMillionRial > 0 ? '#2D6A4F' : '#788290';
+      ctx.font = `12.5px ${PDF_FONT_FAMILY}`;
+      ctx.fillText(toman, width - padX - 12, y + 53, innerW - 24);
+
+      y += rowH + 6;
+    }
+  }
+
+  return {
+    pngBytes: canvasToPngUint8Array(canvas),
+    logicalWidthPx: width,
+    logicalHeightPx: height,
   };
 }
 

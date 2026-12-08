@@ -143,52 +143,13 @@ export const BudgetProposalStatusVisualizer: React.FC<BudgetProposalStatusVisual
 }) => {
   const [chartMode, setChartMode] = useState<ProposalChartMode>('donut');
   const [unitScale, setUnitScale] = useState<ProposalBudgetUnitScale>('million_rial');
-  const [breakdownScope, setBreakdownScope] = useState<ProposalBreakdownScope>('by_code');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const summary = useMemo(() => summarizeOrgBudgetProposalSheet(sheet), [sheet]);
 
-  const effectiveScope: ProposalBreakdownScope = summary.hasMergedCodeGroups
-    ? breakdownScope
-    : 'by_row';
-
   const entries: VisualEntry[] = useMemo(() => {
-    if (effectiveScope === 'by_code') {
-      return summary.codeGroups.map((group) => {
-        const primaryTitle = group.titles[0] || group.label;
-        const extraTitles =
-          group.titles.length > 1
-            ? `و ${toPersianDigits(group.titles.length - 1)} ردیف دیگر`
-            : '';
-        const subtitleParts = [
-          extraTitles,
-          group.departments.length > 0 ? group.departments.join('، ') : '',
-        ].filter(Boolean);
-        return {
-          id: group.id,
-          index: group.index,
-          code: group.code,
-          hasExplicitCode: group.hasExplicitCode,
-          primaryTitle,
-          subtitle: subtitleParts.join(' · '),
-          rowCount: group.rowCount,
-          pricedRowCount: group.pricedRowCount,
-          firstRowId: group.rowIds[0] ?? '',
-          amountMillionRial: group.amountMillionRial,
-          sharePercent: group.sharePercent,
-          color: group.color,
-          statusText:
-            group.amountMillionRial > 0
-              ? group.pricedRowCount < group.rowCount
-                ? `تکمیل ناقص (${toPersianDigits(group.pricedRowCount)} از ${toPersianDigits(group.rowCount)})`
-                : 'دارای برآورد'
-              : 'بدون مبلغ برآورد',
-        };
-      });
-    }
-
     return summary.items.map((item) => {
       const continuity = item.continuous
         ? 'مستمر'
@@ -216,7 +177,7 @@ export const BudgetProposalStatusVisualizer: React.FC<BudgetProposalStatusVisual
         statusText: item.amountMillionRial > 0 ? 'دارای برآورد' : 'بدون مبلغ برآورد',
       };
     });
-  }, [effectiveScope, summary]);
+  }, [summary]);
 
   const pricedEntriesSorted = useMemo(
     () =>
@@ -408,37 +369,6 @@ export const BudgetProposalStatusVisualizer: React.FC<BudgetProposalStatusVisual
               <span>نمودار میله‌ای</span>
             </button>
           </div>
-
-          {summary.hasMergedCodeGroups && (
-            <div
-              className="inline-flex items-center gap-1 rounded-xl border border-[#D9D3C5] bg-[#FFFFFF] p-1 text-[11px]"
-              role="group"
-              aria-label="نحوه تفکیک کدهای بودجه"
-            >
-              <button
-                type="button"
-                onClick={() => setBreakdownScope('by_code')}
-                className={`rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  breakdownScope === 'by_code'
-                    ? 'bg-[#785616] text-[#FFFFFF]'
-                    : 'text-[#5B6573] hover:bg-[#F3EFE6] hover:text-[#1D3250]'
-                }`}
-              >
-                تجمیع بر اساس کد بودجه
-              </button>
-              <button
-                type="button"
-                onClick={() => setBreakdownScope('by_row')}
-                className={`rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  breakdownScope === 'by_row'
-                    ? 'bg-[#785616] text-[#FFFFFF]'
-                    : 'text-[#5B6573] hover:bg-[#F3EFE6] hover:text-[#1D3250]'
-                }`}
-              >
-                تفکیک همه ردیف‌ها
-              </button>
-            </div>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -611,8 +541,7 @@ export const BudgetProposalStatusVisualizer: React.FC<BudgetProposalStatusVisual
                         {totalFormatted.unitText}
                       </span>
                       <span className="mt-1 text-[10px] text-[#788290] tabular-nums">
-                        {toPersianDigits(pricedEntriesSorted.length)}{' '}
-                        {effectiveScope === 'by_code' ? 'کد دارای برآورد' : 'ردیف دارای برآورد'}
+                        {toPersianDigits(pricedEntriesSorted.length)} ردیف دارای برآورد
                       </span>
                     </>
                   )}
@@ -710,7 +639,7 @@ export const BudgetProposalStatusVisualizer: React.FC<BudgetProposalStatusVisual
             <div className="lg:col-span-7 space-y-2">
               <div className="flex items-center justify-between text-[11px] text-[#5B6573] px-1">
                 <span className="font-semibold text-[#243B5A]">
-                  وضعیت بودجه به تفکیک هر کد ({toPersianDigits(entries.length)} مورد)
+                  وضعیت بودجه به تفکیک هر ردیف ({toPersianDigits(entries.length)} ردیف)
                 </span>
                 <span>مبلغ ({totalFormatted.unitText}) و سهم از کل</span>
               </div>

@@ -6,9 +6,11 @@ import {
   CheckCircle2,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   FileText,
   FolderKanban,
+  GraduationCap,
   Home,
   Layers,
   Link2,
@@ -27,6 +29,7 @@ import {
 } from './helpContent';
 import { toPersianDigits } from '../../utils/format';
 import { matchesPersianSearch } from '../../utils/searchEngine';
+import { KnowledgeCenterView } from '../../modules/knowledge-center';
 
 interface HelpCenterViewProps {
   initialSection?: HelpSectionId | null;
@@ -47,6 +50,7 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({
   initialSection = null,
   onSectionChange,
 }) => {
+  const [activeMode, setActiveMode] = useState<'guide' | 'knowledge'>('guide');
   const [openSectionIds, setOpenSectionIds] = useState<HelpSectionId[]>(
     initialSection ? [initialSection] : []
   );
@@ -58,6 +62,7 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({
   // Auto-open and smoothly focus on the requested section when navigated via a page's "?" icon
   useEffect(() => {
     if (initialSection) {
+      setActiveMode('guide');
       setOpenSectionIds([initialSection]);
       const timer = setTimeout(() => {
         const el = sectionRefs.current[initialSection];
@@ -144,8 +149,43 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({
     }
   };
 
+  if (activeMode === 'knowledge') {
+    return <KnowledgeCenterView onBackToHelp={() => setActiveMode('guide')} />;
+  }
+
   return (
     <div className="space-y-5">
+      {/* Entry Card: مرکز دانش و آموزش دفتر فنی (Independent Module Loader) */}
+      <section
+        aria-label="مرکز دانش و آموزش دفتر فنی"
+        className="rounded-[var(--app-radius)] border border-[#D7D2C6] bg-[#FFFFFF] p-4 sm:p-5"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#243B5A]/15 bg-[#F2F5F9] text-[#243B5A]">
+              <GraduationCap className="h-5 w-5" />
+            </span>
+            <div className="space-y-1">
+              <h2 className="text-sm sm:text-base font-bold text-[#1D3250]">
+                مرکز دانش و آموزش دفتر فنی
+              </h2>
+              <p className="text-xs leading-6 text-[#5B6573]">
+                دانشنامه و سامانه آموزش تخصصی قابل توسعه برای مطالعه، جست‌وجو، واژه‌نامه تخصصی و یادداشت‌برداری در حوزه‌های بودجه، برنامه‌ریزی و سایر موضوعات دفتر فنی.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveMode('knowledge')}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] transition-colors cursor-pointer"
+          >
+            <span>ورود به مرکز دانش و آموزش</span>
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+        </div>
+      </section>
+
       {/* Header + Standalone Topic Search */}
       <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-start justify-between gap-2">

@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowRight,
   BookA,
   BookOpen,
   CalendarClock,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronUp,
   Clock,
   Compass,
+  Database,
   FileSignature,
   FolderKanban,
   GraduationCap,
@@ -18,6 +22,7 @@ import {
   Lock,
   Package,
   ReceiptText,
+  RefreshCw,
   Search,
   Star,
   StickyNote,
@@ -33,13 +38,14 @@ import {
   buildUnifiedLearningPaths,
   getDomainById,
 } from '../registry';
-import { searchKnowledgeCenter } from '../searchEngine';
+import { buildScopedChapterKey, searchKnowledgeCenter } from '../searchEngine';
 import {
   deleteCustomGlossaryTerm,
   deleteImportedContentPack,
   deleteKnowledgeBookmark,
   deleteKnowledgeNote,
   loadAllKnowledgeStorage,
+  migrateFallbackToIndexedDb,
   recordKnowledgeLessonVisit,
   saveCustomGlossaryTerm,
   saveImportedContentPack,
@@ -56,6 +62,7 @@ import {
   KnowledgeFavorite,
   KnowledgeLesson,
   KnowledgeReadingHistoryEntry,
+  KnowledgeStorageHealth,
   KnowledgeUserNote,
 } from '../types';
 import { ContentPackManagerModal } from './ContentPackManagerModal';
@@ -93,13 +100,20 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   const [studyInitialSubTab, setStudyInitialSubTab] = useState<StudySubTab>('notes');
   const [packModalOpen, setPackModalOpen] = useState(false);
 
-  // Global search state
+  // Global search state (with domain + course + course-scoped chapter filters, Section F)
   const [searchQuery, setSearchQuery] = useState('');
   const [searchDomainFilter, setSearchDomainFilter] = useState<KnowledgeDomainId | 'all'>('all');
+  const [searchCourseFilter, setSearchCourseFilter] = useState<string>('all');
   const [searchChapterFilter, setSearchChapterFilter] = useState<string>('all');
 
-  // Local-First isolated state
+  // Local-First isolated state + Storage health (Section B)
   const [loadingStorage, setLoadingStorage] = useState(true);
+  const [storageHealth, setStorageHealth] = useState<KnowledgeStorageHealth | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [migratingFallback, setMigratingFallback] = useState(false);
+  const [migrationNotice, setMigrationNotice] = useState<string | null>(null);
+  const [orphanNotice, setOrphanNotice] = useState<string | null>(null);
+
   const [notes, setNotes] = useState<KnowledgeUserNote[]>([]);
   const [favorites, setFavorites] = useState<KnowledgeFavorite[]>([]);
   const [bookmarks, setBookmarks] = useState<KnowledgeBookmark[]>([]);
@@ -118,6 +132,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
     setHistory(loaded.history);
     setCustomTerms(loaded.customTerms);
     setImportedPacks(loaded.importedPacks);
+    setStorageHealth(loaded.health);
   };
 
   useEffect(() => {
@@ -131,6 +146,13 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
         setHistory(loaded.history);
         setCustomTerms(loaded.customTerms);
         setImportedPacks(loaded.importedPacks);
+        setStorageHealth(loaded.health);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setStorageError(
+          err instanceof Error ? err.message : 'خطا در بارگذاری داده‌های محلی مرکز دانش.'
+        );
       })
       .finally(() => {
         if (active) setLoadingStorage(false);
@@ -167,6 +189,11 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
     [allPacks, allLessons, customTerms]
   );
 
+  const termsById = useMemo(
+    () => new Map(unifiedGlossary.map((t) => [t.id, t])),
+    [unifiedGlossary]
+  );
+
   const unifiedPaths = useMemo(
     () => buildUnifiedLearningPaths(allPacks, allLessons),
     [allPacks, allLessons]
@@ -195,23 +222,53 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
     return counts;
   }, [allLessons]);
 
-  const availableChaptersForSearch = useMemo(() => {
+  const availableCoursesForSearch = useMemo(() => {
     const map = new Map<string, string>();
     for (const l of allLessons) {
       if (searchDomainFilter !== 'all' && l.domainId !== searchDomainFilter) continue;
-      map.set(l.chapterId, l.chapterTitle);
+      map.set(l.courseId, l.courseTitle);
     }
     return Array.from(map.entries()).map(([id, title]) => ({ id, title }));
   }, [allLessons, searchDomainFilter]);
+
+  // Course-scoped chapter keys (`courseId::chapterId`) prevent cross-course chapter collisions (Section F)
+  const availableChaptersForSearch = useMemo(() => {
+    const map = new Map<string, { scopedKey: string; label: string }>();
+    const multiCourse = availableCoursesForSearch.length > 1 && searchCourseFilter === 'all';
+    for (const l of allLessons) {
+      if (searchDomainFilter !== 'all' && l.domainId !== searchDomainFilter) continue;
+      if (searchCourseFilter !== 'all' && l.courseId !== searchCourseFilter) continue;
+      const scopedKey = buildScopedChapterKey(l.courseId, l.chapterId);
+      if (!map.has(scopedKey)) {
+        map.set(scopedKey, {
+          scopedKey,
+          label: multiCourse ? `${l.courseTitle} / ${l.chapterTitle}` : l.chapterTitle,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [allLessons, searchDomainFilter, searchCourseFilter, availableCoursesForSearch.length]);
 
   const searchResults = useMemo(
     () =>
       searchKnowledgeCenter(
         searchQuery,
         { lessons: allLessons, terms: unifiedGlossary, notes },
-        { domainId: searchDomainFilter, chapterId: searchChapterFilter }
+        {
+          domainId: searchDomainFilter,
+          courseId: searchCourseFilter,
+          chapterId: searchChapterFilter,
+        }
       ),
-    [searchQuery, allLessons, unifiedGlossary, notes, searchDomainFilter, searchChapterFilter]
+    [
+      searchQuery,
+      allLessons,
+      unifiedGlossary,
+      notes,
+      searchDomainFilter,
+      searchCourseFilter,
+      searchChapterFilter,
+    ]
   );
 
   const selectedDomain = getDomainById(selectedDomainId) ?? KNOWLEDGE_DOMAINS[0];
@@ -220,32 +277,86 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
     [allLessons, selectedDomainId]
   );
 
-  // ---------------- Handlers ----------------
+  // ---------------- Safe Storage Mutation Wrapper (Section B) ----------------
+
+  const runStorageAction = async (fn: () => Promise<void>) => {
+    setStorageError(null);
+    try {
+      await fn();
+      await reloadStorage();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'ذخیره اطلاعات در حافظه محلی مرکز دانش با خطا مواجه شد.';
+      setStorageError(msg);
+      throw err;
+    }
+  };
+
+  const handleMigrateFallback = async () => {
+    setMigratingFallback(true);
+    setStorageError(null);
+    setMigrationNotice(null);
+    try {
+      const res = await migrateFallbackToIndexedDb();
+      if (!res.ok) {
+        setStorageError(res.error || 'انتقال داده‌های حافظه جایگزین به IndexedDB ناموفق بود.');
+        return;
+      }
+      await reloadStorage();
+      const total = res.summary?.totalMigrated ?? 0;
+      const skipped = res.summary?.skippedDuplicates ?? 0;
+      setMigrationNotice(
+        `ادغام ایمن داده‌های حافظه جایگزین در IndexedDB با موفقیت انجام شد (${toPersianDigits(total)} رکورد منتقل شد و ${toPersianDigits(skipped)} مورد تکراری رد شد).`
+      );
+    } catch (err) {
+      setStorageError(
+        err instanceof Error ? err.message : 'خطا هنگام ادغام داده‌های حافظه جایگزین.'
+      );
+    } finally {
+      setMigratingFallback(false);
+    }
+  };
+
+  // ---------------- Navigation & Study Handlers ----------------
 
   const openLesson = async (lesson: KnowledgeLesson) => {
+    setOrphanNotice(null);
     setPreviousView(view === 'lesson' ? previousView : view);
     setSelectedLesson(lesson);
     setIsBlueprintPreview(false);
     setSelectedDomainId(lesson.domainId);
     setView('lesson');
-    await recordKnowledgeLessonVisit({
-      lessonContentId: lesson.contentId,
-      lessonTitle: lesson.title,
-      courseTitle: lesson.courseTitle,
-      chapterTitle: lesson.chapterTitle,
-      domainId: lesson.domainId,
-    });
-    await reloadStorage();
+    try {
+      await recordKnowledgeLessonVisit({
+        lessonContentId: lesson.contentId,
+        lessonTitle: lesson.title,
+        courseTitle: lesson.courseTitle,
+        chapterTitle: lesson.chapterTitle,
+        domainId: lesson.domainId,
+      });
+      await reloadStorage();
+    } catch (err) {
+      setStorageError(
+        err instanceof Error ? err.message : 'ثبت سابقه مطالعه در حافظه محلی با خطا مواجه شد.'
+      );
+    }
   };
 
   const openLessonById = (lessonContentId: string) => {
     const found = lessonsById.get(lessonContentId);
     if (found) {
       openLesson(found);
+    } else {
+      setOrphanNotice(
+        'این درس در بسته‌های محتوایی فعلی موجود نیست. یادداشت‌ها و سوابق شما حفظ شده‌اند و پس از بارگذاری مجدد بسته مربوطه دوباره فعال خواهند شد.'
+      );
     }
   };
 
   const openLessonBlueprint = (domainId: KnowledgeDomainId) => {
+    setOrphanNotice(null);
     setPreviousView(view);
     setSelectedDomainId(domainId);
     setSelectedLesson(null);
@@ -255,6 +366,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
 
   const openDomain = (domain: KnowledgeDomainDefinition) => {
     if (domain.status !== 'active') return;
+    setOrphanNotice(null);
     setSelectedDomainId(domain.id);
     const hierarchy = buildDomainHierarchy(allLessons, domain.id);
     const firstChapter = hierarchy[0]?.chapters[0]?.chapterId;
@@ -263,42 +375,51 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   };
 
   const openGlossaryTerm = (termId: string) => {
+    if (!termsById.has(termId)) {
+      setOrphanNotice(
+        'این اصطلاح در بسته‌های محتوایی فعلی موجود نیست. علاقه‌مندی شما حفظ شده و با بارگذاری مجدد بسته دوباره فعال می‌شود.'
+      );
+      return;
+    }
+    setOrphanNotice(null);
     setSelectedGlossaryTermId(termId);
     setView('glossary');
   };
 
   const openStudySubTab = (sub: StudySubTab) => {
+    setOrphanNotice(null);
     setStudyInitialSubTab(sub);
     setView('study');
   };
 
   const handleToggleFavoriteLesson = async (lesson: KnowledgeLesson) => {
-    await toggleKnowledgeFavorite({
-      id: `lesson:${lesson.contentId}`,
-      targetType: 'lesson',
-      targetId: lesson.contentId,
-      title: lesson.title,
-      domainId: lesson.domainId,
-      addedAt: new Date().toISOString(),
-    });
-    await reloadStorage();
+    await runStorageAction(() =>
+      toggleKnowledgeFavorite({
+        id: `lesson:${lesson.contentId}`,
+        targetType: 'lesson',
+        targetId: lesson.contentId,
+        title: lesson.title,
+        domainId: lesson.domainId,
+        addedAt: new Date().toISOString(),
+      }).then(() => undefined)
+    );
   };
 
   const handleToggleFavoriteTerm = async (term: GlossaryTerm) => {
-    await toggleKnowledgeFavorite({
-      id: `term:${term.id}`,
-      targetType: 'term',
-      targetId: term.id,
-      title: term.persianTerm,
-      domainId: term.domainId,
-      addedAt: new Date().toISOString(),
-    });
-    await reloadStorage();
+    await runStorageAction(() =>
+      toggleKnowledgeFavorite({
+        id: `term:${term.id}`,
+        targetType: 'term',
+        targetId: term.id,
+        title: term.persianTerm,
+        domainId: term.domainId,
+        addedAt: new Date().toISOString(),
+      }).then(() => undefined)
+    );
   };
 
   const handleRemoveFavorite = async (fav: KnowledgeFavorite) => {
-    await toggleKnowledgeFavorite(fav);
-    await reloadStorage();
+    await runStorageAction(() => toggleKnowledgeFavorite(fav).then(() => undefined));
   };
 
   const handleSaveBookmark = async (
@@ -306,50 +427,63 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
     sectionAnchor: string,
     sectionLabel: string
   ) => {
-    await saveKnowledgeBookmark({
-      lessonContentId: lesson.contentId,
-      lessonTitle: lesson.title,
-      domainId: lesson.domainId,
-      sectionAnchor,
-      sectionLabel,
-      updatedAt: new Date().toISOString(),
-    });
-    await reloadStorage();
+    await runStorageAction(() =>
+      saveKnowledgeBookmark({
+        lessonContentId: lesson.contentId,
+        lessonTitle: lesson.title,
+        domainId: lesson.domainId,
+        sectionAnchor,
+        sectionLabel,
+        updatedAt: new Date().toISOString(),
+      })
+    );
   };
 
   const handleDeleteBookmark = async (lessonContentId: string) => {
-    await deleteKnowledgeBookmark(lessonContentId);
-    await reloadStorage();
+    await runStorageAction(() => deleteKnowledgeBookmark(lessonContentId));
   };
 
   const handleSaveNote = async (note: KnowledgeUserNote) => {
-    await saveKnowledgeNote(note);
-    await reloadStorage();
+    await runStorageAction(() => saveKnowledgeNote(note));
   };
 
   const handleDeleteNote = async (noteId: string) => {
-    await deleteKnowledgeNote(noteId);
-    await reloadStorage();
+    await runStorageAction(() => deleteKnowledgeNote(noteId));
   };
 
   const handleSaveCustomTerm = async (term: GlossaryTerm) => {
-    await saveCustomGlossaryTerm(term);
-    await reloadStorage();
+    await runStorageAction(() => saveCustomGlossaryTerm(term));
   };
 
   const handleDeleteCustomTerm = async (termId: string) => {
-    await deleteCustomGlossaryTerm(termId);
-    await reloadStorage();
+    await runStorageAction(() => deleteCustomGlossaryTerm(termId));
   };
 
   const handleInstallPack = async (pack: KnowledgeContentPack) => {
-    await saveImportedContentPack(pack);
-    await reloadStorage();
+    await runStorageAction(() => saveImportedContentPack(pack));
+    // Refresh selectedLesson if it was updated by replacement
+    if (selectedLesson) {
+      const updated = pack.lessons.find((l) => l.contentId === selectedLesson.contentId);
+      if (updated) {
+        setSelectedLesson(updated);
+      }
+    }
   };
 
   const handleDeleteImportedPack = async (packId: string) => {
-    await deleteImportedContentPack(packId);
-    await reloadStorage();
+    const packBeingDeleted = importedPacks.find((p) => p.packId === packId);
+    const deletedLessonIds = new Set(packBeingDeleted?.lessons.map((l) => l.contentId) ?? []);
+
+    await runStorageAction(() => deleteImportedContentPack(packId));
+
+    // Reset stale search filters & exit active lesson if it belonged to deleted pack (Section D & F)
+    setSearchCourseFilter('all');
+    setSearchChapterFilter('all');
+    if (selectedLesson && deletedLessonIds.has(selectedLesson.contentId)) {
+      setSelectedLesson(null);
+      setIsBlueprintPreview(false);
+      setView('home');
+    }
   };
 
   const navItems: {
@@ -406,7 +540,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
           </button>
         </div>
 
-        {/* Clean Underline Navigation */}
+        {/* Clean Navigation */}
         <nav
           aria-label="بخش‌های مرکز دانش و آموزش"
           className="flex flex-wrap items-center gap-1 border-t border-[#EFECE4] pt-2"
@@ -421,6 +555,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 onClick={() => {
                   setView(item.id);
                   setIsBlueprintPreview(false);
+                  setOrphanNotice(null);
                 }}
                 className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer ${
                   active
@@ -435,6 +570,92 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
           })}
         </nav>
       </header>
+
+      {/* Storage Health / Split-Brain Reconciliation / Explicit Error Banners (Section B) */}
+      {storageHealth?.activeBackend === 'localstorage' && (
+        <div className="flex items-start gap-2.5 rounded-[var(--app-radius)] border border-[#E5D5A8] bg-[#FBF7EE] p-3.5 text-xs text-[#7A5E21]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="leading-6">
+            <strong>حالت حافظه جایگزین فعال است:</strong> پایگاه داده محلی IndexedDB در این مرورگر در دسترس نیست و داده‌ها موقتاً در localStorage (با ظرفیت محدود) نگهداری می‌شوند. توصیه می‌شود از بخش «یادداشت‌ها و مطالعه» فایل پشتیبان JSON تهیه کنید.
+          </div>
+        </div>
+      )}
+
+      {storageHealth?.activeBackend === 'indexeddb' && storageHealth.hasPendingFallbackData && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--app-radius)] border border-[#C8B07B] bg-[#FBF7EE] p-3.5 text-xs text-[#6B531F]">
+          <div className="flex items-start gap-2">
+            <Database className="mt-0.5 h-4 w-4 shrink-0 text-[#8A6D2D]" />
+            <div className="leading-6 tabular-nums">
+              <strong>داده‌های ثبت‌شده در حافظه جایگزین شناسایی شدند:</strong> تعداد{' '}
+              {toPersianDigits(storageHealth.fallbackRecordCount)} رکورد در حافظه جایگزین مرورگر ذخیره شده است که می‌توانید آن‌ها را بدون ایجاد تکرار با IndexedDB ادغام کنید.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={migratingFallback}
+            onClick={handleMigrateFallback}
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${migratingFallback ? 'animate-spin' : ''}`} />
+            <span>
+              {migratingFallback
+                ? 'در حال ادغام ایمن...'
+                : 'ادغام ایمن داده‌های حافظه جایگزین در IndexedDB'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {migrationNotice && (
+        <div className="flex items-start justify-between gap-2 rounded-[var(--app-radius)] border border-[#C6DFD7] bg-[#F2F8F5] p-3.5 text-xs text-[#2E524E]">
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="leading-6">{migrationNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMigrationNotice(null)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5 cursor-pointer"
+            aria-label="بستن اعلان"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {orphanNotice && (
+        <div className="flex items-start justify-between gap-2 rounded-[var(--app-radius)] border border-[#E5D5A8] bg-[#FBF7EE] p-3.5 text-xs text-[#7A5E21]">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="leading-6">{orphanNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOrphanNotice(null)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5 cursor-pointer"
+            aria-label="بستن اعلان"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {storageError && (
+        <div className="flex items-start justify-between gap-2 rounded-[var(--app-radius)] border border-[#EAD4D4] bg-[#FDF7F7] p-3.5 text-xs text-[#8E3535]">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="leading-6">{storageError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStorageError(null)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5 cursor-pointer"
+            aria-label="بستن خطا"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* ==================== VIEW: LESSON READER ==================== */}
       {view === 'lesson' && (selectedLesson || isBlueprintPreview) && (
@@ -478,8 +699,8 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 <h2 className="text-sm font-bold text-[#1D3250]">جست‌وجوی سراسری مطالب مرکز دانش</h2>
               </div>
               <div className="text-[11px] text-[#667180] tabular-nums">
-                {toPersianDigits(allLessons.length)} درس · {toPersianDigits(unifiedGlossary.length)} اصطلاح ·{' '}
-                {toPersianDigits(notes.length)} یادداشت شخصی
+                {toPersianDigits(allLessons.length)} درس · {toPersianDigits(unifiedGlossary.length)}{' '}
+                اصطلاح · {toPersianDigits(notes.length)} یادداشت شخصی
               </div>
             </div>
 
@@ -496,7 +717,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="جست‌وجو در عنوان و متن درس‌ها، اصطلاحات واژه‌نامه، کلمات کلیدی و یادداشت‌های شخصی..."
+                  placeholder="جست‌وجو در عنوان و متن درس‌ها، جداول، نمودارها، فرمول‌ها، اصطلاحات و یادداشت‌های شخصی..."
                   aria-label="جست‌وجوی سراسری مرکز دانش"
                   className="h-10 w-full rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] pr-9 pl-9 text-xs text-[#1D3250] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
                 />
@@ -525,7 +746,8 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
               <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F3] p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-[#1D3250] tabular-nums">
-                    {toPersianDigits(searchResults.totalCount)} نتیجه یافت شد ({toPersianDigits(searchResults.lessons.length)} درس ·{' '}
+                    {toPersianDigits(searchResults.totalCount)} نتیجه یافت شد (
+                    {toPersianDigits(searchResults.lessons.length)} درس ·{' '}
                     {toPersianDigits(searchResults.terms.length)} اصطلاح ·{' '}
                     {toPersianDigits(searchResults.notes.length)} یادداشت)
                   </span>
@@ -534,7 +756,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                     onClick={() => setView('search')}
                     className="font-medium text-[#2E524E] hover:underline cursor-pointer"
                   >
-                    مشاهده نتایج با فیلتر موضوع و فصل
+                    مشاهده نتایج با فیلتر موضوع، دوره و فصل
                   </button>
                 </div>
 
@@ -546,7 +768,9 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                     className="flex w-full items-center justify-between gap-2 rounded-lg bg-[#FFFFFF] border border-[#E8E4DA] px-3 py-2 text-right text-xs hover:border-[#243B5A] cursor-pointer"
                   >
                     <span className="font-semibold text-[#1D3250] truncate">{r.lesson.title}</span>
-                    <span className="text-[11px] text-[#667180] shrink-0">{r.lesson.chapterTitle}</span>
+                    <span className="text-[11px] text-[#667180] shrink-0">
+                      {r.lesson.chapterTitle}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -713,12 +937,14 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
 
           {/* Personal Workspace Row: Recently Read, Favorites, Notes, Glossary */}
           <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {/* Recently Read */}
+            {/* Recently Read (Orphan-Safe) */}
             <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-[#EFECE4] pb-2.5">
                 <div className="flex items-center gap-2">
                   <Clock className="h-4 w-4 text-[#243B5A]" />
-                  <h3 className="text-xs sm:text-sm font-bold text-[#1D3250]">آخرین مطالب مطالعه‌شده</h3>
+                  <h3 className="text-xs sm:text-sm font-bold text-[#1D3250]">
+                    آخرین مطالب مطالعه‌شده
+                  </h3>
                 </div>
                 <button
                   type="button"
@@ -736,24 +962,33 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 </p>
               ) : (
                 <div className="divide-y divide-[#EFECE4]">
-                  {history.slice(0, 4).map((item) => (
-                    <button
-                      key={item.lessonContentId}
-                      type="button"
-                      onClick={() => openLessonById(item.lessonContentId)}
-                      className="flex w-full items-center justify-between gap-2 py-2 text-right hover:text-[#2E524E] cursor-pointer"
-                    >
-                      <span className="truncate text-xs font-medium text-[#1D3250]">
-                        {item.lessonTitle}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-[#788290]">{item.chapterTitle}</span>
-                    </button>
-                  ))}
+                  {history.slice(0, 4).map((item) => {
+                    const available = lessonsById.has(item.lessonContentId);
+                    return (
+                      <button
+                        key={item.lessonContentId}
+                        type="button"
+                        onClick={() => openLessonById(item.lessonContentId)}
+                        className="flex w-full items-center justify-between gap-2 py-2 text-right hover:text-[#2E524E] cursor-pointer"
+                      >
+                        <span
+                          className={`truncate text-xs font-medium ${
+                            available ? 'text-[#1D3250]' : 'text-[#788290]'
+                          }`}
+                        >
+                          {item.lessonTitle}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-[#788290]">
+                          {available ? item.chapterTitle : 'خارج از بسته‌های فعلی'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
-            {/* Favorites */}
+            {/* Favorites (Orphan-Safe) */}
             <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-[#EFECE4] pb-2.5">
                 <div className="flex items-center gap-2">
@@ -774,25 +1009,39 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 </p>
               ) : (
                 <div className="divide-y divide-[#EFECE4]">
-                  {favorites.slice(0, 4).map((fav) => (
-                    <button
-                      key={fav.id}
-                      type="button"
-                      onClick={() =>
-                        fav.targetType === 'lesson'
-                          ? openLessonById(fav.targetId)
-                          : openGlossaryTerm(fav.targetId)
-                      }
-                      className="flex w-full items-center justify-between gap-2 py-2 text-right hover:text-[#2E524E] cursor-pointer"
-                    >
-                      <span className="truncate text-xs font-medium text-[#1D3250]">
-                        {fav.title}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-[#788290]">
-                        {fav.targetType === 'lesson' ? 'درس' : 'اصطلاح'}
-                      </span>
-                    </button>
-                  ))}
+                  {favorites.slice(0, 4).map((fav) => {
+                    const available =
+                      fav.targetType === 'lesson'
+                        ? lessonsById.has(fav.targetId)
+                        : termsById.has(fav.targetId);
+                    return (
+                      <button
+                        key={fav.id}
+                        type="button"
+                        onClick={() =>
+                          fav.targetType === 'lesson'
+                            ? openLessonById(fav.targetId)
+                            : openGlossaryTerm(fav.targetId)
+                        }
+                        className="flex w-full items-center justify-between gap-2 py-2 text-right hover:text-[#2E524E] cursor-pointer"
+                      >
+                        <span
+                          className={`truncate text-xs font-medium ${
+                            available ? 'text-[#1D3250]' : 'text-[#788290]'
+                          }`}
+                        >
+                          {fav.title}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-[#788290]">
+                          {!available
+                            ? 'ناموجود در بسته‌های فعلی'
+                            : fav.targetType === 'lesson'
+                              ? 'درس'
+                              : 'اصطلاح'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -862,7 +1111,10 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                         {term.persianTerm}
                       </span>
                       {term.englishTerm && (
-                        <span dir="ltr" className="shrink-0 text-[11px] text-[#667180]">
+                        <span
+                          dir="ltr"
+                          className="shrink-0 text-[11px] text-[#667180] [unicode-bidi:isolate]"
+                        >
                           {term.englishTerm}
                         </span>
                       )}
@@ -882,7 +1134,9 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
       {view === 'domains' && (
         <section className="space-y-4">
           <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-5 space-y-1">
-            <h2 className="text-base font-bold text-[#1D3250]">ساختار هفت‌گانه حوزه‌های آموزشی دفتر فنی</h2>
+            <h2 className="text-base font-bold text-[#1D3250]">
+              ساختار هفت‌گانه حوزه‌های آموزشی دفتر فنی
+            </h2>
             <p className="text-xs leading-6 text-[#5B6573]">
               ساختار فنی مرکز دانش از ابتدا برای پوشش هر هفت حوزه تخصصی طراحی شده است. در نسخه اول فقط «آموزش بودجه» و «آموزش برنامه‌ریزی» فعال هستند.
             </p>
@@ -917,7 +1171,8 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                       </span>
                       <div>
                         <div className="text-[11px] text-[#788290] tabular-nums">
-                          دسته {toPersianDigits(domain.order)} · {isActive ? 'فعال در نسخه اول' : 'جایگاه توسعه آینده'}
+                          دسته {toPersianDigits(domain.order)} ·{' '}
+                          {isActive ? 'فعال در نسخه اول' : 'جایگاه توسعه آینده'}
                         </div>
                         <h3 className="text-sm sm:text-base font-bold text-[#1D3250]">
                           {domain.title}
@@ -1010,7 +1265,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 زیرساخت حوزه «{selectedDomain.title}» آماده دریافت بسته‌های آموزشی تأییدشده است
               </h3>
               <p className="mx-auto max-w-2xl text-xs leading-7 text-[#5B6573]">
-                مطابق الزامات مرحله اول، هیچ محتوای آموزشی ساختگی یا متن نمونه در این بخش درج نشده است. به محض دریافت بسته محتوایی JSON، ساختار سلسله‌مراتبی «دوره ← فصل ← بخش ← درس»، فهرست جمع‌شونده، جست‌وجوی داخلی، واژه‌نامه و یادداشت‌های اختصاصی به‌صورت خودکار فعال خواهند شد.
+                مطابق الزامات مرحله اول، هیچ محتوای آموزشی ساختگی یا متن نمونه در این بخش درج نشده است. به محض دریافت بسته محتوایی JSON، ساختار سلسله‌مراتبی «دوره ← فصل ← بخش ← درس»، فهرست جمع‌شونده، جست‌وجوی داخلی، واژه‌نامه، فرمول‌های محاسباتی و یادداشت‌های اختصاصی به‌صورت خودکار فعال خواهند شد.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <button
@@ -1018,7 +1273,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                   onClick={() => openLessonBlueprint(selectedDomain.id)}
                   className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-4 text-xs font-medium text-[#243B5A] hover:bg-[#EAE6DC] cursor-pointer"
                 >
-                  <span>بررسی ساختار دوازده‌بخشی صفحه درس</span>
+                  <span>بررسی ساختار صفحه درس</span>
                 </button>
                 <button
                   type="button"
@@ -1048,19 +1303,24 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
 
                   <div className="space-y-2.5">
                     {course.chapters.map((chapter) => {
-                      const isOpen = expandedChapters.includes(chapter.chapterId);
+                      const chapterKey = `${course.courseId}::${chapter.chapterId}`;
+                      const isOpen =
+                        expandedChapters.includes(chapterKey) ||
+                        expandedChapters.includes(chapter.chapterId);
                       return (
                         <div
-                          key={chapter.chapterId}
+                          key={chapterKey}
                           className="rounded-xl border border-[#ECE7DC] bg-[#FAF8F3]/60 overflow-hidden"
                         >
                           <button
                             type="button"
                             onClick={() =>
                               setExpandedChapters((prev) =>
-                                prev.includes(chapter.chapterId)
-                                  ? prev.filter((id) => id !== chapter.chapterId)
-                                  : [...prev, chapter.chapterId]
+                                prev.includes(chapterKey) || prev.includes(chapter.chapterId)
+                                  ? prev.filter(
+                                      (id) => id !== chapterKey && id !== chapter.chapterId
+                                    )
+                                  : [...prev, chapterKey]
                               )
                             }
                             className="flex w-full items-center justify-between gap-2 px-4 py-3 text-right hover:bg-[#FAF8F3] cursor-pointer"
@@ -1126,12 +1386,12 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
             <div className="space-y-1">
               <h2 className="text-base font-bold text-[#1D3250]">جست‌وجوی داخلی پیشرفته</h2>
               <p className="text-xs text-[#5B6573]">
-                پشتیبانی کامل از حروف فارسی و عربی (ی/ي، ک/ك و نیم‌فاصله) در عنوان درس‌ها، متن مطالب، اصطلاحات واژه‌نامه، کلمات کلیدی و یادداشت‌های شخصی.
+                پشتیبانی کامل از حروف فارسی و عربی (ی/ي، ک/ك و نیم‌فاصله) در عنوان و متن درس‌ها، جداول، نمودارها، فرمول‌ها، اصطلاحات واژه‌نامه، کلمات کلیدی و یادداشت‌های شخصی.
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-              <div className="relative md:col-span-6">
+              <div className="relative md:col-span-5">
                 <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#788290]" />
                 <input
                   type="search"
@@ -1151,11 +1411,12 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 )}
               </div>
 
-              <div className="md:col-span-3">
+              <div className="md:col-span-2">
                 <select
                   value={searchDomainFilter}
                   onChange={(e) => {
                     setSearchDomainFilter(e.target.value as KnowledgeDomainId | 'all');
+                    setSearchCourseFilter('all');
                     setSearchChapterFilter('all');
                   }}
                   aria-label="فیلتر بر اساس موضوع"
@@ -1170,6 +1431,25 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 </select>
               </div>
 
+              <div className="md:col-span-2">
+                <select
+                  value={searchCourseFilter}
+                  onChange={(e) => {
+                    setSearchCourseFilter(e.target.value);
+                    setSearchChapterFilter('all');
+                  }}
+                  aria-label="فیلتر بر اساس دوره"
+                  className="h-10 w-full rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3 text-xs text-[#1D3250] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
+                >
+                  <option value="all">همه دوره‌ها</option>
+                  {availableCoursesForSearch.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="md:col-span-3">
                 <select
                   value={searchChapterFilter}
@@ -1179,8 +1459,8 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                 >
                   <option value="all">همه فصل‌ها</option>
                   {availableChaptersForSearch.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.title}
+                    <option key={ch.scopedKey} value={ch.scopedKey}>
+                      {ch.label}
                     </option>
                   ))}
                 </select>
@@ -1214,7 +1494,9 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
                         </div>
                         <div className="text-[11px] text-[#2E524E]">
                           {res.lesson.courseTitle} · {res.lesson.chapterTitle}
-                          {res.matchedIn.length > 0 ? ` · تطابق در: ${res.matchedIn.join('، ')}` : ''}
+                          {res.matchedIn.length > 0
+                            ? ` · تطابق در: ${res.matchedIn.join('، ')}`
+                            : ''}
                         </div>
                         {res.snippet && (
                           <p className="text-xs leading-6 text-[#5B6573]">{res.snippet}</p>
@@ -1330,6 +1612,7 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
           onDeleteBookmark={handleDeleteBookmark}
           onOpenLessonById={openLessonById}
           onOpenTermById={openGlossaryTerm}
+          onWorkspaceRestored={reloadStorage}
         />
       )}
 
@@ -1338,6 +1621,10 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
         open={packModalOpen}
         builtInPacks={BUILT_IN_CONTENT_PACKS}
         importedPacks={importedPacks}
+        notes={notes}
+        favorites={favorites}
+        bookmarks={bookmarks}
+        history={history}
         onClose={() => setPackModalOpen(false)}
         onInstallPack={handleInstallPack}
         onDeleteImportedPack={handleDeleteImportedPack}

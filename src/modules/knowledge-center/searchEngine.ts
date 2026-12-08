@@ -12,6 +12,8 @@ import {
 
 export interface KnowledgeSearchFilters {
   domainId?: KnowledgeDomainId | 'all';
+  courseId?: string | 'all';
+  /** Supports either bare `chapterId` or course-scoped `${courseId}::${chapterId}` to prevent collisions across courses */
   chapterId?: string | 'all';
 }
 
@@ -49,8 +51,20 @@ function buildSnippet(source: string, maxLen = 170): string {
   return `${trimmed.slice(0, maxLen).trim()}…`;
 }
 
+export function buildScopedChapterKey(courseId: string, chapterId: string): string {
+  return `${courseId}::${chapterId}`;
+}
+
+function matchesChapterFilter(lesson: KnowledgeLesson, chapterFilter: string): boolean {
+  if (chapterFilter.includes('::')) {
+    return buildScopedChapterKey(lesson.courseId, lesson.chapterId) === chapterFilter;
+  }
+  return lesson.chapterId === chapterFilter;
+}
+
 /**
- * Full-text Persian/English search across lessons, glossary terms, and personal notes.
+ * Full-text Persian/English search across lessons (including tables, charts, and formulas),
+ * glossary terms, and personal notes.
  * Handles Arabic/Persian «ی/ي/ى/ئ» and «ک/ك», ZWNJ half-spaces, diacritics, and digits.
  */
 export function searchKnowledgeCenter(
@@ -64,11 +78,13 @@ export function searchKnowledgeCenter(
 ): KnowledgeSearchResults {
   const prepared = prepareSearchQuery(query);
   const domainFilter = filters.domainId && filters.domainId !== 'all' ? filters.domainId : null;
+  const courseFilter = filters.courseId && filters.courseId !== 'all' ? filters.courseId : null;
   const chapterFilter = filters.chapterId && filters.chapterId !== 'all' ? filters.chapterId : null;
 
   const filteredLessons = data.lessons.filter((lesson) => {
     if (domainFilter && lesson.domainId !== domainFilter) return false;
-    if (chapterFilter && lesson.chapterId !== chapterFilter) return false;
+    if (courseFilter && lesson.courseId !== courseFilter) return false;
+    if (chapterFilter && !matchesChapterFilter(lesson, chapterFilter)) return false;
     return true;
   });
 
@@ -108,7 +124,7 @@ export function searchKnowledgeCenter(
 
   const termById = new Map(data.terms.map((t) => [t.id, t]));
 
-  // 1. Score Lessons
+  // 1. Score Lessons (now including Tables, Charts, and Formulas!)
   const lessonResults: ScoredLessonResult[] = [];
   for (const lesson of filteredLessons) {
     const linkedTermsText = (lesson.termIds ?? [])
@@ -118,11 +134,43 @@ export function searchKnowledgeCenter(
       })
       .join(' ');
 
+    const tablesText = (lesson.tables ?? [])
+      .map((t) =>
+        [t.title, t.caption ?? '', ...t.headers, ...t.rows.flat()].filter(Boolean).join(' ')
+      )
+      .join(' ');
+
+    const chartsText = (lesson.charts ?? [])
+      .map((c) =>
+        [c.title, c.caption ?? '', ...c.items.map((it) => `${it.label} ${it.unit ?? ''}`)]
+          .filter(Boolean)
+          .join(' ')
+      )
+      .join(' ');
+
+    const formulasText = (lesson.formulas ?? [])
+      .map((f) =>
+        [
+          f.title,
+          f.expression,
+          f.exampleCalculation ?? '',
+          f.note ?? '',
+          ...(f.variables ?? []).map((v) => `${v.symbol} ${v.description}`),
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+      .join(' ');
+
     const match = scoreSearchBuckets(prepared, [
       { label: 'عنوان درس', text: lesson.title, weight: 25 },
       { label: 'کلمات کلیدی', text: lesson.keywords.join(' '), weight: 20 },
       { label: 'اصطلاحات مرتبط', text: linkedTermsText, weight: 18 },
-      { label: 'فصل و دوره', text: `${lesson.courseTitle} ${lesson.chapterTitle} ${lesson.sectionTitle}`, weight: 14 },
+      {
+        label: 'فصل و دوره',
+        text: `${lesson.courseTitle} ${lesson.chapterTitle} ${lesson.sectionTitle}`,
+        weight: 14,
+      },
       { label: 'مقدمه', text: lesson.introduction, weight: 12 },
       { label: 'متن درس', text: lesson.fullContent, weight: 10 },
       {
@@ -136,9 +184,26 @@ export function searchKnowledgeCenter(
         weight: 8,
       },
       {
+        label: 'جداول',
+        text: tablesText,
+        weight: 9,
+      },
+      {
+        label: 'نمودارها',
+        text: chartsText,
+        weight: 8,
+      },
+      {
+        label: 'فرمول‌ها',
+        text: formulasText,
+        weight: 9,
+      },
+      {
         label: 'مثال‌ها و نکات',
         text: [
-          ...lesson.practicalExamples.map((e) => `${e.title} ${e.scenario} ${e.solutionOrOutcome}`),
+          ...lesson.practicalExamples.map(
+            (e) => `${e.title} ${e.scenario} ${e.solutionOrOutcome}`
+          ),
           ...lesson.importantNotes,
           ...lesson.commonMistakes,
         ].join(' '),
@@ -146,7 +211,9 @@ export function searchKnowledgeCenter(
       },
       {
         label: 'منابع',
-        text: lesson.references.map((r) => `${r.title} ${r.authority ?? ''} ${r.documentCode ?? ''}`).join(' '),
+        text: lesson.references
+          .map((r) => `${r.title} ${r.authority ?? ''} ${r.documentCode ?? ''}`)
+          .join(' '),
         weight: 6,
       },
     ]);
@@ -237,12 +304,16 @@ export function getRelatedLessons(
     if (result.length >= limit) return result;
   }
 
-  const lessonKeywords = new Set(lesson.keywords.map((k) => normalizePersianSearchText(k)).filter(Boolean));
+  const lessonKeywords = new Set(
+    lesson.keywords.map((k) => normalizePersianSearchText(k)).filter(Boolean)
+  );
   const candidates = allLessons
     .filter((l) => !added.has(l.contentId))
     .map((candidate) => {
       let score = 0;
-      if (candidate.chapterId === lesson.chapterId) score += 10;
+      if (candidate.courseId === lesson.courseId && candidate.chapterId === lesson.chapterId) {
+        score += 10;
+      }
       if (candidate.domainId === lesson.domainId) score += 5;
       for (const kw of candidate.keywords) {
         if (lessonKeywords.has(normalizePersianSearchText(kw))) score += 6;

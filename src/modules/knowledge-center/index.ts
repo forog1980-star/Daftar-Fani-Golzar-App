@@ -1,65 +1,101 @@
 /**
  * Independent Barrel Loader for «مرکز دانش و آموزش دفتر فنی».
- * Connected minimally from HelpCenterView without altering core app state, Supabase, or main IndexedDB.
+ * 100% decoupled from core software DB (`src/db/database.ts`), `platformBridge.ts`, and Supabase.
  */
 
 export { KnowledgeCenterView } from './components/KnowledgeCenterView';
+export { FormulaBlockView, InlineFormulaText } from './components/FormulaBlockView';
 export {
+  ACTIVE_DOMAIN_IDS,
   BUILT_IN_CONTENT_PACKS,
   DEFAULT_LEARNING_PATHS,
   KNOWLEDGE_DOMAINS,
+  SUPPORTED_PACK_SCHEMA_VERSIONS,
+  analyzePackDeleteImpact,
+  analyzePackReplacementDiff,
   buildDomainHierarchy,
   buildEmptyContentPackSchemaTemplate,
   buildUnifiedGlossary,
   buildUnifiedLearningPaths,
+  compareContentVersions,
   getDomainById,
+  isValidContentVersion,
+  isValidReviewedDate,
   validateKnowledgeContentPack,
 } from './registry';
 export {
   KNOWLEDGE_DB_NAME,
   KNOWLEDGE_DB_VERSION,
+  KNOWLEDGE_FALLBACK_STORAGE_KEY,
+  KnowledgeStorageError,
   deleteCustomGlossaryTerm,
   deleteImportedContentPack,
   deleteKnowledgeBookmark,
   deleteKnowledgeNote,
+  executeKnowledgeBackupRestore,
   exportKnowledgeWorkspaceSnapshot,
+  inspectFallbackPendingData,
   loadAllKnowledgeStorage,
+  migrateFallbackToIndexedDb,
+  previewKnowledgeBackupRestore,
   recordKnowledgeLessonVisit,
   resetKnowledgeStorageHandle,
   saveCustomGlossaryTerm,
   saveImportedContentPack,
   saveKnowledgeBookmark,
   saveKnowledgeNote,
+  setKnowledgeIndexedDbDisabledForTest,
   toggleKnowledgeFavorite,
 } from './storage';
-export { getRelatedLessons, searchKnowledgeCenter } from './searchEngine';
+export {
+  buildScopedChapterKey,
+  getRelatedLessons,
+  searchKnowledgeCenter,
+} from './searchEngine';
 export {
   buildChatGptStudyUrl,
   buildGoogleSearchUrl,
   copyKnowledgeText,
+  detectKnowledgeRuntimePlatform,
+  invokeKnowledgeCapacitorPlugin,
   openExternalKnowledgeUrl,
 } from './onlineSearch';
+export { saveKnowledgeJsonFile } from './fileTransfer';
+export type { KnowledgeFileSaveOutcome } from './fileTransfer';
 export type {
   GlossaryTerm,
+  KnowledgeBackupPackMeta,
+  KnowledgeBackupType,
   KnowledgeBookmark,
+  KnowledgeChapterNode,
   KnowledgeChartBlock,
   KnowledgeChartDatum,
+  KnowledgeConflictPolicy,
   KnowledgeContentPack,
   KnowledgeCourseNode,
-  KnowledgeChapterNode,
   KnowledgeDomainDefinition,
   KnowledgeDomainId,
   KnowledgeDomainStatus,
   KnowledgeFavorite,
+  KnowledgeFormulaBlock,
+  KnowledgeFormulaVariable,
   KnowledgeLesson,
+  KnowledgeMigrationSummary,
+  KnowledgePackDeleteImpact,
+  KnowledgePackDiffSummary,
   KnowledgePackValidationResult,
   KnowledgePracticalExample,
   KnowledgeReadingHistoryEntry,
   KnowledgeReference,
+  KnowledgeRestoreCategorySummary,
+  KnowledgeRestorePreview,
+  KnowledgeRestoreResult,
   KnowledgeSectionNode,
+  KnowledgeStorageHealth,
   KnowledgeSubtopic,
   KnowledgeTableBlock,
   KnowledgeUserNote,
+  KnowledgeValidationIssue,
   KnowledgeWorkspaceSnapshot,
   LearningPathDefinition,
 } from './types';

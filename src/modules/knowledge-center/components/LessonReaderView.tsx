@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
+  Calculator,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -20,6 +21,7 @@ import {
   ListTree,
   PanelRightClose,
   PanelRightOpen,
+  PieChart,
   Plus,
   Star,
   StickyNote,
@@ -39,10 +41,11 @@ import {
   KnowledgeLesson,
   KnowledgeUserNote,
 } from '../types';
+import { FormulaBlockView, InlineFormulaText } from './FormulaBlockView';
 import { OnlineSearchBar } from './OnlineSearchBar';
 
 interface LessonReaderViewProps {
-  lesson: KnowledgeLesson | null; // null renders the structural 12-part blueprint preview (no fake content)
+  lesson: KnowledgeLesson | null; // null renders the structural 12-part blueprint preview (zero fake content)
   domainTitle?: string;
   courses: KnowledgeCourseNode[];
   allLessons: KnowledgeLesson[];
@@ -60,32 +63,22 @@ interface LessonReaderViewProps {
   onDeleteNote: (noteId: string) => Promise<void>;
 }
 
-const BOOKMARK_SECTIONS = [
-  { anchor: 'introduction', label: 'مقدمه و تعریف' },
-  { anchor: 'objectives', label: 'اهداف یادگیری' },
-  { anchor: 'full-content', label: 'توضیحات کامل' },
-  { anchor: 'execution-steps', label: 'مراحل و روش اجرا' },
-  { anchor: 'practical-examples', label: 'مثال‌های کاربردی' },
-  { anchor: 'tables-charts', label: 'جداول و نمودارها' },
-  { anchor: 'subtopics', label: 'زیرموضوع‌ها' },
-  { anchor: 'notes-mistakes', label: 'نکات مهم و خطاهای رایج' },
-  { anchor: 'references', label: 'منابع و مستندات' },
-];
-
 const BLUEPRINT_SECTIONS = [
   { num: 1, title: 'عنوان و مشخصات درس', desc: 'شناسه یکتا، دوره، فصل، بخش، نسخه محتوا و تاریخ آخرین بازبینی' },
   { num: 2, title: 'مقدمه و تعریف', desc: 'معرفی ساختاریافته و تعریف دقیق مفهوم آموزشی' },
   { num: 3, title: 'اهداف یادگیری', desc: 'مهارت‌ها و نتایجی که پس از مطالعه درس حاصل می‌شود' },
   { num: 4, title: 'توضیحات کامل و زیرموضوع‌ها', desc: 'شرح تشریحی و بخش‌بندی‌شده با خوانایی بالا' },
   { num: 5, title: 'مراحل و روش اجرا', desc: 'گام‌های اجرایی شماره‌گذاری‌شده و عملیاتی' },
-  { num: 6, title: 'مثال‌های کاربردی', desc: 'سناریوهای واقعی دفتر فنی به همراه راهکار یا نتیجه' },
-  { num: 7, title: 'جداول و نمودارها', desc: 'جداول تطبیقی و نمودارهای میله‌ای، سهمی یا مرحله‌ای' },
+  { num: 6, title: 'فرمول‌ها و مثال‌های کاربردی', desc: 'روابط محاسباتی در قاب استاندارد چپ‌به‌راست (LTR) و سناریوهای واقعی' },
+  { num: 7, title: 'جداول و نمودارها', desc: 'جداول تطبیقی و نمودارهای میله‌ای، دوناتی (دایره‌ای) یا مرحله‌ای' },
   { num: 8, title: 'نکات مهم', desc: 'قواعد کلیدی و الزامات کنترلی حین انجام کار' },
   { num: 9, title: 'خطاهای رایج', desc: 'اشتباهات متداول اجرایی و راه پیشگیری از آن‌ها' },
   { num: 10, title: 'ارتباط با سایر موضوعات و اصطلاحات', desc: 'پیوند مستقیم به درس‌های مرتبط و واژه‌نامه تخصصی' },
   { num: 11, title: 'منابع و مستندات', desc: 'آیین‌نامه‌ها، بخشنامه‌ها و مراجع رسمی تأییدشده' },
   { num: 12, title: 'یادداشت شخصی و جست‌وجوی تکمیلی', desc: 'یادداشت‌برداری محلی، نشانه‌گذاری محل مطالعه و جست‌وجوی بیرونی' },
 ];
+
+const DONUT_PALETTE = ['#243B5A', '#2E524E', '#B99A62', '#4F6D8A', '#7A6340', '#5E7F79'];
 
 export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
   lesson,
@@ -106,10 +99,12 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
   onDeleteNote,
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [openChapterIds, setOpenChapterIds] = useState<string[]>(() =>
-    lesson ? [lesson.chapterId] : []
+  const [openChapterKeys, setOpenChapterKeys] = useState<string[]>(() =>
+    lesson ? [`${lesson.courseId}::${lesson.chapterId}`] : []
   );
   const [bookmarkMenuOpen, setBookmarkMenuOpen] = useState(false);
+  const [refLinkError, setRefLinkError] = useState<string | null>(null);
+  const bookmarkMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Inline note form state
   const [noteTitle, setNoteTitle] = useState('');
@@ -117,13 +112,68 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [savingNote, setSavingNote] = useState(false);
 
-  const toggleChapter = (chapterId: string) => {
-    setOpenChapterIds((prev) =>
-      prev.includes(chapterId) ? prev.filter((id) => id !== chapterId) : [...prev, chapterId]
+  // Sync sidebar open chapter automatically whenever user navigates to another lesson (Section G)
+  useEffect(() => {
+    if (!lesson) return;
+    const key = `${lesson.courseId}::${lesson.chapterId}`;
+    setOpenChapterKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    setBookmarkMenuOpen(false);
+    setRefLinkError(null);
+  }, [lesson?.contentId, lesson?.courseId, lesson?.chapterId]);
+
+  // Close bookmark dropdown on Escape or outside click (Section G)
+  useEffect(() => {
+    if (!bookmarkMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBookmarkMenuOpen(false);
+    };
+    const handleMouseDown = (e: MouseEvent) => {
+      if (bookmarkMenuRef.current && !bookmarkMenuRef.current.contains(e.target as Node)) {
+        setBookmarkMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleMouseDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleMouseDown);
+    };
+  }, [bookmarkMenuOpen]);
+
+  const toggleChapter = (chapterKey: string) => {
+    setOpenChapterKeys((prev) =>
+      prev.includes(chapterKey) ? prev.filter((id) => id !== chapterKey) : [...prev, chapterKey]
     );
   };
 
   const domain = lesson ? getDomainById(lesson.domainId) : undefined;
+
+  // Compute ONLY sections that actually exist in this lesson (no dead outline links)
+  const availableSections = useMemo(() => {
+    if (!lesson) return [];
+    const list: { anchor: string; label: string }[] = [];
+    if (lesson.introduction) list.push({ anchor: 'introduction', label: 'مقدمه و تعریف' });
+    if (lesson.learningObjectives.length > 0)
+      list.push({ anchor: 'objectives', label: 'اهداف یادگیری' });
+    if (lesson.fullContent) list.push({ anchor: 'full-content', label: 'توضیحات کامل' });
+    if (lesson.executionSteps.length > 0)
+      list.push({ anchor: 'execution-steps', label: 'مراحل و روش اجرا' });
+    if (lesson.formulas && lesson.formulas.length > 0)
+      list.push({ anchor: 'formulas', label: 'فرمول‌ها و روابط محاسباتی' });
+    if (lesson.practicalExamples.length > 0)
+      list.push({ anchor: 'practical-examples', label: 'مثال‌های کاربردی' });
+    if (lesson.tables.length > 0 || lesson.charts.length > 0)
+      list.push({ anchor: 'tables-charts', label: 'جداول و نمودارها' });
+    if (lesson.subtopics.length > 0) list.push({ anchor: 'subtopics', label: 'زیرموضوع‌ها' });
+    if (lesson.importantNotes.length > 0 || lesson.commonMistakes.length > 0)
+      list.push({ anchor: 'notes-mistakes', label: 'نکات مهم و خطاهای رایج' });
+    if (lesson.references.length > 0)
+      list.push({ anchor: 'references', label: 'منابع و مستندات' });
+    if (list.length === 0) {
+      list.push({ anchor: 'lesson-top', label: 'ابتدای درس' });
+    }
+    return list;
+  }, [lesson]);
 
   const relatedLessons = useMemo(() => {
     if (!lesson) return [];
@@ -142,6 +192,14 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
     const el = document.getElementById(`kc-section-${anchor}`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleOpenReferenceUrl = async (url: string) => {
+    setRefLinkError(null);
+    const res = await openExternalKnowledgeUrl(url);
+    if (!res.ok) {
+      setRefLinkError(res.error || 'امکان باز کردن نشانی مرجع وجود نداشت.');
     }
   };
 
@@ -204,7 +262,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
               ساختار دوازده‌بخشی صفحه مستقل مطالعه درس
             </h2>
             <p className="text-xs leading-7 text-[#5B6573]">
-              با بارگذاری بسته‌های آموزشی تأییدشده در قالب JSON، هر درس به‌طور خودکار در همین صفحه خوانا و به همراه فهرست جمع‌شونده فصل‌ها، نشانه‌گذاری محل مطالعه و یادداشت‌های شخصی نمایش داده می‌شود.
+              با بارگذاری بسته‌های آموزشی تأییدشده در قالب JSON، هر درس به‌طور خودکار در همین صفحه خوانا و به همراه فهرست جمع‌شونده فصل‌ها، فرمول‌های LTR، نمودارهای واقعی، نشانه‌گذاری محل مطالعه و یادداشت‌های شخصی نمایش داده می‌شود.
             </p>
           </header>
 
@@ -228,8 +286,8 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Sticky-style Clean Reading Action Bar */}
+    <div id="kc-section-lesson-top" className="space-y-4">
+      {/* Clean Reading Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] px-4 py-3">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <button
@@ -283,10 +341,11 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
             <span>{isFavorite ? 'در علاقه‌مندی‌ها' : 'افزودن به علاقه‌مندی'}</span>
           </button>
 
-          <div className="relative">
+          <div ref={bookmarkMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setBookmarkMenuOpen((v) => !v)}
+              aria-expanded={bookmarkMenuOpen}
               className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition-colors cursor-pointer ${
                 bookmark
                   ? 'border-[#2E524E] bg-[#EEF4F2] text-[#2E524E]'
@@ -302,11 +361,11 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
             </button>
 
             {bookmarkMenuOpen && (
-              <div className="absolute left-0 top-11 z-20 w-56 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] p-2 shadow-lg space-y-1">
+              <div className="absolute left-0 top-11 z-20 w-60 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] p-2 shadow-lg space-y-1">
                 <div className="px-2 py-1 text-[11px] font-semibold text-[#5B6573]">
                   ثبت محل فعلی مطالعه:
                 </div>
-                {BOOKMARK_SECTIONS.map((sec) => (
+                {availableSections.map((sec) => (
                   <button
                     key={sec.anchor}
                     type="button"
@@ -361,15 +420,16 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                   <div key={course.courseId} className="space-y-1.5">
                     <div className="text-[11px] font-bold text-[#2E524E]">{course.courseTitle}</div>
                     {course.chapters.map((chapter) => {
-                      const isChOpen = openChapterIds.includes(chapter.chapterId);
+                      const chKey = `${course.courseId}::${chapter.chapterId}`;
+                      const isChOpen = openChapterKeys.includes(chKey);
                       return (
                         <div
-                          key={chapter.chapterId}
+                          key={chKey}
                           className="rounded-lg border border-[#EFECE4] bg-[#FAF8F3]/60"
                         >
                           <button
                             type="button"
-                            onClick={() => toggleChapter(chapter.chapterId)}
+                            onClick={() => toggleChapter(chKey)}
                             className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-right text-xs font-semibold text-[#1D3250] hover:bg-[#FAF8F3] cursor-pointer"
                           >
                             <span className="truncate">{chapter.chapterTitle}</span>
@@ -419,14 +479,14 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
               </div>
             </div>
 
-            {/* In-Lesson Quick Section Index */}
+            {/* Dynamic In-Lesson Section Index (only present sections) */}
             <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 space-y-2.5">
               <div className="flex items-center gap-2 border-b border-[#EFECE4] pb-2">
                 <BookOpen className="h-3.5 w-3.5 text-[#243B5A]" />
-                <h4 className="text-xs font-bold text-[#1D3250]">بخش‌های این درس</h4>
+                <h4 className="text-xs font-bold text-[#1D3250]">بخش‌های موجود در این درس</h4>
               </div>
               <nav className="space-y-1">
-                {BOOKMARK_SECTIONS.map((sec) => (
+                {availableSections.map((sec) => (
                   <button
                     key={sec.anchor}
                     type="button"
@@ -451,7 +511,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
           } space-y-5`}
         >
           <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 sm:p-7 space-y-7">
-            {/* 1. Title & Metadata */}
+            {/* 1. Title & Metadata (LTR-isolated date) */}
             <header className="border-b border-[#EFECE4] pb-5 space-y-3">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5B6573]">
                 <span className="font-semibold text-[#2E524E]">{domain?.title}</span>
@@ -470,12 +530,20 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#667180] tabular-nums">
                 <span className="inline-flex items-center gap-1">
                   <CalendarClock className="h-3.5 w-3.5 text-[#B99A62]" />
-                  <span>آخرین بازبینی محتوا: {toPersianDigits(lesson.lastReviewedAt)}</span>
+                  <span>آخرین بازبینی محتوا:</span>
+                  <span dir="ltr" className="inline-block [unicode-bidi:isolate]">
+                    {toPersianDigits(lesson.lastReviewedAt)}
+                  </span>
                 </span>
                 <span>·</span>
-                <span>نسخه {toPersianDigits(lesson.contentVersion)}</span>
+                <span>
+                  نسخه{' '}
+                  <span dir="ltr" className="inline-block [unicode-bidi:isolate]">
+                    {toPersianDigits(lesson.contentVersion)}
+                  </span>
+                </span>
                 <span>·</span>
-                <span dir="ltr" className="font-mono text-[10px]">
+                <span dir="ltr" className="font-mono text-[10px] [unicode-bidi:isolate]">
                   {lesson.contentId}
                 </span>
                 {lesson.estimatedMinutes ? (
@@ -508,7 +576,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                   <span>مقدمه و تعریف</span>
                 </h2>
                 <div className="rounded-xl border border-[#ECE7DC] bg-[#FAF8F3] p-4 text-sm leading-8 text-[#243447] whitespace-pre-line">
-                  {lesson.introduction}
+                  <InlineFormulaText text={lesson.introduction} />
                 </div>
               </section>
             )}
@@ -522,16 +590,19 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                 </h2>
                 <ul className="space-y-2 pr-1">
                   {lesson.learningObjectives.map((obj, idx) => (
-                    <li key={idx} className="flex items-start gap-2.5 text-sm leading-7 text-[#263448]">
+                    <li
+                      key={idx}
+                      className="flex items-start gap-2.5 text-sm leading-7 text-[#263448]"
+                    >
                       <CheckCircle2 className="mt-1.5 h-4 w-4 shrink-0 text-[#2E524E]" />
-                      <span>{obj}</span>
+                      <InlineFormulaText text={obj} />
                     </li>
                   ))}
                 </ul>
               </section>
             )}
 
-            {/* 4. Full Content */}
+            {/* 4. Full Content (with inline LTR formula support) */}
             {lesson.fullContent && (
               <section id="kc-section-full-content" className="scroll-mt-20 space-y-2.5">
                 <h2 className="flex items-center gap-2 text-sm font-bold text-[#1D3250]">
@@ -541,7 +612,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                 <div className="space-y-3 text-sm leading-8 text-[#263448] max-w-[78ch]">
                   {lesson.fullContent.split(/\n{2,}/).map((para, idx) => (
                     <p key={idx} className="whitespace-pre-line">
-                      {para.trim()}
+                      <InlineFormulaText text={para.trim()} />
                     </p>
                   ))}
                 </div>
@@ -564,10 +635,25 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#243B5A] text-xs font-bold text-[#FAF8F3] tabular-nums">
                         {toPersianDigits(idx + 1)}
                       </span>
-                      <span>{step}</span>
+                      <InlineFormulaText text={step} />
                     </li>
                   ))}
                 </ol>
+              </section>
+            )}
+
+            {/* 5b. Dedicated Computational Formulas (Section H) */}
+            {lesson.formulas && lesson.formulas.length > 0 && (
+              <section id="kc-section-formulas" className="scroll-mt-20 space-y-3">
+                <h2 className="flex items-center gap-2 text-sm font-bold text-[#1D3250]">
+                  <Calculator className="h-4 w-4 text-[#243B5A]" />
+                  <span>فرمول‌ها و روابط محاسباتی</span>
+                </h2>
+                <div className="space-y-3">
+                  {lesson.formulas.map((fm) => (
+                    <FormulaBlockView key={fm.id} formula={fm} />
+                  ))}
+                </div>
               </section>
             )}
 
@@ -590,13 +676,13 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                       {ex.scenario && (
                         <p className="text-xs leading-7 text-[#263448] whitespace-pre-line">
                           <span className="font-semibold text-[#5B6573]">شرح مسئله: </span>
-                          {ex.scenario}
+                          <InlineFormulaText text={ex.scenario} />
                         </p>
                       )}
                       {ex.solutionOrOutcome && (
                         <p className="text-xs leading-7 text-[#2E524E] whitespace-pre-line">
                           <span className="font-semibold">راهکار / نتیجه: </span>
-                          {ex.solutionOrOutcome}
+                          <InlineFormulaText text={ex.solutionOrOutcome} />
                         </p>
                       )}
                     </div>
@@ -638,7 +724,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                                   key={cIdx}
                                   className="px-3.5 py-2.5 text-[#263448] leading-6 tabular-nums"
                                 >
-                                  {cell}
+                                  <InlineFormulaText text={cell} />
                                 </td>
                               ))}
                             </tr>
@@ -646,9 +732,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                         </tbody>
                       </table>
                     </div>
-                    {table.caption && (
-                      <p className="text-[11px] text-[#667180]">{table.caption}</p>
-                    )}
+                    {table.caption && <p className="text-[11px] text-[#667180]">{table.caption}</p>}
                   </div>
                 ))}
 
@@ -672,7 +756,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                         {toPersianDigits(idx + 1)}. {sub.title}
                       </h3>
                       <p className="text-xs sm:text-sm leading-7 text-[#263448] whitespace-pre-line">
-                        {sub.content}
+                        <InlineFormulaText text={sub.content} />
                       </p>
                     </div>
                   ))}
@@ -694,7 +778,9 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                     </h3>
                     <ul className="list-disc list-inside space-y-1.5 text-xs leading-7 text-[#263448]">
                       {lesson.importantNotes.map((note, idx) => (
-                        <li key={idx}>{note}</li>
+                        <li key={idx}>
+                          <InlineFormulaText text={note} />
+                        </li>
                       ))}
                     </ul>
                   </div>
@@ -708,7 +794,9 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                     </h3>
                     <ul className="list-disc list-inside space-y-1.5 text-xs leading-7 text-[#263448]">
                       {lesson.commonMistakes.map((mistake, idx) => (
-                        <li key={idx}>{mistake}</li>
+                        <li key={idx}>
+                          <InlineFormulaText text={mistake} />
+                        </li>
                       ))}
                     </ul>
                   </div>
@@ -726,7 +814,9 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
 
                 {linkedTerms.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-[#5B6573]">اصطلاحات مرتبط در واژه‌نامه:</div>
+                    <div className="text-xs font-semibold text-[#5B6573]">
+                      اصطلاحات مرتبط در واژه‌نامه:
+                    </div>
                     <div className="flex flex-wrap gap-2">
                       {linkedTerms.map((term) => (
                         <button
@@ -771,10 +861,18 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
               </section>
             )}
 
-            {/* 12. References & Last Review Date */}
+            {/* 12. References */}
             {lesson.references.length > 0 && (
-              <section id="kc-section-references" className="scroll-mt-20 border-t border-[#EFECE4] pt-5 space-y-2.5">
+              <section
+                id="kc-section-references"
+                className="scroll-mt-20 border-t border-[#EFECE4] pt-5 space-y-2.5"
+              >
                 <h2 className="text-sm font-bold text-[#1D3250]">منابع و مستندات</h2>
+                {refLinkError && (
+                  <div className="rounded-lg border border-[#EAD4D4] bg-[#FDF7F7] px-3 py-2 text-[11px] text-[#8E3535]">
+                    {refLinkError}
+                  </div>
+                )}
                 <ul className="space-y-2">
                   {lesson.references.map((ref) => (
                     <li
@@ -791,7 +889,7 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
                       {ref.url && ref.url.startsWith('https://') && (
                         <button
                           type="button"
-                          onClick={() => openExternalKnowledgeUrl(ref.url!)}
+                          onClick={() => handleOpenReferenceUrl(ref.url!)}
                           className="inline-flex items-center gap-1 text-[11px] font-medium text-[#243B5A] hover:underline cursor-pointer"
                         >
                           <span>مشاهده مرجع</span>
@@ -901,9 +999,91 @@ export const LessonReaderView: React.FC<LessonReaderViewProps> = ({
   );
 };
 
+/**
+ * Renders true SVG Donut charts (`donut`), proportional horizontal bars (`bar`),
+ * and structured step cards (`steps`) cleanly without heavy external runtime dependencies.
+ */
 const LessonChartRenderer: React.FC<{ chart: KnowledgeChartBlock }> = ({ chart }) => {
   const maxValue = Math.max(...chart.items.map((it) => Math.abs(it.value)), 1);
-  const total = chart.items.reduce((sum, it) => sum + Math.max(it.value, 0), 0) || 1;
+  const total = chart.items.reduce((sum, it) => sum + Math.max(it.value, 0), 0);
+
+  if (chart.chartType === 'donut') {
+    const radius = 56;
+    const circumference = 2 * Math.PI * radius;
+    let cumulative = 0;
+
+    return (
+      <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 space-y-3.5">
+        <div className="flex items-center gap-2 text-xs font-bold text-[#1D3250]">
+          <PieChart className="h-4 w-4 text-[#2E524E]" />
+          <span>{chart.title}</span>
+        </div>
+
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+          <div className="relative mx-auto flex h-40 w-40 shrink-0 items-center justify-center sm:mx-0">
+            <svg viewBox="0 0 160 160" className="h-40 w-40 -rotate-90" role="img" aria-label={chart.title}>
+              <circle cx="80" cy="80" r={radius} fill="none" stroke="#E8E4DA" strokeWidth="20" />
+              {total > 0 &&
+                chart.items.map((item, idx) => {
+                  const val = Math.max(item.value, 0);
+                  const fraction = val / total;
+                  const dash = fraction * circumference;
+                  const offset = -cumulative * circumference;
+                  cumulative += fraction;
+                  const color = item.color || DONUT_PALETTE[idx % DONUT_PALETTE.length];
+                  return (
+                    <circle
+                      key={idx}
+                      cx="80"
+                      cy="80"
+                      r={radius}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth="20"
+                      strokeDasharray={`${dash} ${circumference}`}
+                      strokeDashoffset={offset}
+                    />
+                  );
+                })}
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span className="text-[10px] text-[#667180]">مجموع</span>
+              <span className="text-sm font-extrabold text-[#1D3250] tabular-nums">
+                {toPersianDigits(total)}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex-1 space-y-2">
+            {chart.items.map((item, idx) => {
+              const val = Math.max(item.value, 0);
+              const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+              const color = item.color || DONUT_PALETTE[idx % DONUT_PALETTE.length];
+              return (
+                <div
+                  key={idx}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-sm"
+                      style={{ backgroundColor: color }}
+                    />
+                    <span className="truncate text-[#263448]">{item.label}</span>
+                  </div>
+                  <span className="shrink-0 tabular-nums font-semibold text-[#1D3250]">
+                    {toPersianDigits(item.value)} {item.unit ?? ''} ({toPersianDigits(pct)}٪)
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {chart.caption && <p className="text-[11px] text-[#667180]">{chart.caption}</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 space-y-3">
@@ -931,17 +1111,13 @@ const LessonChartRenderer: React.FC<{ chart: KnowledgeChartBlock }> = ({ chart }
       ) : (
         <div className="space-y-2.5">
           {chart.items.map((item, idx) => {
-            const pct =
-              chart.chartType === 'donut'
-                ? Math.round((Math.max(item.value, 0) / total) * 100)
-                : Math.round((Math.abs(item.value) / maxValue) * 100);
+            const pct = Math.round((Math.abs(item.value) / maxValue) * 100);
             return (
               <div key={idx} className="space-y-1">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-[#263448]">{item.label}</span>
                   <span className="tabular-nums font-semibold text-[#1D3250]">
                     {toPersianDigits(item.value)} {item.unit ?? ''}
-                    {chart.chartType === 'donut' ? ` (${toPersianDigits(pct)}٪)` : ''}
                   </span>
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#E8E4DA]">
@@ -949,7 +1125,7 @@ const LessonChartRenderer: React.FC<{ chart: KnowledgeChartBlock }> = ({ chart }
                     className="h-full rounded-full transition-all"
                     style={{
                       width: `${Math.min(100, Math.max(4, pct))}%`,
-                      backgroundColor: item.color || (idx % 2 === 0 ? '#243B5A' : '#2E524E'),
+                      backgroundColor: item.color || DONUT_PALETTE[idx % DONUT_PALETTE.length],
                     }}
                   />
                 </div>

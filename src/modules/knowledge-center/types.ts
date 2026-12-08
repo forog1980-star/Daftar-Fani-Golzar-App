@@ -1,7 +1,7 @@
 /**
  * Independent data architecture for «مرکز دانش و آموزش دفتر فنی».
- * Decoupled from UI so approved educational JSON content packs can be
- * added, updated, or replaced in future phases without modifying UI code.
+ * Decoupled from UI and core software database so approved educational JSON content packs
+ * and user study workspaces can evolve independently without modifying core code.
  */
 
 export type KnowledgeDomainId =
@@ -61,6 +61,24 @@ export interface KnowledgeChartBlock {
   items: KnowledgeChartDatum[];
 }
 
+export interface KnowledgeFormulaVariable {
+  symbol: string;
+  description: string;
+}
+
+/**
+ * Dedicated structured computational/mathematical formula block (Section H)
+ * so formulas render cleanly in isolated LTR inside RTL Persian lessons.
+ */
+export interface KnowledgeFormulaBlock {
+  id: string;
+  title: string;
+  expression: string;
+  variables?: KnowledgeFormulaVariable[];
+  exampleCalculation?: string;
+  note?: string;
+}
+
 export interface KnowledgeReference {
   id: string;
   title: string;
@@ -79,7 +97,7 @@ export interface KnowledgePracticalExample {
 }
 
 /**
- * Canonical Lesson Schema (Sections 4 & 10).
+ * Canonical Lesson Schema.
  * Every lesson has a globally unique `contentId` and belongs to a Course -> Chapter -> Section hierarchy.
  */
 export interface KnowledgeLesson {
@@ -103,6 +121,7 @@ export interface KnowledgeLesson {
   practicalExamples: KnowledgePracticalExample[];
   tables: KnowledgeTableBlock[];
   charts: KnowledgeChartBlock[];
+  formulas?: KnowledgeFormulaBlock[];
   importantNotes: string[];
   commonMistakes: string[];
   subtopics: KnowledgeSubtopic[];
@@ -177,10 +196,48 @@ export interface KnowledgeContentPack {
   learningPaths?: LearningPathDefinition[];
 }
 
+export interface KnowledgeValidationIssue {
+  path: string;
+  message: string;
+}
+
 export interface KnowledgePackValidationResult {
   valid: boolean;
   pack?: KnowledgeContentPack;
   errors: string[];
+  warnings?: string[];
+  issues?: KnowledgeValidationIssue[];
+}
+
+export interface KnowledgePackDiffSummary {
+  packId: string;
+  existingTitle: string;
+  incomingTitle: string;
+  existingVersion: string;
+  incomingVersion: string;
+  isSameVersion: boolean;
+  isDowngrade: boolean;
+  addedLessonIds: string[];
+  removedLessonIds: string[];
+  updatedLessonIds: string[];
+  unchangedLessonIds: string[];
+  existingGlossaryCount: number;
+  incomingGlossaryCount: number;
+  affectedNotesCount: number;
+  affectedFavoritesCount: number;
+  affectedBookmarksCount: number;
+  affectedHistoryCount: number;
+}
+
+export interface KnowledgePackDeleteImpact {
+  packId: string;
+  packTitle: string;
+  lessonCount: number;
+  glossaryCount: number;
+  affectedNotesCount: number;
+  affectedFavoritesCount: number;
+  affectedBookmarksCount: number;
+  affectedHistoryCount: number;
 }
 
 // ================= Independent Local-First User State =================
@@ -210,7 +267,7 @@ export interface KnowledgeBookmark {
   lessonContentId: string;
   lessonTitle: string;
   domainId: KnowledgeDomainId;
-  sectionAnchor: string; // e.g., 'introduction', 'steps', 'examples', 'subtopic:...'
+  sectionAnchor: string;
   sectionLabel: string;
   updatedAt: string;
 }
@@ -225,12 +282,94 @@ export interface KnowledgeReadingHistoryEntry {
   visitCount: number;
 }
 
+// ================= Independent Backup & Restore Contracts =================
+
+export type KnowledgeBackupType = 'personal' | 'full';
+export type KnowledgeConflictPolicy = 'skip' | 'overwrite' | 'keep-both';
+
+export interface KnowledgeBackupPackMeta {
+  packId: string;
+  packTitle: string;
+  domainId: KnowledgeDomainId;
+  contentVersion: string;
+  lastReviewedAt: string;
+  lessonCount: number;
+  glossaryCount: number;
+}
+
 export interface KnowledgeWorkspaceSnapshot {
-  schemaVersion: '1.0';
+  schemaVersion: '1.0' | '1.1';
+  backupType: KnowledgeBackupType;
   exportedAt: string;
   notes: KnowledgeUserNote[];
   favorites: KnowledgeFavorite[];
   bookmarks: KnowledgeBookmark[];
   history: KnowledgeReadingHistoryEntry[];
   customTerms: GlossaryTerm[];
+  importedPacks?: KnowledgeContentPack[];
+  packMeta?: KnowledgeBackupPackMeta[];
+}
+
+export interface KnowledgeRestoreCategorySummary {
+  newCount: number;
+  duplicateCount: number;
+  conflictCount: number;
+  invalidCount: number;
+}
+
+export interface KnowledgeRestorePreview {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  schemaVersion?: string;
+  backupType?: KnowledgeBackupType;
+  exportedAt?: string;
+  snapshot?: KnowledgeWorkspaceSnapshot;
+  categories: {
+    notes: KnowledgeRestoreCategorySummary;
+    favorites: KnowledgeRestoreCategorySummary;
+    bookmarks: KnowledgeRestoreCategorySummary;
+    history: KnowledgeRestoreCategorySummary;
+    customTerms: KnowledgeRestoreCategorySummary;
+    importedPacks: KnowledgeRestoreCategorySummary;
+  };
+  totals: KnowledgeRestoreCategorySummary;
+}
+
+export interface KnowledgeRestoreResult {
+  ok: boolean;
+  error?: string;
+  rolledBack?: boolean;
+  policy: KnowledgeConflictPolicy;
+  appliedCounts: {
+    added: number;
+    overwritten: number;
+    keptBoth: number;
+    skippedDuplicates: number;
+    skippedConflicts: number;
+  };
+}
+
+// ================= Storage Health & Fallback Reconciliation =================
+
+export interface KnowledgeMigrationSummary {
+  migratedAt: string;
+  totalMigrated: number;
+  skippedDuplicates: number;
+  details: {
+    notes: number;
+    favorites: number;
+    bookmarks: number;
+    history: number;
+    customTerms: number;
+    importedPacks: number;
+  };
+}
+
+export interface KnowledgeStorageHealth {
+  activeBackend: 'indexeddb' | 'localstorage';
+  hasPendingFallbackData: boolean;
+  fallbackRecordCount: number;
+  lastError?: string | null;
+  lastMigrationSummary?: KnowledgeMigrationSummary | null;
 }

@@ -1,13 +1,88 @@
-import { detectRuntimePlatform, invokeCapacitorPlugin } from '../../utils/platformBridge';
-
 /**
- * Online Search Launcher (Section 7):
+ * Online Search Launcher (100% Decoupled from core platformBridge & main database):
  * - Zero API keys or mandatory cloud services.
+ * - Zero imports from `src/utils/platformBridge.ts` or `src/db/database.ts`.
  * - Strictly user-initiated: ONLY the explicitly chosen query/term is passed.
  * - Never sends private software records or user personal notes.
- * - Compatible with Web browser (anchor _blank noopener), Windows Electron (desktopBridge.openExternal),
- *   and Android Capacitor (Browser.open).
+ * - Compatible with Web browser (anchor _blank noopener), Windows Electron (`window.desktopBridge.openExternal`),
+ *   and Android Capacitor (`Browser.open`).
  */
+
+export type KnowledgeRuntimePlatform = 'electron' | 'android' | 'web';
+
+interface KnowledgeDesktopBridge {
+  isDesktop?: boolean;
+  openExternal?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  saveFile?: (payload: {
+    filename: string;
+    category: 'exports' | 'backups' | 'attachments';
+    base64Data: string;
+    mimeType?: string;
+    interactive?: boolean;
+  }) => Promise<{ ok: boolean; cancelled?: boolean; savedPath?: string; error?: string }>;
+}
+
+interface KnowledgeCapacitorPlugin {
+  [method: string]: ((opts: Record<string, unknown>) => Promise<unknown>) | undefined;
+}
+
+interface KnowledgeCapacitorGlobal {
+  isNativePlatform?: () => boolean;
+  Plugins?: Record<string, KnowledgeCapacitorPlugin | undefined>;
+  registerPlugin?: (pluginName: string) => KnowledgeCapacitorPlugin;
+  nativePromise?: (
+    pluginName: string,
+    methodName: string,
+    options?: Record<string, unknown>
+  ) => Promise<unknown>;
+}
+
+function getRuntimeWindow(): (Window & {
+  desktopBridge?: KnowledgeDesktopBridge;
+  Capacitor?: KnowledgeCapacitorGlobal;
+}) | null {
+  if (typeof window === 'undefined') return null;
+  return window as Window & {
+    desktopBridge?: KnowledgeDesktopBridge;
+    Capacitor?: KnowledgeCapacitorGlobal;
+  };
+}
+
+export function detectKnowledgeRuntimePlatform(): KnowledgeRuntimePlatform {
+  const win = getRuntimeWindow();
+  if (!win) return 'web';
+  if (win.desktopBridge?.isDesktop) return 'electron';
+  if (win.Capacitor?.isNativePlatform?.()) return 'android';
+  return 'web';
+}
+
+export async function invokeKnowledgeCapacitorPlugin<T = Record<string, unknown>>(
+  pluginName: 'Filesystem' | 'Share' | 'Browser' | 'SafDocumentSaver',
+  methodName: string,
+  options: Record<string, unknown> = {}
+): Promise<T | null> {
+  const win = getRuntimeWindow();
+  const cap = win?.Capacitor;
+  if (!cap) return null;
+
+  const directPlugin = cap.Plugins?.[pluginName];
+  if (directPlugin && typeof directPlugin[methodName] === 'function') {
+    return (await directPlugin[methodName]!(options)) as T;
+  }
+
+  if (typeof cap.nativePromise === 'function') {
+    return (await cap.nativePromise(pluginName, methodName, options)) as T;
+  }
+
+  if (typeof cap.registerPlugin === 'function') {
+    const proxy = cap.registerPlugin(pluginName);
+    if (proxy && typeof proxy[methodName] === 'function') {
+      return (await proxy[methodName]!(options)) as T;
+    }
+  }
+
+  return null;
+}
 
 export function buildGoogleSearchUrl(query: string): string {
   const clean = query.trim();
@@ -45,11 +120,12 @@ export async function openExternalKnowledgeUrl(
     return { ok: false, error: 'نشانی اینترنتی نامعتبر است.' };
   }
 
-  const platform = detectRuntimePlatform();
+  const win = getRuntimeWindow();
+  const platform = detectKnowledgeRuntimePlatform();
 
-  if (platform === 'electron' && window.desktopBridge?.openExternal) {
+  if (platform === 'electron' && win?.desktopBridge?.openExternal) {
     try {
-      const res = await window.desktopBridge.openExternal(parsed.toString());
+      const res = await win.desktopBridge.openExternal(parsed.toString());
       return res?.ok
         ? { ok: true }
         : { ok: false, error: res?.error || 'باز کردن مرورگر پیش‌فرض ناموفق بود.' };
@@ -63,7 +139,9 @@ export async function openExternalKnowledgeUrl(
 
   if (platform === 'android') {
     try {
-      const opened = await invokeCapacitorPlugin('Browser', 'open', { url: parsed.toString() });
+      const opened = await invokeKnowledgeCapacitorPlugin('Browser', 'open', {
+        url: parsed.toString(),
+      });
       if (opened !== null) return { ok: true };
     } catch {
       // Fall through to anchor navigation

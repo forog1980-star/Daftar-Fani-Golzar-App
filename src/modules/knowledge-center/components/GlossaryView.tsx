@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookA,
   ChevronLeft,
@@ -40,6 +40,13 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [domainFilter, setDomainFilter] = useState<KnowledgeDomainId | 'all'>('all');
   const [selectedTermId, setSelectedTermId] = useState<string | null>(initialSelectedTermId);
 
+  // Keep selected term synchronized whenever parent requests opening a specific term
+  useEffect(() => {
+    if (initialSelectedTermId) {
+      setSelectedTermId(initialSelectedTermId);
+    }
+  }, [initialSelectedTermId]);
+
   // Add/Edit custom term form
   const [formOpen, setFormOpen] = useState(false);
   const [editingTermId, setEditingTermId] = useState<string | null>(null);
@@ -50,6 +57,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [detailedExplanation, setDetailedExplanation] = useState('');
   const [practicalExample, setPracticalExample] = useState('');
   const [keywordsText, setKeywordsText] = useState('');
+  const [linkedLessonIds, setLinkedLessonIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
   const lessonsById = useMemo(() => new Map(lessons.map((l) => [l.contentId, l])), [lessons]);
@@ -80,6 +88,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     setDetailedExplanation('');
     setPracticalExample('');
     setKeywordsText('');
+    setLinkedLessonIds([]);
     setFormOpen(false);
   };
 
@@ -92,7 +101,14 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     setDetailedExplanation(term.detailedExplanation);
     setPracticalExample(term.practicalExample ?? '');
     setKeywordsText(term.keywords.join('، '));
+    setLinkedLessonIds(term.relatedLessonIds ?? []);
     setFormOpen(true);
+  };
+
+  const toggleLinkedLesson = (contentId: string) => {
+    setLinkedLessonIds((prev) =>
+      prev.includes(contentId) ? prev.filter((id) => id !== contentId) : [...prev, contentId]
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -100,7 +116,8 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
     if (!persianTerm.trim() || !shortDefinition.trim()) return;
     setSaving(true);
     try {
-      const id = editingTermId ?? `user-term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const id =
+        editingTermId ?? `user-term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const keywords = keywordsText
         .split(/[،,]+/)
         .map((k) => k.trim())
@@ -114,7 +131,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
         detailedExplanation: detailedExplanation.trim(),
         practicalExample: practicalExample.trim() || undefined,
         domainId: termDomain,
-        relatedLessonIds: [],
+        relatedLessonIds: linkedLessonIds,
         keywords,
         source: 'user',
         updatedAt: new Date().toISOString(),
@@ -296,6 +313,30 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
             />
           </div>
 
+          {lessons.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-[#5B6573]">
+                اتصال به درس‌های مرتبط (اختیاری)
+              </label>
+              <div className="max-h-36 overflow-y-auto rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {lessons.map((l) => (
+                  <label
+                    key={l.contentId}
+                    className="flex items-center gap-2 text-xs text-[#263448] cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={linkedLessonIds.includes(l.contentId)}
+                      onChange={() => toggleLinkedLesson(l.contentId)}
+                      className="rounded border-[#D7D2C6]"
+                    />
+                    <span className="truncate">{l.title}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center gap-2 pt-1">
             <button
               type="submit"
@@ -392,7 +433,9 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                     <div className="text-[11px] text-[#667180]">
                       {[
                         activeTerm.domainId ? getDomainById(activeTerm.domainId)?.title : null,
-                        activeTerm.source === 'user' ? 'اصطلاح شخصی ذخیره‌شده محلی' : 'منبع: بسته محتوایی',
+                        activeTerm.source === 'user'
+                          ? 'اصطلاح شخصی ذخیره‌شده محلی'
+                          : 'منبع: بسته محتوایی',
                       ]
                         .filter(Boolean)
                         .join(' · ')}
@@ -474,7 +517,16 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                     <div className="space-y-1.5">
                       {activeTerm.relatedLessonIds.map((lessonId) => {
                         const foundLesson = lessonsById.get(lessonId);
-                        if (!foundLesson) return null;
+                        if (!foundLesson) {
+                          return (
+                            <div
+                              key={lessonId}
+                              className="rounded-lg border border-dashed border-[#D7D2C6] bg-[#FAF8F3] px-3 py-2 text-[11px] text-[#788290]"
+                            >
+                              ارجاع به درس ({lessonId}) — در بسته‌های بارگذاری‌شده فعلی موجود نیست.
+                            </div>
+                          );
+                        }
                         return (
                           <button
                             key={lessonId}

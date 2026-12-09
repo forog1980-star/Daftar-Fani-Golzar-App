@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, FileDown, FileSpreadsheet, Printer } from 'lucide-react';
+import { Eye, FileDown, FileSpreadsheet, FileText, Printer } from 'lucide-react';
 import {
   UnifiedExportMenuItem,
   UnifiedReportExportMenu,
@@ -10,6 +10,7 @@ interface OrgFormExportDropdownProps {
   onDownloadPdf: () => void;
   onPrintPdf: () => void;
   onExportExcel: () => void;
+  onExportWord?: () => void;
   label?: string;
 }
 
@@ -18,6 +19,7 @@ export const OrgFormExportDropdown: React.FC<OrgFormExportDropdownProps> = ({
   onDownloadPdf,
   onPrintPdf,
   onExportExcel,
+  onExportWord,
   label = 'خروجی گزارش',
 }) => {
   const items: UnifiedExportMenuItem[] = [
@@ -36,6 +38,18 @@ export const OrgFormExportDropdown: React.FC<OrgFormExportDropdownProps> = ({
       tone: 'primary',
       onClick: onDownloadPdf,
     },
+    ...(onExportWord
+      ? [
+          {
+            id: 'word-doc',
+            label: 'خروجی Word (.docx)',
+            description: 'فایل قابل ویرایش راست‌چین با فونت رسمی',
+            icon: <FileText className="h-3.5 w-3.5" />,
+            tone: 'primary' as const,
+            onClick: onExportWord,
+          },
+        ]
+      : []),
     {
       id: 'print-landscape',
       label: 'چاپ افقی',

@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Download,
   Eye,
+  FileDown,
   FileJson,
   FileSpreadsheet,
   FileText,
@@ -39,6 +40,7 @@ import {
   downloadPrintableReportHtml,
   exportToExcelXlsx,
   exportToJson,
+  exportToPdfFile,
   exportToPdfPrint,
   exportToWordDocx,
   ExportTablePayload,
@@ -1022,7 +1024,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   };
 
-  const handleExport = async (format: 'word' | 'excel' | 'pdf' | 'json') => {
+  const handleExport = async (format: 'word' | 'excel' | 'pdf' | 'pdf-file' | 'json') => {
     const slug = `report-${reportType}-${todayJalaliFileStamp()}`;
     try {
       if (format === 'word') {
@@ -1031,6 +1033,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       } else if (format === 'excel') {
         const outcome = await exportToExcelXlsx(reportPayload, slug);
         reportOutcomeToNotice('Excel', outcome);
+      } else if (format === 'pdf-file') {
+        const outcome = await exportToPdfFile(reportPayload, slug);
+        reportOutcomeToNotice('PDF', outcome);
       } else if (format === 'pdf') {
         setSettingsModalOpen(false);
         setReportPreviewOpen(false);
@@ -1128,23 +1133,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const exportMenuItems: UnifiedExportMenuItem[] = [
     {
-      id: 'pdf-preview',
-      label: 'پیش‌نمایش چاپ و PDF',
-      description: 'مشاهده برگه رسمی A4 و ذخیره فایل PDF',
-      icon: <Printer className="h-3.5 w-3.5" />,
+      id: 'pdf-file',
+      label: 'خروجی PDF (.pdf)',
+      description: 'دانلود مستقیم فایل PDF رسمی با سربرگ و جدول',
+      icon: <FileDown className="h-3.5 w-3.5" />,
       tone: 'primary',
-      onClick: () => void handleExport('pdf'),
-    },
-    {
-      id: 'landscape-print',
-      label: 'خروجی چاپ (A4 افقی)',
-      description: 'چاپ مستقیم گزارش در قالب افقی منظم',
-      icon: <Printer className="h-3.5 w-3.5" />,
-      onClick: () => void handleLandscapePrint(),
+      onClick: () => void handleExport('pdf-file'),
     },
     {
       id: 'word',
-      label: 'خروجی Word',
+      label: 'خروجی Word (.docx)',
       description: 'فایل قابل ویرایش (.docx) با سربرگ رسمی',
       icon: <Download className="h-3.5 w-3.5" />,
       tone: 'primary',
@@ -1152,11 +1150,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     },
     {
       id: 'excel',
-      label: 'خروجی Excel',
+      label: 'خروجی Excel (.xlsx)',
       description: 'فایل صفحه‌گسترده (.xlsx) برای تحلیل و بایگانی',
       icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
       tone: 'success',
       onClick: () => void handleExport('excel'),
+    },
+    {
+      id: 'pdf-preview',
+      label: 'پیش‌نمایش چاپ (A4)',
+      description: 'مشاهده برگه رسمی A4 پیش از چاپ',
+      icon: <Eye className="h-3.5 w-3.5" />,
+      onClick: () => void handleExport('pdf'),
+    },
+    {
+      id: 'landscape-print',
+      label: 'چاپ مستقیم (A4 افقی)',
+      description: 'چاپ مستقیم گزارش در قالب افقی منظم',
+      icon: <Printer className="h-3.5 w-3.5" />,
+      onClick: () => void handleLandscapePrint(),
     },
     {
       id: 'json',

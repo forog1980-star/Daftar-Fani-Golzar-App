@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Edit2, Eye, FileDown, Printer, Trash2 } from 'lucide-react';
+import { Edit2, Eye, FileDown, FileSpreadsheet, FileText, Printer, Trash2 } from 'lucide-react';
+import { exportToExcelXlsx, exportToWordDocx } from '../../utils/exportEngine';
 import { formatCurrencyWordsHelper, toPersianDigits } from '../../utils/format';
 import {
   formatTrackingMoney,
@@ -14,6 +15,8 @@ import {
   parseTrackingMoneyRial,
   printSingleTrackingRow,
 } from '../../utils/orgBudgetTrackingReportExporter';
+import { buildSingleBudgetTrackingRowExportPayload } from '../../utils/unifiedExportPayloads';
+import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 import { FloatingWindow } from '../layout/FloatingWindow';
 
 interface BudgetTrackingRowDetailModalProps {
@@ -36,7 +39,7 @@ export const BudgetTrackingRowDetailModal: React.FC<BudgetTrackingRowDetailModal
   onFeedback,
 }) => {
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [busy, setBusy] = useState<'print' | 'pdf' | null>(null);
+  const [busy, setBusy] = useState<'print' | 'pdf' | 'word' | 'excel' | null>(null);
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const printPreviewHtml = useMemo(
@@ -99,6 +102,68 @@ export const BudgetTrackingRowDetailModal: React.FC<BudgetTrackingRowDetailModal
     }
   };
 
+  const handleExportWord = async () => {
+    setBusy('word');
+    setLocalNotice(null);
+    try {
+      const payload = buildSingleBudgetTrackingRowExportPayload(sheet, row, rowIndex);
+      const codeSlug = row.projectCode || `row-${rowIndex + 1}`;
+      const outcome = await exportToWordDocx(payload, `کد-پروژه-${codeSlug}`);
+      if (outcome.ok) {
+        emitNotice({
+          type: 'ok',
+          text:
+            outcome.method === 'electron-disk' && outcome.savedPath
+              ? `فایل Word اختصاصی کد پروژه ذخیره شد: ${outcome.savedPath}`
+              : `فایل Word اختصاصی کد پروژه (${outcome.filename}) با موفقیت بارگیری شد.`,
+        });
+      } else if (!outcome.cancelled) {
+        emitNotice({
+          type: 'err',
+          text: outcome.error || 'تولید فایل Word اختصاصی کد پروژه ناموفق بود.',
+        });
+      }
+    } catch (err) {
+      emitNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'خطا در ساخت فایل Word.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    setBusy('excel');
+    setLocalNotice(null);
+    try {
+      const payload = buildSingleBudgetTrackingRowExportPayload(sheet, row, rowIndex);
+      const codeSlug = row.projectCode || `row-${rowIndex + 1}`;
+      const outcome = await exportToExcelXlsx(payload, `کد-پروژه-${codeSlug}`);
+      if (outcome.ok) {
+        emitNotice({
+          type: 'ok',
+          text:
+            outcome.method === 'electron-disk' && outcome.savedPath
+              ? `فایل Excel اختصاصی کد پروژه ذخیره شد: ${outcome.savedPath}`
+              : `فایل Excel اختصاصی کد پروژه (${outcome.filename}) با موفقیت بارگیری شد.`,
+        });
+      } else if (!outcome.cancelled) {
+        emitNotice({
+          type: 'err',
+          text: outcome.error || 'تولید فایل Excel اختصاصی کد پروژه ناموفق بود.',
+        });
+      }
+    } catch (err) {
+      emitNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'خطا در ساخت فایل Excel.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const formatMoneyBlock = (raw: string) => {
     const formatted = formatTrackingMoney(raw);
     if (!formatted) return { main: 'ثبت‌نشده', words: '' };
@@ -151,25 +216,50 @@ export const BudgetTrackingRowDetailModal: React.FC<BudgetTrackingRowDetailModal
               <span>{previewOpen ? 'بستن پیش‌نمایش' : 'پیش‌نمایش چاپ'}</span>
             </button>
 
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void handlePrint()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#2E524E] px-3 text-[11px] font-medium text-[#FFFFFF] hover:bg-[#223E3B] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              <span>{busy === 'print' ? 'در حال چاپ...' : 'پرینت این کد پروژه'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void handleDownloadPdf()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              <FileDown className="h-3.5 w-3.5" />
-              <span>{busy === 'pdf' ? 'در حال ساخت PDF...' : 'خروجی PDF'}</span>
-            </button>
+            <UnifiedReportExportMenu
+              label={busy ? 'در حال آماده‌سازی...' : 'خروجی کد پروژه'}
+              variant="primary"
+              size="sm"
+              align="left"
+              menuTitle="دریافت خروجی شناسنامه کد پروژه"
+              items={[
+                {
+                  id: 'tracking-row-pdf',
+                  label: 'خروجی PDF (.pdf)',
+                  description: 'فایل رسمی PDF شناسنامه این کد پروژه',
+                  icon: <FileDown className="h-3.5 w-3.5" />,
+                  tone: 'primary',
+                  disabled: busy !== null,
+                  onClick: () => void handleDownloadPdf(),
+                },
+                {
+                  id: 'tracking-row-word',
+                  label: 'خروجی Word (.docx)',
+                  description: 'فایل قابل ویرایش راست‌چین با فونت رسمی',
+                  icon: <FileText className="h-3.5 w-3.5" />,
+                  tone: 'primary',
+                  disabled: busy !== null,
+                  onClick: () => void handleExportWord(),
+                },
+                {
+                  id: 'tracking-row-excel',
+                  label: 'خروجی Excel (.xlsx)',
+                  description: 'جدول ساختاریافته مشخصات و ارقام مالی این کد',
+                  icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                  tone: 'success',
+                  disabled: busy !== null,
+                  onClick: () => void handleExportExcel(),
+                },
+                {
+                  id: 'tracking-row-print',
+                  label: 'پرینت مستقیم این کد پروژه',
+                  description: 'ارسال مستقیم برگه شناسنامه به چاپگر',
+                  icon: <Printer className="h-3.5 w-3.5" />,
+                  disabled: busy !== null,
+                  onClick: () => void handlePrint(),
+                },
+              ]}
+            />
 
             <button
               type="button"

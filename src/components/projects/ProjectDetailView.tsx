@@ -5,7 +5,9 @@ import {
   Download,
   Edit2,
   Eye,
+  FileDown,
   FilePlus2,
+  FileSpreadsheet,
   FileText,
   History,
   Image as ImageIcon,
@@ -55,7 +57,8 @@ import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
 import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
-import { exportToWordDocx } from '../../utils/exportEngine';
+import { exportToExcelXlsx, exportToPdfFile, exportToWordDocx } from '../../utils/exportEngine';
+import { buildProjectDossierExportPayload } from '../../utils/unifiedExportPayloads';
 import { saveBinaryFile } from '../../utils/platformBridge';
 import { getNeutralProjectImage } from '../../utils/officialAssets';
 import { JalaliDateInput } from '../common/JalaliDateInput';
@@ -718,56 +721,40 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     }
   };
 
-  const exportSingleProjectWord = async () => {
+  const exportSingleProject = async (format: 'word' | 'excel' | 'pdf') => {
     setExportFeedback(null);
-    const outcome = await exportToWordDocx(
-      {
-        title: `گزارش پرونده پروژه: ${project.title}`,
-        documentNumber: project.code,
-        date: todayIsoDate(),
-        letterhead: store.settings.letterhead,
-        summaryRows: [
-          { label: 'کد پروژه', value: project.code },
-          { label: 'نوع و وضعیت', value: `${project.type} — ${project.status}` },
-          { label: 'محل اجرا', value: project.location || '—' },
-          { label: 'معاونت متولی', value: project.responsibleDepartment || '—' },
-          { label: 'کارفرما / پیمانکار', value: `${project.client || '—'} / ${project.contractor || '—'}` },
-          { label: 'ناظر / مشاور / مسئول پیگیری', value: `${project.supervisorName || '—'} / ${project.consultantName || '—'} / ${project.followUpOwner || '—'}` },
-          { label: 'شماره قرارداد', value: project.contractNumber || '—' },
-          { label: 'مبلغ اولیه / اصلاح‌شده قرارداد (ریال)', value: `${formatProjectAmount(contractSummary.initialContractAmount)} / ${formatProjectAmount(contractSummary.modifiedContractAmount)}` },
-          { label: 'دستور ابلاغ مدیرعامل', value: `${project.ceoOrderNumber || '—'} (${formatJalaliDate(project.ceoOrderDate)})` },
-          { label: 'صورت‌وضعیت تأییدشده / پرداخت قطعی با سند (ریال)', value: `${formatProjectAmount(ledger.approvedPayableTotal)} / ${formatProjectAmount(ledger.confirmedPaidTotal)}` },
-          { label: 'مانده طلب قطعی پیمانکار (ریال)', value: formatProjectAmount(ledger.confirmedContractorPayableBalance) },
-        ],
-        headers: ['ردیف', 'مرحله اجرایی', 'وضعیت', 'درصد', 'تاریخ اتمام', 'توضیحات'],
-        rows: project.stages
-          .filter((s) => s.enabled)
-          .map((s, idx) => [
-            toPersianDigits(idx + 1),
-            s.title,
-            s.status,
-            s.progressPercent !== undefined ? `${toPersianDigits(s.progressPercent)}٪` : '—',
-            s.completedDate ? formatJalaliDate(s.completedDate) : '—',
-            s.notes || '—',
-          ]),
-        notes: project.description,
-      },
-      `project-${project.code}`
-    );
+    const payload = buildProjectDossierExportPayload({
+      project,
+      letterhead: store.settings.letterhead,
+      initialContractAmount: contractSummary.initialContractAmount,
+      modifiedContractAmount: contractSummary.modifiedContractAmount,
+      approvedPayableTotal: ledger.approvedPayableTotal,
+      confirmedPaidTotal: ledger.confirmedPaidTotal,
+      confirmedContractorPayableBalance: ledger.confirmedContractorPayableBalance,
+      formatProjectAmount,
+    });
+    const baseName = `project-${project.code}`;
+    const formatLabel = format === 'word' ? 'Word' : format === 'excel' ? 'Excel' : 'PDF';
+    const outcome =
+      format === 'word'
+        ? await exportToWordDocx(payload, baseName)
+        : format === 'excel'
+          ? await exportToExcelXlsx(payload, baseName)
+          : await exportToPdfFile(payload, baseName);
     if (outcome.cancelled) return;
     if (!outcome.ok) {
       setExportFeedback({
         kind: 'error',
-        message: outcome.error || 'خروجی Word پرونده پروژه ذخیره نشد.',
+        message: outcome.error || `خروجی ${formatLabel} پرونده پروژه ذخیره نشد.`,
       });
       return;
     }
-    if (outcome.savedPath) {
-      setExportFeedback({
-        kind: 'info',
-        message: `گزارش Word پروژه در مسیر ${outcome.savedPath} ذخیره شد.`,
-      });
-    }
+    setExportFeedback({
+      kind: 'info',
+      message: outcome.savedPath
+        ? `گزارش ${formatLabel} پروژه در مسیر ${outcome.savedPath} ذخیره شد.`
+        : `گزارش ${formatLabel} پروژه (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+    });
   };
 
   const correspondenceDocsCount = projectDocs.filter((d) =>
@@ -1098,16 +1085,42 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     icon: <Wallet className="h-3.5 w-3.5" />,
                     onClick: () => onNavigate('budget', { mode: 'drill' }),
                   },
-                  {
-                    id: 'project-word',
-                    label: 'خروجی Word پرونده',
-                    description: 'دریافت گزارش رسمی Word این پروژه',
-                    icon: <Download className="h-3.5 w-3.5" />,
-                    tone: 'primary',
-                    onClick: () => void exportSingleProjectWord(),
-                  },
                 ] as UnifiedExportMenuItem[]
               }
+            />
+
+            <UnifiedReportExportMenu
+              label="خروجی پرونده"
+              variant="secondary"
+              size="sm"
+              align="left"
+              menuTitle="دریافت گزارش پرونده پروژه"
+              items={[
+                {
+                  id: 'project-pdf',
+                  label: 'خروجی PDF (.pdf)',
+                  description: 'فایل رسمی PDF پرونده پروژه با سربرگ سازمانی',
+                  icon: <FileDown className="h-3.5 w-3.5" />,
+                  tone: 'primary',
+                  onClick: () => void exportSingleProject('pdf'),
+                },
+                {
+                  id: 'project-word',
+                  label: 'خروجی Word (.docx)',
+                  description: 'فایل قابل ویرایش راست‌چین با فونت رسمی',
+                  icon: <FileText className="h-3.5 w-3.5" />,
+                  tone: 'primary',
+                  onClick: () => void exportSingleProject('word'),
+                },
+                {
+                  id: 'project-excel',
+                  label: 'خروجی Excel (.xlsx)',
+                  description: 'جدول ساختاریافته مشخصات و مراحل اجرایی پروژه',
+                  icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                  tone: 'success',
+                  onClick: () => void exportSingleProject('excel'),
+                },
+              ]}
             />
 
             <button

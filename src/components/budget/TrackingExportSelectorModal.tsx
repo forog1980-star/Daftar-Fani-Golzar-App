@@ -5,12 +5,14 @@ import {
   Eye,
   FileDown,
   FileSpreadsheet,
+  FileText,
   ListChecks,
   PieChart,
   Printer,
   Square,
   Table2,
 } from 'lucide-react';
+import { exportToWordDocx } from '../../utils/exportEngine';
 import { toPersianDigits } from '../../utils/format';
 import { OrgBudgetTrackingSheet } from '../../utils/orgBudgetForms';
 import {
@@ -24,6 +26,7 @@ import {
   TrackingMetricKey,
   TrackingUnitScale,
 } from '../../utils/orgBudgetTrackingReportExporter';
+import { buildBudgetTrackingSheetExportPayload } from '../../utils/unifiedExportPayloads';
 import { FloatingWindow } from '../layout/FloatingWindow';
 
 interface TrackingExportSelectorModalProps {
@@ -43,7 +46,7 @@ export const TrackingExportSelectorModal: React.FC<TrackingExportSelectorModalPr
     DEFAULT_TRACKING_EXPORT_SELECTION
   );
   const [showPreview, setShowPreview] = useState(false);
-  const [busyAction, setBusyAction] = useState<'pdf' | 'print' | 'excel' | null>(null);
+  const [busyAction, setBusyAction] = useState<'pdf' | 'word' | 'print' | 'excel' | null>(null);
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const anySelected = hasAnyTrackingExportSection(selection);
@@ -102,6 +105,40 @@ export const TrackingExportSelectorModal: React.FC<TrackingExportSelectorModalPr
       emitNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'خطا در تولید فایل PDF.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    if (!anySelected) return;
+    setBusyAction('word');
+    setLocalNotice(null);
+    try {
+      const payload = buildBudgetTrackingSheetExportPayload(sheet, selection);
+      const outcome = await exportToWordDocx(
+        payload,
+        `پیگیری-بودجه-و-اجرا-${sheet.fiscalYear || 'جاری'}`
+      );
+      if (outcome.ok) {
+        emitNotice({
+          type: 'ok',
+          text:
+            outcome.method === 'electron-disk' && outcome.savedPath
+              ? `فایل Word کد پروژه‌های سال جاری ذخیره شد: ${outcome.savedPath}`
+              : `فایل Word کد پروژه‌های سال جاری (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+        });
+      } else if (!outcome.cancelled) {
+        emitNotice({
+          type: 'err',
+          text: outcome.error || 'تولید فایل Word ناموفق بود.',
+        });
+      }
+    } catch (err) {
+      emitNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'خطا در تولید فایل Word.',
       });
     } finally {
       setBusyAction(null);
@@ -195,7 +232,7 @@ export const TrackingExportSelectorModal: React.FC<TrackingExportSelectorModalPr
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] px-3.5 py-2.5 text-xs">
           <div className="text-[#243B5A] font-medium">
-            کدام بخش‌ها در خروجی چاپ / PDF قرار بگیرند؟ ({toPersianDigits(selectedCount)} بخش انتخاب‌شده)
+            کدام بخش‌ها در خروجی چاپ / PDF / Word قرار بگیرند؟ ({toPersianDigits(selectedCount)} بخش انتخاب‌شده)
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -367,6 +404,16 @@ export const TrackingExportSelectorModal: React.FC<TrackingExportSelectorModalPr
             >
               <FileDown className="h-3.5 w-3.5" />
               <span>{busyAction === 'pdf' ? 'در حال ساخت PDF...' : 'دانلود PDF تفکیکی'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!anySelected || busyAction !== null}
+              onClick={() => void handleDownloadWord()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#F5F8FC] px-3.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>{busyAction === 'word' ? 'در حال ساخت Word...' : 'خروجی Word'}</span>
             </button>
           </div>
 

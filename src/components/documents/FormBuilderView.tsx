@@ -5,6 +5,7 @@ import {
   Download,
   Edit2,
   Eye,
+  FileDown,
   FileSpreadsheet,
   FileText,
   FileUp,
@@ -58,6 +59,7 @@ import {
 import {
   exportToExcelXlsx,
   exportToJson,
+  exportToPdfFile,
   exportToPdfPrint,
   exportToWordDocx,
   ExportTablePayload,
@@ -933,9 +935,41 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                                 },
                               },
                               {
-                                id: 'pdf',
-                                label: 'چاپ / PDF رسمی',
-                                description: 'آماده‌سازی نسخه قابل چاپ و ذخیره PDF',
+                                id: 'pdf-file',
+                                label: 'خروجی PDF (.pdf)',
+                                description: 'ذخیره مستقیم فایل PDF رسمی فرم',
+                                icon: <FileDown className="h-3.5 w-3.5" />,
+                                tone: 'primary',
+                                onClick: async () => {
+                                  setImportError('');
+                                  const stmtDraft = getStatementDraftFromSubmission(sub);
+                                  const cumDraft = getCumulativeDraftFromSubmission(sub);
+                                  const outcome = stmtDraft
+                                    ? await exportOfficialStatementPdfFile(
+                                        stmtDraft,
+                                        `صورت-وضعیت-${sub.submissionNumber || sub.id}`,
+                                        store.settings.statementDefaults
+                                      )
+                                    : cumDraft
+                                      ? await exportCumulativeStatementPdfFile(
+                                          cumDraft,
+                                          `صورت-وضعیت-تجمیعی-${sub.submissionNumber || sub.id}`
+                                        )
+                                      : await exportToPdfFile(
+                                          buildSubmissionExportPayload(sub),
+                                          `form-${sub.submissionNumber || sub.id}`
+                                        );
+                                  if (!outcome.ok && !outcome.cancelled) {
+                                    setImportError(
+                                      outcome.error || 'خروجی PDF فرم ذخیره نشد.'
+                                    );
+                                  }
+                                },
+                              },
+                              {
+                                id: 'print-a4',
+                                label: 'چاپ مستقیم (A4)',
+                                description: 'ارسال مستقیم فرم به پنجره چاپ',
                                 icon: <Printer className="h-3.5 w-3.5" />,
                                 tone: 'default',
                                 onClick: async () => {
@@ -945,13 +979,13 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                                   const activeBlocks =
                                     sub.templateSnapshot?.blocks ?? tpl?.blocks ?? [];
                                   const outcome = stmtDraft
-                                    ? await exportOfficialStatementPdfFile(
+                                    ? await printOfficialStatementPdf(
                                         stmtDraft,
-                                        `صورت-وضعیت-${sub.submissionNumber || sub.id}`,
-                                        store.settings.statementDefaults
+                                        store.settings.statementDefaults,
+                                        `صورت-وضعیت-${sub.submissionNumber || sub.id}`
                                       )
                                     : cumDraft
-                                      ? await exportCumulativeStatementPdfFile(
+                                      ? await printCumulativeStatementPdf(
                                           cumDraft,
                                           `صورت-وضعیت-تجمیعی-${sub.submissionNumber || sub.id}`
                                         )
@@ -2968,83 +3002,109 @@ const FormFillerWindow: React.FC<{
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2DDD0] pt-4">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                setExportError('');
-                const fileSlug = `form-${submissionNumber || template.code}`;
-                const outcome = hasStructuredDocumentBlocks(activeTemplateBlocks)
-                  ? await exportOrderedFormWordDocx(
-                      template.title,
-                      activeTemplateBlocks,
+            <UnifiedReportExportMenu
+              label="خروجی فرم"
+              menuTitle="انتخاب قالب خروجی فرم"
+              variant="secondary"
+              size="sm"
+              align="right"
+              direction="up"
+              items={[
+                {
+                  id: 'filler-pdf',
+                  label: 'خروجی PDF (.pdf)',
+                  description: 'ذخیره مستقیم فایل PDF رسمی فرم',
+                  icon: <FileDown className="h-3.5 w-3.5" />,
+                  tone: 'primary',
+                  onClick: async () => {
+                    setExportError('');
+                    const outcome = await exportToPdfFile(
+                      buildLivePayload(),
+                      `form-${submissionNumber || template.code}`
+                    );
+                    if (!outcome.ok && !outcome.cancelled) {
+                      setExportError(outcome.error || 'خروجی PDF فرم ذخیره نشد.');
+                    }
+                  },
+                },
+                {
+                  id: 'filler-word',
+                  label: 'خروجی Word (.docx)',
+                  description: 'فایل قابل ویرایش راست‌چین با فونت رسمی',
+                  icon: <FileText className="h-3.5 w-3.5" />,
+                  tone: 'primary',
+                  onClick: async () => {
+                    setExportError('');
+                    const fileSlug = `form-${submissionNumber || template.code}`;
+                    const outcome = hasStructuredDocumentBlocks(activeTemplateBlocks)
+                      ? await exportOrderedFormWordDocx(
+                          template.title,
+                          activeTemplateBlocks,
+                          buildCurrentSubmission(),
+                          fileSlug
+                        )
+                      : await exportToWordDocx(buildLivePayload(), fileSlug);
+                    if (!outcome.ok && !outcome.cancelled) {
+                      setExportError(outcome.error || 'خروجی Word فرم ذخیره نشد.');
+                    }
+                  },
+                },
+                {
+                  id: 'filler-excel',
+                  label: 'خروجی Excel (.xlsx)',
+                  description: 'جدول ساختاریافته اکسل راست‌چین',
+                  icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                  tone: 'success',
+                  onClick: async () => {
+                    setExportError('');
+                    const outcome = await exportToExcelXlsx(
+                      buildLivePayload(),
+                      `form-${submissionNumber || template.code}`
+                    );
+                    if (!outcome.ok && !outcome.cancelled) {
+                      setExportError(outcome.error || 'خروجی Excel فرم ذخیره نشد.');
+                    }
+                  },
+                },
+                {
+                  id: 'filler-print',
+                  label: 'چاپ مستقیم (A4)',
+                  description: 'ارسال فرم به پنجره چاپ',
+                  icon: <Printer className="h-3.5 w-3.5" />,
+                  onClick: async () => {
+                    setExportError('');
+                    const fileSlug = `form-${submissionNumber || template.code}`;
+                    const outcome = hasStructuredDocumentBlocks(activeTemplateBlocks)
+                      ? await printOrderedFormPdf(
+                          template.title,
+                          activeTemplateBlocks,
+                          buildCurrentSubmission(),
+                          fileSlug
+                        )
+                      : await exportToPdfPrint(buildLivePayload());
+                    if (outcome && !outcome.ok && !outcome.cancelled) {
+                      setExportError(outcome.error || 'آماده‌سازی نسخه قابل چاپ ناموفق بود.');
+                    }
+                  },
+                },
+                {
+                  id: 'filler-json',
+                  label: 'خروجی JSON داده',
+                  description: 'ذخیره ساختار خام اطلاعات فرم',
+                  icon: <Download className="h-3.5 w-3.5" />,
+                  onClick: async () => {
+                    setExportError('');
+                    const outcome = await exportToJson(
                       buildCurrentSubmission(),
-                      fileSlug
-                    )
-                  : await exportToWordDocx(buildLivePayload(), fileSlug);
-                if (!outcome.ok && !outcome.cancelled) {
-                  setExportError(outcome.error || 'خروجی Word فرم ذخیره نشد.');
-                }
-              }}
-              className="inline-flex items-center gap-1 border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Word</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setExportError('');
-                const outcome = await exportToExcelXlsx(
-                  buildLivePayload(),
-                  `form-${submissionNumber || template.code}`
-                );
-                if (!outcome.ok && !outcome.cancelled) {
-                  setExportError(outcome.error || 'خروجی Excel فرم ذخیره نشد.');
-                }
-              }}
-              className="inline-flex items-center gap-1 border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#2D6A4F] hover:bg-[#F2F6EE] cursor-pointer"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              <span>Excel</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setExportError('');
-                const fileSlug = `form-${submissionNumber || template.code}`;
-                const outcome = hasStructuredDocumentBlocks(activeTemplateBlocks)
-                  ? await printOrderedFormPdf(
-                      template.title,
-                      activeTemplateBlocks,
-                      buildCurrentSubmission(),
-                      fileSlug
-                    )
-                  : await exportToPdfPrint(buildLivePayload());
-                if (outcome && !outcome.ok && !outcome.cancelled) {
-                  setExportError(outcome.error || 'آماده‌سازی نسخه قابل چاپ ناموفق بود.');
-                }
-              }}
-              className="inline-flex items-center gap-1 border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#5B6268] hover:bg-[#F3EFE6] cursor-pointer"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              <span>چاپ / PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setExportError('');
-                const outcome = await exportToJson(
-                  buildCurrentSubmission(),
-                  `form-${submissionNumber || template.code}`
-                );
-                if (!outcome.ok && !outcome.cancelled) {
-                  setExportError(outcome.error || 'خروجی JSON فرم ذخیره نشد.');
-                }
-              }}
-              className="border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#5B6268] hover:bg-[#F3EFE6] cursor-pointer"
-            >
-              JSON
-            </button>
+                      `form-${submissionNumber || template.code}`
+                    );
+                    if (!outcome.ok && !outcome.cancelled) {
+                      setExportError(outcome.error || 'خروجی JSON فرم ذخیره نشد.');
+                    }
+                  },
+                },
+              ]}
+            />
           </div>
 
           <div className="flex items-center gap-2">
@@ -3928,8 +3988,26 @@ const CumulativeStatementFormWindow: React.FC<{
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 py-1 text-[11.5px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
             >
-              <FileText className="h-3.5 w-3.5" />
+              <FileDown className="h-3.5 w-3.5" />
               <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setExportError('');
+                const payload = buildCumulativeStatementExcelPayload(
+                  draft,
+                  store.settings.letterhead
+                );
+                const outcome = await exportToExcelXlsx(payload, fileSlug);
+                if (!outcome.ok && !outcome.cancelled) {
+                  setExportError(outcome.error || 'خروجی Excel ذخیره نشد.');
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 py-1 text-[11.5px] font-medium text-[#2D6A4F] hover:bg-[#F2F6EE] cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>Excel</span>
             </button>
             <button
               type="button"

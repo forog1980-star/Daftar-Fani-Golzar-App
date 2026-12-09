@@ -26,7 +26,8 @@ import {
   todayJalaliFileStamp,
   toPersianDigits,
 } from '../../utils/format';
-import { exportToExcelXlsx } from '../../utils/exportEngine';
+import { exportToExcelXlsx, exportToWordDocx } from '../../utils/exportEngine';
+import { buildOfficeActivityExportPayload } from '../../utils/unifiedExportPayloads';
 import {
   buildOfficeActivityPrintHtml,
   buildOfficeActivityReport,
@@ -69,7 +70,7 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
     DEFAULT_OFFICE_ACTIVITY_EXPORT_SELECTION
   );
   const [showPreview, setShowPreview] = useState(false);
-  const [busy, setBusy] = useState<'print' | 'pdf' | 'excel' | null>(null);
+  const [busy, setBusy] = useState<'print' | 'pdf' | 'word' | 'excel' | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const reportData = useMemo(
@@ -163,32 +164,51 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
     }
   };
 
+  const handleExportWord = async () => {
+    setBusy('word');
+    setNotice(null);
+    try {
+      const payload = buildOfficeActivityExportPayload({
+        reportData,
+        letterhead,
+        reportNumber,
+      });
+      const outcome = await exportToWordDocx(
+        payload,
+        `office-activity-${period}-${todayJalaliFileStamp()}`
+      );
+      if (outcome.ok) {
+        setNotice({
+          type: 'ok',
+          text:
+            outcome.method === 'electron-disk' && outcome.savedPath
+              ? `فایل Word گزارش عملکرد دفتر فنی ذخیره شد: ${outcome.savedPath}`
+              : `فایل Word (${outcome.filename}) با موفقیت بارگیری شد.`,
+        });
+      } else if (!outcome.cancelled) {
+        setNotice({ type: 'err', text: outcome.error || 'خروجی Word ناموفق بود.' });
+      }
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'خطا در ساخت فایل Word.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleExportExcel = async () => {
     setBusy('excel');
     setNotice(null);
     try {
+      const payload = buildOfficeActivityExportPayload({
+        reportData,
+        letterhead,
+        reportNumber,
+      });
       const outcome = await exportToExcelXlsx(
-        {
-          title: `گزارش عملکرد دفتر فنی — ${reportData.periodLabel}`,
-          documentNumber: reportNumber,
-          date: todayIsoDate(),
-          letterhead,
-          summaryRows: [
-            { label: 'بازه گزارش', value: reportData.rangeLabel },
-            { label: 'کل نامه‌های ثبت‌شده', value: `${toPersianDigits(reportData.totalDocuments)} فقره` },
-            { label: 'نامه‌های ارسال‌شده (صادره)', value: `${toPersianDigits(reportData.sentDocuments.length)} فقره` },
-            { label: 'اقدامات ثبت و پیگیری‌شده', value: `${toPersianDigits(reportData.actionsInPeriod.length)} مورد` },
-            { label: 'پروژه‌های در دست اقدام', value: `${toPersianDigits(reportData.activeProjects.length)} پروژه` },
-          ],
-          headers: ['زمان', 'دسته فعالیت', 'عنوان / موضوع', 'جزئیات', 'وضعیت'],
-          rows: reportData.timelineRows.map((r) => [
-            r.displayDate,
-            r.category,
-            r.title,
-            r.detail || '—',
-            r.status,
-          ]),
-        },
+        payload,
         `office-activity-${period}-${todayJalaliFileStamp()}`
       );
       if (outcome.ok) {
@@ -272,7 +292,7 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
     },
     {
       id: 'pdf-export',
-      label: 'دانلود PDF تفکیکی',
+      label: 'خروجی PDF (.pdf)',
       description: 'ذخیره فایل PDF رسمی گزارش عملکرد دفتر',
       icon: <FileDown className="h-3.5 w-3.5" />,
       tone: 'primary',
@@ -280,8 +300,16 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
       onClick: () => void handleDownloadPdf(),
     },
     {
+      id: 'word-export',
+      label: 'خروجی Word (.docx)',
+      description: 'گزارش رسمی قابل ویرایش با سربرگ و جدول فعالیت‌ها',
+      icon: <FileText className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      onClick: () => void handleExportWord(),
+    },
+    {
       id: 'excel-export',
-      label: 'خروجی Excel',
+      label: 'خروجی Excel (.xlsx)',
       description: 'خلاصه آماری و ریز تاریخچه زمانی فعالیت‌ها',
       icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
       tone: 'success',
@@ -294,7 +322,9 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
       ? 'در حال چاپ...'
       : busy === 'pdf'
         ? 'در حال ساخت PDF...'
-        : 'در حال ساخت Excel...';
+        : busy === 'word'
+          ? 'در حال ساخت Word...'
+          : 'در حال ساخت Excel...';
 
   return (
     <div className="space-y-4">
@@ -887,15 +917,26 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => void handleExportExcel()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#3D6B59] bg-[#FFFFFF] px-3 text-xs font-medium text-[#2D6A4F] hover:bg-[#E7ECE6] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>{busy === 'excel' ? 'در حال ساخت Excel...' : 'خروجی Excel'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleExportWord()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>{busy === 'word' ? 'در حال ساخت Word...' : 'خروجی Word'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleExportExcel()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#3D6B59] bg-[#FFFFFF] px-3 text-xs font-medium text-[#2D6A4F] hover:bg-[#E7ECE6] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>{busy === 'excel' ? 'در حال ساخت Excel...' : 'خروجی Excel'}</span>
+                </button>
+              </div>
             </div>
 
             {showPreview && anySelected && (

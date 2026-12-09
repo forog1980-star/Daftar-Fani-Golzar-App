@@ -3,7 +3,9 @@ import {
   ArrowRight,
   Edit2,
   Eye,
+  FileDown,
   FileSpreadsheet,
+  FileText,
   FolderPlus,
   ListChecks,
   Plus,
@@ -15,8 +17,14 @@ import {
 } from 'lucide-react';
 import { AppStore } from '../../hooks/useAppStore';
 import { Project } from '../../types';
+import { exportToWordDocx } from '../../utils/exportEngine';
 import { formatGroupedNumericString, toPersianDigits } from '../../utils/format';
 import { exportOrgBudgetTrackingExcel } from '../../utils/orgBudgetExcelExporter';
+import {
+  DEFAULT_TRACKING_EXPORT_SELECTION,
+  exportSelectiveTrackingPdf,
+} from '../../utils/orgBudgetTrackingReportExporter';
+import { buildBudgetTrackingSheetExportPayload } from '../../utils/unifiedExportPayloads';
 import {
   createEmptyBudgetTrackingRow,
   createEmptyBudgetTrackingSheet,
@@ -36,6 +44,7 @@ import {
   normalizeTrackingPercent,
 } from '../../utils/orgBudgetForms';
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
+import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { BudgetBulkManagerModal } from './BudgetBulkManagerModal';
@@ -217,6 +226,52 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
       setFeedback({
         type: 'err',
         text: outcome.error || 'خروجی اکسل فرم پیگیری بودجه ناموفق بود.',
+      });
+    }
+  };
+
+  const handleExportWord = async () => {
+    setFeedback(null);
+    const payload = buildBudgetTrackingSheetExportPayload(
+      sheet,
+      DEFAULT_TRACKING_EXPORT_SELECTION,
+      store.settings.letterhead
+    );
+    const outcome = await exportToWordDocx(
+      payload,
+      `پیگیری-بودجه-و-اجرا-${sheet.fiscalYear || 'جدید'}`
+    );
+    if (outcome.ok) {
+      setFeedback({
+        type: 'ok',
+        text:
+          outcome.method === 'electron-disk' && outcome.savedPath
+            ? `فایل Word کد پروژه‌های سال جاری ذخیره شد: ${outcome.savedPath}`
+            : `فایل Word کد پروژه‌های سال جاری (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+      });
+    } else if (!outcome.cancelled) {
+      setFeedback({
+        type: 'err',
+        text: outcome.error || 'خروجی Word فرم پیگیری بودجه ناموفق بود.',
+      });
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setFeedback(null);
+    const outcome = await exportSelectiveTrackingPdf(sheet, DEFAULT_TRACKING_EXPORT_SELECTION);
+    if (outcome.ok) {
+      setFeedback({
+        type: 'ok',
+        text:
+          outcome.method === 'electron-disk' && outcome.savedPath
+            ? `فایل PDF کد پروژه‌های سال جاری ذخیره شد: ${outcome.savedPath}`
+            : `فایل PDF کد پروژه‌های سال جاری (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+      });
+    } else if (!outcome.cancelled) {
+      setFeedback({
+        type: 'err',
+        text: outcome.error || 'خروجی PDF فرم پیگیری بودجه ناموفق بود.',
       });
     }
   };
@@ -641,7 +696,7 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
         <div className="space-y-0.5">
           <div className="text-xs font-bold text-[#1D3250]">چاپ و خروجی تفکیکی کد پروژه‌های سال جاری</div>
           <div className="text-[11px] text-[#5B6573]">
-            می‌توانید انتخاب کنید فقط خلاصه و نمودارها، یا فقط جدول کامل، یا هر دو در خروجی چاپ و PDF قرار بگیرند.
+            امکان دریافت مستقیم فایل‌های PDF، Word و Excel یا انتخاب تفکیکی بخش‌ها و نمودارها برای چاپ و خروجی.
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -655,13 +710,47 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
               <span>بازگشت به صفحه بودجه</span>
             </button>
           )}
+          <UnifiedReportExportMenu
+            label="خروجی سریع"
+            variant="secondary"
+            size="sm"
+            align="left"
+            direction="up"
+            menuTitle="دریافت مستقیم خروجی کامل"
+            items={[
+              {
+                id: 'tracking-quick-pdf',
+                label: 'خروجی PDF (.pdf)',
+                description: 'نسخه کامل PDF شامل خلاصه، نمودارها و جدول ۱۶ ستونه',
+                icon: <FileDown className="h-3.5 w-3.5" />,
+                tone: 'primary',
+                onClick: () => void handleExportPdf(),
+              },
+              {
+                id: 'tracking-quick-word',
+                label: 'خروجی Word (.docx)',
+                description: 'سند راست‌چین قابل ویرایش فرم پیگیری بودجه',
+                icon: <FileText className="h-3.5 w-3.5" />,
+                tone: 'primary',
+                onClick: () => void handleExportWord(),
+              },
+              {
+                id: 'tracking-quick-excel',
+                label: 'خروجی Excel (.xlsx)',
+                description: 'جدول رسمی اکسل پیگیری بودجه و اجرا',
+                icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                tone: 'success',
+                onClick: () => void handleExportExcel(),
+              },
+            ]}
+          />
           <button
             type="button"
             onClick={() => setExportModalOpen(true)}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2E524E] bg-[#2E524E] px-4 text-xs font-medium text-[#FFFFFF] hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
           >
             <Printer className="h-3.5 w-3.5" />
-            <span>انتخاب بخش‌ها و چاپ / PDF</span>
+            <span>انتخاب بخش‌ها و خروجی (PDF / Word / Excel)</span>
           </button>
         </div>
       </div>

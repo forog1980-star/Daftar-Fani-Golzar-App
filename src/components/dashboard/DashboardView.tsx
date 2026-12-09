@@ -23,6 +23,7 @@ import {
   formatJalaliDateTime,
   isOverdue,
   isUpcomingDeadline,
+  todayJalaliFileStamp,
   toPersianDigits,
 } from '../../utils/format';
 import { ReportType } from '../reports/ReportsView';
@@ -32,6 +33,8 @@ import { D3AnalyticsOverview, ProjectStatusBucketKey } from './D3AnalyticsOvervi
 import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
 import { CollapsibleSection } from '../common/CollapsibleSection';
+import { SectionReportExportBar } from '../layout/SectionReportExportBar';
+import { buildDashboardExportPayload } from '../../utils/unifiedExportPayloads';
 import { resolveSmartDashboardActionTarget } from '../../utils/smartNavigationMemory';
 
 interface DashboardViewProps {
@@ -603,6 +606,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
       </footer>
+
+      {/* Unified Dashboard Report Export (Word, Excel, PDF) */}
+      <SectionReportExportBar
+        buildExport={() => ({
+          slug: `dashboard-report-${todayJalaliFileStamp()}`,
+          payload: buildDashboardExportPayload({
+            projects,
+            actions,
+            letterhead: settings.letterhead,
+            overallProgressPct,
+          }),
+        })}
+      />
     </div>
   );
 };

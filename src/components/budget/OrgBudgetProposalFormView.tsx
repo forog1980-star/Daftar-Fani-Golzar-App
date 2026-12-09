@@ -5,7 +5,9 @@ import {
   ClipboardList,
   Edit2,
   Eye,
+  FileDown,
   FileSpreadsheet,
+  FileText,
   FolderPlus,
   ListChecks,
   Plus,
@@ -24,8 +26,14 @@ import {
   sanitizeNumericInputString,
   toPersianDigits,
 } from '../../utils/format';
-import { exportSelectiveProposalExcel } from '../../utils/orgBudgetProposalMultiFormatExporter';
-import { DEFAULT_PROPOSAL_EXPORT_SELECTION } from '../../utils/orgBudgetProposalReportExporter';
+import {
+  exportSelectiveProposalExcel,
+  exportSelectiveProposalWord,
+} from '../../utils/orgBudgetProposalMultiFormatExporter';
+import {
+  DEFAULT_PROPOSAL_EXPORT_SELECTION,
+  exportSelectiveProposalPdf,
+} from '../../utils/orgBudgetProposalReportExporter';
 import {
   createEmptyBudgetProposalRow,
   createEmptyBudgetProposalSheet,
@@ -40,6 +48,7 @@ import {
   summarizeCostAnalysis,
   summarizeOperationalPlan,
 } from '../../utils/orgBudgetForms';
+import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { FloatingWindow } from '../layout/FloatingWindow';
@@ -221,20 +230,22 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
     });
   };
 
+  const buildFullProposalSelection = () => ({
+    ...DEFAULT_PROPOSAL_EXPORT_SELECTION,
+    includeSummaryKpis: true,
+    includeDonutChart: true,
+    includeCodeBreakdown: true,
+    includeBarChart: true,
+    includeProposalTable: true,
+    includeOperationalPlans: sheet.rows.some((r) => summarizeOperationalPlan(r.operationalPlan).hasContent),
+    includeCostAnalyses: sheet.rows.some((r) =>
+      summarizeCostAnalysis(r.costAnalysis, r.estimatedBudgetMillionRial).hasContent
+    ),
+  });
+
   const handleExportExcel = async () => {
     setFeedback(null);
-    const outcome = await exportSelectiveProposalExcel(sheet, {
-      ...DEFAULT_PROPOSAL_EXPORT_SELECTION,
-      includeSummaryKpis: true,
-      includeDonutChart: true,
-      includeCodeBreakdown: true,
-      includeBarChart: true,
-      includeProposalTable: true,
-      includeOperationalPlans: sheet.rows.some((r) => summarizeOperationalPlan(r.operationalPlan).hasContent),
-      includeCostAnalyses: sheet.rows.some((r) =>
-        summarizeCostAnalysis(r.costAnalysis, r.estimatedBudgetMillionRial).hasContent
-      ),
-    });
+    const outcome = await exportSelectiveProposalExcel(sheet, buildFullProposalSelection());
     if (outcome.ok) {
       setFeedback({
         type: 'ok',
@@ -247,6 +258,44 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
       setFeedback({
         type: 'err',
         text: outcome.error || 'خروجی اکسل فرم بودجه پیشنهادی ناموفق بود.',
+      });
+    }
+  };
+
+  const handleExportWord = async () => {
+    setFeedback(null);
+    const outcome = await exportSelectiveProposalWord(sheet, buildFullProposalSelection());
+    if (outcome.ok) {
+      setFeedback({
+        type: 'ok',
+        text:
+          outcome.method === 'electron-disk' && outcome.savedPath
+            ? `فایل Word کامل فرم بودجه پیشنهادی ذخیره شد: ${outcome.savedPath}`
+            : `فایل Word کامل فرم بودجه پیشنهادی (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+      });
+    } else if (!outcome.cancelled) {
+      setFeedback({
+        type: 'err',
+        text: outcome.error || 'خروجی Word فرم بودجه پیشنهادی ناموفق بود.',
+      });
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setFeedback(null);
+    const outcome = await exportSelectiveProposalPdf(sheet, buildFullProposalSelection());
+    if (outcome.ok) {
+      setFeedback({
+        type: 'ok',
+        text:
+          outcome.method === 'electron-disk' && outcome.savedPath
+            ? `فایل PDF کامل فرم بودجه پیشنهادی ذخیره شد: ${outcome.savedPath}`
+            : `فایل PDF کامل فرم بودجه پیشنهادی (${outcome.filename}) با موفقیت تولید و بارگیری شد.`,
+      });
+    } else if (!outcome.cancelled) {
+      setFeedback({
+        type: 'err',
+        text: outcome.error || 'خروجی PDF فرم بودجه پیشنهادی ناموفق بود.',
       });
     }
   };
@@ -806,14 +855,40 @@ export const OrgBudgetProposalFormView: React.FC<OrgBudgetProposalFormViewProps>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleExportExcel()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#2E524E]/40 bg-[#F2F7F5] px-3.5 text-xs font-semibold text-[#2E524E] transition-colors hover:bg-[#E3EFEA] cursor-pointer whitespace-nowrap"
-          >
-            <FileSpreadsheet className="h-4 w-4 shrink-0" />
-            <span>خروجی Excel کامل (با نمودارها)</span>
-          </button>
+          <UnifiedReportExportMenu
+            label="خروجی سریع"
+            variant="secondary"
+            size="sm"
+            align="left"
+            direction="up"
+            menuTitle="دریافت مستقیم خروجی کامل"
+            items={[
+              {
+                id: 'proposal-quick-pdf',
+                label: 'خروجی PDF (.pdf)',
+                description: 'فایل رسمی PDF شامل نمودارها و جدول ۲۰ ستونه',
+                icon: <FileDown className="h-3.5 w-3.5" />,
+                tone: 'primary',
+                onClick: () => void handleExportPdf(),
+              },
+              {
+                id: 'proposal-quick-word',
+                label: 'خروجی Word (.docx)',
+                description: 'سند راست‌چین قابل ویرایش بودجه پیشنهادی',
+                icon: <FileText className="h-3.5 w-3.5" />,
+                tone: 'primary',
+                onClick: () => void handleExportWord(),
+              },
+              {
+                id: 'proposal-quick-excel',
+                label: 'خروجی Excel (.xlsx)',
+                description: 'فایل اکسل کامل شامل نمودارها و جدول رسمی',
+                icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                tone: 'success',
+                onClick: () => void handleExportExcel(),
+              },
+            ]}
+          />
 
           <button
             type="button"

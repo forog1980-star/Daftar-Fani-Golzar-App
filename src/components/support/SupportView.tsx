@@ -8,7 +8,9 @@ import {
   ClipboardList,
   Download,
   ExternalLink,
+  FileDown,
   FileJson,
+  FileSpreadsheet,
   FileText,
   FolderOpen,
   HelpCircle,
@@ -35,7 +37,12 @@ import {
 import { DEFAULT_STATEMENT_SIGNATORY_DEFAULTS } from '../../utils/officialStatementForm';
 import { LOCAL_APP_VERSION, useAppUpdater } from '../../utils/appUpdater';
 import { createFullZipBackup, restoreFullZipBackup } from '../../utils/backupSync';
-import { exportToJson, exportToWordDocx } from '../../utils/exportEngine';
+import {
+  exportToExcelXlsx,
+  exportToJson,
+  exportToPdfFile,
+  exportToWordDocx,
+} from '../../utils/exportEngine';
 import {
   buildSystemDailyReportPayload,
   SYSTEM_CHANGE_LOG_ENTRIES,
@@ -628,7 +635,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
               }
               summary={
                 <span>
-                  ثبت گزارش فنی و مدیریتی امروز در نسخه {toPersianDigits(activeAppVersion)} و خروجی رسمی Word / JSON
+                  ثبت گزارش فنی و مدیریتی امروز در نسخه {toPersianDigits(activeAppVersion)} با خروجی رسمی Word، Excel، PDF و JSON
                 </span>
               }
               actionLabelCollapsed="مشاهده گزارش اقدامات"
@@ -651,6 +658,25 @@ export const SupportView: React.FC<SupportViewProps> = ({
                     align="left"
                     items={[
                       {
+                        id: 'pdf',
+                        label: 'دریافت گزارش PDF (.pdf)',
+                        description: 'نسخه رسمی آماده چاپ و اشتراک‌گذاری A4',
+                        icon: <FileDown className="h-3.5 w-3.5" />,
+                        tone: 'primary',
+                        onClick: async () => {
+                          const payload = buildSystemDailyReportPayload(store.settings.letterhead);
+                          const outcome = await exportToPdfFile(
+                            payload,
+                            'gozaresh-eghdamat-samane-1405-09-11'
+                          );
+                          if (outcome.ok) {
+                            setNotice('گزارش فنی و مدیریتی سامانه در قالب PDF ذخیره شد.');
+                          } else if (!outcome.cancelled) {
+                            setError(outcome.error || 'خروجی PDF گزارش ذخیره نشد.');
+                          }
+                        },
+                      },
+                      {
                         id: 'word',
                         label: 'دریافت گزارش Word (.docx)',
                         description: 'گزارش رسمی فنی و مدیریتی با سربرگ',
@@ -658,11 +684,34 @@ export const SupportView: React.FC<SupportViewProps> = ({
                         tone: 'primary',
                         onClick: async () => {
                           const payload = buildSystemDailyReportPayload(store.settings.letterhead);
-                          await exportToWordDocx(
+                          const outcome = await exportToWordDocx(
                             payload,
                             'gozaresh-eghdamat-samane-1405-09-11.docx'
                           );
-                          setNotice('گزارش فنی و مدیریتی سامانه در قالب Word ذخیره شد.');
+                          if (outcome.ok) {
+                            setNotice('گزارش فنی و مدیریتی سامانه در قالب Word ذخیره شد.');
+                          } else if (!outcome.cancelled) {
+                            setError(outcome.error || 'خروجی Word گزارش ذخیره نشد.');
+                          }
+                        },
+                      },
+                      {
+                        id: 'excel',
+                        label: 'دریافت گزارش Excel (.xlsx)',
+                        description: 'جدول ساختاریافته تغییرات و سوابق سامانه',
+                        icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                        tone: 'success',
+                        onClick: async () => {
+                          const payload = buildSystemDailyReportPayload(store.settings.letterhead);
+                          const outcome = await exportToExcelXlsx(
+                            payload,
+                            'gozaresh-eghdamat-samane-1405-09-11'
+                          );
+                          if (outcome.ok) {
+                            setNotice('گزارش فنی و مدیریتی سامانه در قالب Excel ذخیره شد.');
+                          } else if (!outcome.cancelled) {
+                            setError(outcome.error || 'خروجی Excel گزارش ذخیره نشد.');
+                          }
                         },
                       },
                       {
@@ -673,11 +722,15 @@ export const SupportView: React.FC<SupportViewProps> = ({
                         tone: 'default',
                         onClick: async () => {
                           const payload = buildSystemDailyReportPayload(store.settings.letterhead);
-                          await exportToJson(
+                          const outcome = await exportToJson(
                             payload,
                             'gozaresh-eghdamat-samane-1405-09-11.json'
                           );
-                          setNotice('گزارش فنی و مدیریتی سامانه در قالب JSON ذخیره شد.');
+                          if (outcome.ok) {
+                            setNotice('گزارش فنی و مدیریتی سامانه در قالب JSON ذخیره شد.');
+                          } else if (!outcome.cancelled) {
+                            setError(outcome.error || 'خروجی JSON گزارش ذخیره نشد.');
+                          }
                         },
                       },
                     ]}

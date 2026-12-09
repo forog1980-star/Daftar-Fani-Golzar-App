@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>دانلود مستقیم Recovery Point — ui-declutter-recovery-2026-12-09.tgz</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: Tahoma, system-ui, -apple-system, sans-serif;
+        background: #faf8f3;
+        color: #1d3250;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 680px;
+        background: #ffffff;
+        border: 1px solid #dfd8ca;
+        border-radius: 16px;
+        padding: 28px;
+        box-shadow: 0 8px 28px rgba(29, 50, 80, 0.08);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        color: #1d3250;
+      }
+      .subtitle {
+        margin: 0 0 20px;
+        font-size: 13px;
+        line-height: 1.8;
+        color: #566374;
+      }
+      .meta {
+        background: #faf8f3;
+        border: 1px solid #e6e0d4;
+        border-radius: 12px;
+        padding: 14px 16px;
+        margin-bottom: 20px;
+        font-size: 12.5px;
+        line-height: 1.9;
+      }
+      .meta-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        border-bottom: 1px dashed #e6e0d4;
+        padding: 4px 0;
+      }
+      .meta-row:last-child {
+        border-bottom: none;
+      }
+      .meta-label {
+        color: #566374;
+      }
+      code {
+        font-family: Consolas, Menlo, monospace;
+        direction: ltr;
+        unicode-bidi: isolate;
+        word-break: break-all;
+        font-size: 12px;
+        color: #1d3250;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      button {
+        border: none;
+        border-radius: 10px;
+        padding: 12px 20px;
+        font-size: 13.5px;
+        font-weight: 700;
+        cursor: pointer;
+        font-family: inherit;
+        transition: background 0.15s ease, opacity 0.15s ease;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      .btn-primary {
+        background: #1d3250;
+        color: #ffffff;
+      }
+      .btn-primary:hover:not(:disabled) {
+        background: #2a466e;
+      }
+      .btn-secondary {
+        background: #efeae0;
+        color: #1d3250;
+        border: 1px solid #d5c39e;
+      }
+      .btn-secondary:hover:not(:disabled) {
+        background: #e5dec9;
+      }
+      .status {
+        display: none;
+        border-radius: 10px;
+        padding: 12px 14px;
+        font-size: 12.5px;
+        line-height: 1.8;
+        margin-top: 12px;
+      }
+      .status.ok {
+        display: block;
+        background: #edf7f1;
+        border: 1px solid #b5dec6;
+        color: #1b5e3a;
+      }
+      .status.err {
+        display: block;
+        background: #fdf1f1;
+        border: 1px solid #e7baba;
+        color: #962d2d;
+      }
+      .status.info {
+        display: block;
+        background: #f2f6fb;
+        border: 1px solid #c7d6eb;
+        color: #1d3250;
+      }
+      .hint {
+        margin-top: 18px;
+        padding-top: 14px;
+        border-top: 1px solid #ece6da;
+        font-size: 12px;
+        color: #566374;
+        line-height: 1.85;
+      }
+      pre {
+        margin: 8px 0 0;
+        padding: 10px 12px;
+        background: #1d3250;
+        color: #faf8f3;
+        border-radius: 8px;
+        direction: ltr;
+        text-align: left;
+        overflow-x: auto;
+        font-size: 11.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>صفحه دانلود مستقیم Recovery Point</h1>
+      <p class="subtitle">
+        این صفحه مستقل، فایل باینری آرشیو را با احراز هویت نشست فعلی مرورگر دریافت می‌کند، پیش از ذخیره
+        اندازه دقیق، امضای باینری <code>gzip (1F 8B)</code> و هش <code>SHA-256</code> را کنترل کرده و
+        سپس به‌صورت فایل باینری واقعی (نه HTML و نه پیش‌نمایش متنی) دانلود می‌کند.
+      </p>
+
+      <section class="meta">
+        <div class="meta-row">
+          <span class="meta-label">نام فایل:</span>
+          <code>ui-declutter-recovery-2026-12-09.tgz</code>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">حجم مورد انتظار:</span>
+          <code>151048 bytes</code>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">SHA-256 مورد انتظار:</span>
+          <code>c5d165ed89b0c62644df6a5cf5d28ca5fdfd4122e53645a3f6559cc6fcd5a80b</code>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button id="btnDownloadArchive" class="btn-primary" type="button">
+          Download File (ui-declutter-recovery-2026-12-09.tgz)
+        </button>
+        <button id="btnDownloadSha" class="btn-secondary" type="button">
+          Download SHA-256 (.sha256.txt)
+        </button>
+      </div>
+
+      <div id="statusBox" class="status" role="status" aria-live="polite"></div>
+
+      <div class="hint">
+        پس از اتمام دانلود، می‌توانید در PowerShell ویندوز اصالت فایل را مجدداً کنترل کنید:
+        <pre>Get-FileHash .\ui-declutter-recovery-2026-12-09.tgz -Algorithm SHA256
+tar -tzf .\ui-declutter-recovery-2026-12-09.tgz</pre>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        const ARCHIVE_NAME = 'ui-declutter-recovery-2026-12-09.tgz';
+        const ARCHIVE_URL = './' + ARCHIVE_NAME;
+        const SHA_NAME = 'ui-declutter-recovery-2026-12-09.tgz.sha256.txt';
+        const SHA_URL = './' + SHA_NAME;
+        const EXPECTED_BYTES = 151048;
+        const EXPECTED_SHA256 =
+          'c5d165ed89b0c62644df6a5cf5d28ca5fdfd4122e53645a3f6559cc6fcd5a80b';
+
+        const statusBox = document.getElementById('statusBox');
+        const btnArchive = document.getElementById('btnDownloadArchive');
+        const btnSha = document.getElementById('btnDownloadSha');
+
+        function setStatus(kind, html) {
+          statusBox.className = 'status ' + kind;
+          statusBox.innerHTML = html;
+        }
+
+        function triggerBlobDownload(blob, filename) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.rel = 'noopener';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () {
+            URL.revokeObjectURL(url);
+          }, 15000);
+        }
+
+        async function sha256Hex(arrayBuffer) {
+          if (!window.crypto || !window.crypto.subtle) {
+            return null;
+          }
+          const digest = await window.crypto.subtle.digest('SHA-256', arrayBuffer);
+          const bytes = new Uint8Array(digest);
+          return Array.from(bytes, function (b) {
+            return b.toString(16).padStart(2, '0');
+          }).join('');
+        }
+
+        btnArchive.addEventListener('click', async function () {
+          btnArchive.disabled = true;
+          setStatus('info', 'در حال دریافت باینری فایل و کنترل امضای GZIP و SHA-256...');
+          try {
+            const res = await fetch(ARCHIVE_URL, {
+              method: 'GET',
+              credentials: 'include',
+              cache: 'no-store',
+            });
+            if (!res.ok) {
+              throw new Error('پاسخ HTTP نامعتبر بود: ' + res.status);
+            }
+            const buf = await res.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            const isGzipMagic = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+            const headHex = Array.from(bytes.slice(0, 4), function (b) {
+              return b.toString(16).padStart(2, '0');
+            }).join(' ');
+
+            if (!isGzipMagic) {
+              throw new Error(
+                'محتوای دریافتی آرشیو باینری GZIP نیست (بایت‌های آغازین: ' +
+                  headHex +
+                  '، حجم: ' +
+                  bytes.length +
+                  ' بایت).'
+              );
+            }
+
+            if (bytes.length !== EXPECTED_BYTES) {
+              throw new Error(
+                'حجم دریافتی (' +
+                  bytes.length +
+                  ' بایت) با حجم مورد انتظار (' +
+                  EXPECTED_BYTES +
+                  ' بایت) مطابقت ندارد.'
+              );
+            }
+
+            const actualSha = await sha256Hex(buf);
+            if (actualSha && actualSha !== EXPECTED_SHA256) {
+              throw new Error(
+                'هش SHA-256 دریافتی مطابقت ندارد: ' + actualSha
+              );
+            }
+
+            const binaryBlob = new Blob([buf], { type: 'application/octet-stream' });
+            triggerBlobDownload(binaryBlob, ARCHIVE_NAME);
+
+            setStatus(
+              'ok',
+              '<strong>تأیید و دانلود باینری آغاز شد.</strong><br/>' +
+                'نام فایل: <code>' + ARCHIVE_NAME + '</code><br/>' +
+                'حجم واقعی: <code>' + bytes.length + ' bytes</code> · بایت آغازین: <code>' + headHex + ' (GZIP)</code><br/>' +
+                'SHA-256 کنترل‌شده در مرورگر: <code>' + (actualSha || 'WebCrypto unavailable') + '</code>'
+            );
+          } catch (err) {
+            setStatus('err', '<strong>خطا در دریافت فایل:</strong> ' + (err && err.message ? err.message : String(err)));
+          } finally {
+            btnArchive.disabled = false;
+          }
+        });
+
+        btnSha.addEventListener('click', async function () {
+          btnSha.disabled = true;
+          try {
+            const res = await fetch(SHA_URL, {
+              method: 'GET',
+              credentials: 'include',
+              cache: 'no-store',
+            });
+            if (!res.ok) {
+              throw new Error('پاسخ HTTP نامعتبر بود: ' + res.status);
+            }
+            const text = await res.text();
+            if (!text.includes(EXPECTED_SHA256)) {
+              throw new Error('محتوای فایل SHA-256 معتبر نیست.');
+            }
+            const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+            triggerBlobDownload(blob, SHA_NAME);
+            setStatus('ok', 'فایل هش <code>' + SHA_NAME + '</code> با موفقیت دانلود شد.');
+          } catch (err) {
+            setStatus('err', '<strong>خطا در دریافت فایل هش:</strong> ' + (err && err.message ? err.message : String(err)));
+          } finally {
+            btnSha.disabled = false;
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

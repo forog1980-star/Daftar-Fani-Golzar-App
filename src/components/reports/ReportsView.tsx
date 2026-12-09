@@ -7,15 +7,16 @@ import {
   CheckSquare,
   ClipboardCheck,
   Download,
+  Eye,
   FileJson,
   FileSpreadsheet,
   FileText,
   FolderKanban,
   Image as ImageIcon,
   Lightbulb,
+  PenLine,
   Printer,
   Settings2,
-  SlidersHorizontal,
   Star,
   Table as TableIcon,
   Wallet,
@@ -49,8 +50,12 @@ import {
   SaveFileOutcome,
 } from '../../utils/platformBridge';
 import { FloatingWindow } from '../layout/FloatingWindow';
-import { SectionReportExportBar } from '../layout/SectionReportExportBar';
 import { SignatureBlockEditor } from '../documents/SignatureBlockEditor';
+import {
+  UnifiedExportMenuItem,
+  UnifiedReportExportMenu,
+} from '../common/UnifiedReportExportMenu';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 import { STATUS_COLORS } from '../dashboard/StatusDonutChart';
 import { StatusChartPanel } from '../dashboard/StatusChartPanel';
 import { getNeutralProjectImage } from '../../utils/officialAssets';
@@ -133,6 +138,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reportType, setReportType] = useState<ReportType>(initialReportType);
   const [displayMode, setDisplayMode] = useState<ReportDisplayMode>(initialDisplayMode);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [reportPreviewOpen, setReportPreviewOpen] = useState(false);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
 
   const reportWorkspaceRef = useRef<HTMLDivElement | null>(null);
@@ -149,11 +155,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const handleSelectReportType = (next: ReportType, openSettings = false) => {
     setReportType(next);
     onReportTypeChange?.(next);
+    setReportPreviewOpen(false);
     if (openSettings) {
       setSettingsModalOpen(true);
       return;
     }
-    // Smoothly scroll straight to the active report workspace so the user immediately sees the result
     setTimeout(() => {
       reportWorkspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
@@ -1027,6 +1033,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         reportOutcomeToNotice('Excel', outcome);
       } else if (format === 'pdf') {
         setSettingsModalOpen(false);
+        setReportPreviewOpen(false);
         setPrintPreviewOpen(true);
       } else {
         const outcome = await exportToJson(reportPayload, slug);
@@ -1093,6 +1100,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const activeCard = REPORT_CARDS.find((c) => c.key === reportType) ?? REPORT_CARDS[0];
+  const ActiveCardIcon = activeCard.icon;
 
   const cardCounts: Record<ReportType, string> = {
     projects: `${toPersianDigits(store.projects.length)} پروژه`,
@@ -1105,70 +1113,131 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     'single-project': selectedProject ? selectedProject.code : 'تک‌پروژه',
   };
 
+  const displayModeOptions: Array<{
+    key: ReportDisplayMode;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { key: 'table', label: 'جدولی', icon: TableIcon },
+    { key: 'narrative', label: 'متنی', icon: AlignRight },
+    { key: 'chart', label: 'نموداری', icon: BarChart3 },
+  ];
+
+  const activeDisplayModeLabel =
+    displayModeOptions.find((m) => m.key === displayMode)?.label ?? 'جدولی';
+
+  const exportMenuItems: UnifiedExportMenuItem[] = [
+    {
+      id: 'pdf-preview',
+      label: 'پیش‌نمایش چاپ و PDF',
+      description: 'مشاهده برگه رسمی A4 و ذخیره فایل PDF',
+      icon: <Printer className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      onClick: () => void handleExport('pdf'),
+    },
+    {
+      id: 'landscape-print',
+      label: 'خروجی چاپ (A4 افقی)',
+      description: 'چاپ مستقیم گزارش در قالب افقی منظم',
+      icon: <Printer className="h-3.5 w-3.5" />,
+      onClick: () => void handleLandscapePrint(),
+    },
+    {
+      id: 'word',
+      label: 'خروجی Word',
+      description: 'فایل قابل ویرایش (.docx) با سربرگ رسمی',
+      icon: <Download className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      onClick: () => void handleExport('word'),
+    },
+    {
+      id: 'excel',
+      label: 'خروجی Excel',
+      description: 'فایل صفحه‌گسترده (.xlsx) برای تحلیل و بایگانی',
+      icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+      tone: 'success',
+      onClick: () => void handleExport('excel'),
+    },
+    {
+      id: 'json',
+      label: 'خروجی JSON',
+      description: 'داده ساختاریافته برای پشتیبان‌گیری فنی',
+      icon: <FileJson className="h-3.5 w-3.5" />,
+      onClick: () => void handleExport('json'),
+    },
+  ];
+
   return (
-    <div className="animate-page-in mx-auto max-w-[1320px] space-y-5 px-3.5 py-4 sm:px-6">
-      {/* 1. Clean Interactive Report Cards (Click card -> scroll to report | Click gear -> open Settings & Export window) */}
-      <section aria-label="انتخاب نوع گزارش" className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <span className="text-xs font-semibold text-[#243B5A]">
-            انتخاب گزارش مورد نظر
-          </span>
+    <div className="animate-page-in mx-auto max-w-[1320px] space-y-4 px-3.5 py-4 sm:px-6">
+      {/* 1. Compact Report Selector */}
+      <section
+        aria-label="انتخاب نوع گزارش"
+        className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h1 className="text-sm font-bold text-[#1D3250]">مرکز گزارش‌گیری دفتر فنی</h1>
+            <span className="rounded-lg border border-[#E6E0D4] bg-[#F5F2EB] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#526071]">
+              {toPersianDigits(REPORT_CARDS.length)} گزارش
+            </span>
+          </div>
           {onOpenHelp && <SectionHelpLink sectionId="reports" onOpenHelp={onOpenHelp} />}
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          {REPORT_CARDS.map((card) => {
-            const active = reportType === card.key;
-            const Icon = card.icon;
-            return (
-              <div
-                key={card.key}
-                className={`relative flex flex-col rounded-2xl border transition-all ${
-                  active
-                    ? 'border-[#243B5A] bg-[#243B5A] text-[#FAF8F3] shadow-[0_6px_16px_rgba(29,50,80,0.16)]'
-                    : 'border-[#E2DDD2] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#F5F7FB]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => handleSelectReportType(card.key, false)}
-                  className="flex min-h-[82px] w-full flex-col items-center justify-center gap-1.5 px-3 pt-3.5 pb-2.5 text-center cursor-pointer"
-                >
-                  <Icon
-                    className={`h-5 w-5 shrink-0 ${
-                      active ? 'text-[#FAF8F3]' : 'text-[#354F73]'
-                    }`}
-                  />
-                  <span className="text-xs font-semibold leading-5">{card.title}</span>
-                  <span
-                    className={`text-[10px] tabular-nums ${
-                      active ? 'text-[#D6E0EC]' : 'text-[#788290]'
-                    }`}
-                  >
-                    {cardCounts[card.key]}
-                  </span>
-                </button>
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="flex-1 min-w-0">
+            <label htmlFor="report-type-selector" className="sr-only">
+              انتخاب گزارش مورد نظر
+            </label>
+            <select
+              id="report-type-selector"
+              value={reportType}
+              onChange={(e) => handleSelectReportType(e.target.value as ReportType, false)}
+              className="h-10 w-full rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3.5 text-xs sm:text-sm font-semibold text-[#1D3250] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none cursor-pointer"
+            >
+              {REPORT_CARDS.map((card) => (
+                <option key={card.key} value={card.key}>
+                  {card.title} ({cardCounts[card.key]})
+                </option>
+              ))}
+            </select>
+          </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleSelectReportType(card.key, true)}
-                  aria-label={`تنظیمات و خروجی ${card.title}`}
-                  title="تنظیمات و خروجی PDF / Excel / Word"
-                  className={`absolute top-2 left-2 inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-                    active
-                      ? 'border-[#FAF8F3]/25 bg-[#FAF8F3]/12 text-[#FAF8F3] hover:bg-[#FAF8F3]/25'
-                      : 'border-[#E6E2D8] bg-[#FAF8F3] text-[#5B6573] hover:border-[#243B5A] hover:text-[#243B5A]'
-                  }`}
-                >
-                  <SlidersHorizontal className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })}
+          {reportType === 'single-project' && (
+            <div className="sm:w-72 shrink-0">
+              <label htmlFor="single-project-selector" className="sr-only">
+                انتخاب پروژه
+              </label>
+              <select
+                id="single-project-selector"
+                value={selectedProject?.id ?? ''}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+                aria-label="انتخاب پروژه"
+                className="h-10 w-full rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none cursor-pointer"
+              >
+                {store.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {p.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {reportType === 'office-activity' && (
+            <button
+              type="button"
+              onClick={() => setSettingsModalOpen(true)}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+            >
+              <Settings2 className="h-3.5 w-3.5 shrink-0" />
+              <span>تنظیمات سربرگ</span>
+            </button>
+          )}
         </div>
       </section>
 
-      {/* 2. Active Report Workspace (Auto-scroll target when clicking any report card) */}
+      {/* 2. Active Report Workspace */}
       <div ref={reportWorkspaceRef} className="scroll-mt-20 space-y-4">
         {reportType === 'office-activity' ? (
           <OfficeActivityReportPanel
@@ -1177,366 +1246,420 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             reportNumber={reportNumber}
           />
         ) : (
-        <>
-        {/* Clean Controls Bar */}
-        <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-sm font-bold text-[#1D3250]">{activeCard.title}</h2>
-              {reportType === 'single-project' && (
-                <select
-                  value={selectedProject?.id ?? ''}
-                  onChange={(e) => setSelectedProjectId(e.target.value)}
-                  aria-label="انتخاب پروژه"
-                  className="h-9 max-w-[260px] rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3 text-xs text-[#263448] focus:border-[#243B5A] focus:outline-none"
+          <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E6E0D4] bg-[#FAF8F3] text-[#243B5A]">
+                  <ActiveCardIcon className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-[#1D3250]">{activeCard.title}</h2>
+                    <span className="rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[#243B5A]">
+                      {cardCounts[reportType]}
+                    </span>
+                    {store.hasSampleData && (
+                      <span className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-0.5 text-[11px] text-[#788290]">
+                        شامل داده‌های نمونه آزمایشی
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-[#5B6573] leading-6">
+                    {reportPayload.title}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#667282] tabular-nums">
+                    <span>قالب نمایش: {activeDisplayModeLabel}</span>
+                    <span>·</span>
+                    <span>شماره گزارش: {reportNumber}</span>
+                    <span>·</span>
+                    <span>
+                      امضاکنندگان: {toPersianDigits(signatures.length)} ردیف
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setReportPreviewOpen(true)}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs sm:text-sm font-medium text-[#FAF8F3] hover:bg-[#1D3250] transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {store.projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.title}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+                  <Eye className="h-4 w-4 shrink-0" />
+                  <span>مشاهده پیش‌نمایش گزارش</span>
+                </button>
 
-            {/* 3 Display Modes: Table / Narrative / Chart */}
-            <div className="grid w-full grid-cols-3 gap-1.5 sm:w-auto sm:flex sm:items-center">
-              {(
-                [
-                  { key: 'table', label: 'جدولی', icon: TableIcon },
-                  { key: 'narrative', label: 'متنی', icon: AlignRight },
-                  { key: 'chart', label: 'نموداری', icon: BarChart3 },
-                ] as Array<{
-                  key: ReportDisplayMode;
-                  label: string;
-                  icon: React.ComponentType<{ className?: string }>;
-                }>
-              ).map((mode) => {
-                const Icon = mode.icon;
-                return (
-                  <button
-                    key={mode.key}
-                    type="button"
-                    onClick={() => handleSelectDisplayMode(mode.key)}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      displayMode === mode.key
-                        ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
-                        : 'border border-[#E2DDD2] bg-[#FAF8F3] text-[#263448] hover:bg-[#E5EBF2]'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{mode.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                <button
+                  type="button"
+                  onClick={() => setSettingsModalOpen(true)}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3.5 text-xs sm:text-sm font-medium text-[#1D3250] hover:border-[#B99A62] hover:bg-[#FAF8F3] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Settings2 className="h-4 w-4 shrink-0" />
+                  <span>تنظیمات گزارش</span>
+                </button>
 
-          {/* Export Buttons + Settings Modal Trigger */}
-          <div className="flex flex-col gap-2.5 border-t border-[#EFECE4] pt-3.5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:flex sm:flex-wrap sm:items-center">
-              <button
-                type="button"
-                onClick={() => handleExport('word')}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span>خروجی Word</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleExport('excel')}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#3D6B59] bg-[#FFFFFF] px-3.5 text-xs font-medium text-[#3D6B59] hover:bg-[#E7ECE6] cursor-pointer whitespace-nowrap"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-                <span>خروجی Excel</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleLandscapePrint()}
-                title="چاپ مستقیم گزارش فعلی در قالب برگه منظم و افقی (A4 Landscape)"
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#E5EBF2] px-3.5 text-xs font-medium text-[#243B5A] hover:bg-[#D5E0EE] cursor-pointer whitespace-nowrap"
-              >
-                <Printer className="h-3.5 w-3.5 shrink-0" />
-                <span>خروجی چاپ</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleExport('pdf')}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3.5 text-xs font-medium text-[#263448] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-              >
-                <Printer className="h-3.5 w-3.5 shrink-0" />
-                <span>پیش‌نمایش / PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleExport('json')}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3.5 text-xs font-medium text-[#263448] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-              >
-                <FileJson className="h-3.5 w-3.5 shrink-0" />
-                <span>JSON</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSettingsModalOpen(true)}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] px-3.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-            >
-              <Settings2 className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {reportType === 'single-project'
-                  ? 'تنظیمات سربرگ، بخش‌ها و خروجی'
-                  : 'تنظیمات سربرگ و خروجی'}
-              </span>
-            </button>
-          </div>
-        </section>
-
-      {/* 3. Live Report Preview Sheet (Real Data Only) */}
-      <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-6 space-y-5">
-        {/* Formal Text-Only Letterhead Preview (No Logo Emblem on Standard Reports) */}
-        {(effectiveLetterhead.organizationName ||
-          effectiveLetterhead.unitName ||
-          effectiveLetterhead.showDateAndNumber) && (
-          <div className="border-b border-[#E2DDD2] pb-4 text-center">
-            {effectiveLetterhead.organizationName && (
-              <div className="text-base font-semibold text-[#243B5A]">
-                {effectiveLetterhead.organizationName}
-              </div>
-            )}
-            {effectiveLetterhead.unitName && (
-              <div className="text-sm text-[#354F73]">{effectiveLetterhead.unitName}</div>
-            )}
-            {effectiveLetterhead.subtitle && (
-              <div className="mt-0.5 text-xs text-[#788290]">{effectiveLetterhead.subtitle}</div>
-            )}
-            {effectiveLetterhead.showDateAndNumber && (
-              <div className="mt-3 flex justify-between text-xs tabular-nums text-[#788290]">
-                <span>تاریخ: {formatJalaliDate(todayIsoDate())}</span>
-                <span>شماره: {reportNumber}</span>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[#243B5A]">{reportPayload.title}</h3>
-          {store.hasSampleData && (
-            <span className="rounded-md border border-[#E2DDD2] bg-[#FAF8F3] px-2.5 py-0.5 text-[11px] text-[#788290]">
-              شامل داده‌های نمونه آزمایشی
-            </span>
-          )}
-        </div>
-
-        {/* Dedicated Project Image inside Single-Project Report Preview */}
-        {reportType === 'single-project' &&
-          selectedProject &&
-          singleSections.includeImagesAndAttachments && (
-            <div className="flex flex-col gap-3 rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3.5 sm:flex-row sm:items-center">
-              <div className="relative h-28 w-full shrink-0 overflow-hidden rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] sm:w-44">
-                <img
-                  src={
-                    selectedProjectImage
-                      ? selectedProjectImage.dataUrl
-                      : getNeutralProjectImage(selectedProject.id)
-                  }
-                  alt={
-                    selectedProjectImage
-                      ? selectedProject.title
-                      : `تصویر پیش‌فرض گلزار — ${selectedProject.title}`
-                  }
-                  className="h-full w-full object-cover"
+                <UnifiedReportExportMenu
+                  label="خروجی گزارش"
+                  items={exportMenuItems}
+                  variant="secondary"
+                  align="left"
+                  menuTitle={`خروجی — ${activeCard.title}`}
                 />
-                {!selectedProjectImage && (
-                  <div className="absolute inset-x-0 bottom-0 bg-[#1D3250]/75 px-2 py-1 text-[10px] text-[#FAF8F3] flex items-center gap-1">
-                    <ImageIcon className="h-3 w-3 shrink-0" />
-                    <span>تصویر پیش‌فرض گلزار</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F3] px-4 py-3 text-xs leading-6 text-[#5B6573]">
+              محتوای کامل گزارش رسمی، سربرگ، جدول یا نمودار و بخش امضاکنندگان هنگام انتخاب{' '}
+              <strong className="text-[#1D3250]">«مشاهده پیش‌نمایش گزارش»</strong> نمایش داده
+              می‌شود. برای ویرایش سربرگ، تغییر حالت نمایش یا افزودن امضاکنندگان از بخش{' '}
+              <strong className="text-[#1D3250]">«تنظیمات گزارش»</strong> استفاده کنید.
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* 3. On-Demand Full Report Preview Modal */}
+      {reportPreviewOpen && reportType !== 'office-activity' && (
+        <FloatingWindow
+          title={`پیش‌نمایش گزارش — ${activeCard.title}`}
+          onClose={() => setReportPreviewOpen(false)}
+          width={980}
+        >
+          <div className="space-y-4">
+            {/* Preview Toolbar: Display Mode Switcher + Settings + Print/Export */}
+            <div className="flex flex-col gap-3 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#243B5A]">
+                  تنظیمات نمایش گزارش:
+                </span>
+                <div className="inline-flex items-center gap-1">
+                  {displayModeOptions.map((mode) => {
+                    const Icon = mode.icon;
+                    return (
+                      <button
+                        key={mode.key}
+                        type="button"
+                        onClick={() => handleSelectDisplayMode(mode.key)}
+                        className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          displayMode === mode.key
+                            ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
+                            : 'border border-[#D7D2C6] bg-[#FFFFFF] text-[#263448] hover:bg-[#E5EBF2]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{mode.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportPreviewOpen(false);
+                    setSettingsModalOpen(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span>تنظیمات گزارش</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportPreviewOpen(false);
+                    setPrintPreviewOpen(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>نسخه چاپی A4 / PDF</span>
+                </button>
+                <UnifiedReportExportMenu
+                  label="خروجی گزارش"
+                  items={exportMenuItems}
+                  size="sm"
+                  variant="primary"
+                  align="left"
+                  menuTitle="دریافت فایل گزارش"
+                />
+              </div>
+            </div>
+
+            {/* Official Report Sheet */}
+            <div className="rounded-xl border border-[#E2DDD2] bg-[#FFFFFF] p-5 sm:p-6 space-y-5">
+              {(effectiveLetterhead.organizationName ||
+                effectiveLetterhead.unitName ||
+                effectiveLetterhead.showDateAndNumber) && (
+                <div className="border-b border-[#E2DDD2] pb-4 text-center">
+                  {effectiveLetterhead.organizationName && (
+                    <div className="text-base font-semibold text-[#243B5A]">
+                      {effectiveLetterhead.organizationName}
+                    </div>
+                  )}
+                  {effectiveLetterhead.unitName && (
+                    <div className="text-sm text-[#354F73]">{effectiveLetterhead.unitName}</div>
+                  )}
+                  {effectiveLetterhead.subtitle && (
+                    <div className="mt-0.5 text-xs text-[#788290]">
+                      {effectiveLetterhead.subtitle}
+                    </div>
+                  )}
+                  {effectiveLetterhead.showDateAndNumber && (
+                    <div className="mt-3 flex justify-between text-xs tabular-nums text-[#788290]">
+                      <span>تاریخ: {formatJalaliDate(todayIsoDate())}</span>
+                      <span>شماره: {reportNumber}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#243B5A]">{reportPayload.title}</h3>
+                {store.hasSampleData && (
+                  <span className="rounded-md border border-[#E2DDD2] bg-[#FAF8F3] px-2.5 py-0.5 text-[11px] text-[#788290]">
+                    شامل داده‌های نمونه آزمایشی
+                  </span>
+                )}
+              </div>
+
+              {/* Dedicated Project Image inside Single-Project Report Preview */}
+              {reportType === 'single-project' &&
+                selectedProject &&
+                singleSections.includeImagesAndAttachments && (
+                  <div className="flex flex-col gap-3 rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3.5 sm:flex-row sm:items-center">
+                    <div className="relative h-28 w-full shrink-0 overflow-hidden rounded-lg border border-[#E2DDD2] bg-[#FFFFFF] sm:w-44">
+                      <img
+                        src={
+                          selectedProjectImage
+                            ? selectedProjectImage.dataUrl
+                            : getNeutralProjectImage(selectedProject.id)
+                        }
+                        alt={
+                          selectedProjectImage
+                            ? selectedProject.title
+                            : `تصویر پیش‌فرض گلزار — ${selectedProject.title}`
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                      {!selectedProjectImage && (
+                        <div className="absolute inset-x-0 bottom-0 bg-[#1D3250]/75 px-2 py-1 text-[10px] text-[#FAF8F3] flex items-center gap-1">
+                          <ImageIcon className="h-3 w-3 shrink-0" />
+                          <span>تصویر پیش‌فرض گلزار</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-xs leading-6 text-[#5B6573]">
+                      <div className="font-semibold text-[#243B5A]">
+                        تصویر و پیوست‌های پرونده «{selectedProject.title}»
+                      </div>
+                      <div>
+                        تصویر اختصاصی:{' '}
+                        {selectedProjectImage
+                          ? 'ثبت شده در پرونده پروژه'
+                          : 'ثبت نشده (تصویر پیش‌فرض گلزار نمایش داده می‌شود)'}
+                      </div>
+                      <div>
+                        تعداد پیوست‌های فایل محلی:{' '}
+                        {toPersianDigits(selectedProjectAttachments.length)} فایل
+                      </div>
+                    </div>
                   </div>
                 )}
-              </div>
-              <div className="text-xs leading-6 text-[#5B6573]">
-                <div className="font-semibold text-[#243B5A]">
-                  تصویر و پیوست‌های پرونده «{selectedProject.title}»
-                </div>
-                <div>
-                  تصویر اختصاصی:{' '}
-                  {selectedProjectImage
-                    ? 'ثبت شده در پرونده پروژه'
-                    : 'ثبت نشده (تصویر پیش‌فرض گلزار نمایش داده می‌شود)'}
-                </div>
-                <div>
-                  تعداد پیوست‌های فایل محلی: {toPersianDigits(selectedProjectAttachments.length)}{' '}
-                  فایل
-                </div>
-              </div>
-            </div>
-          )}
 
-        {/* Summary KPI Strip */}
-        {reportPayload.summaryRows && reportPayload.summaryRows.length > 0 && (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {reportPayload.summaryRows.map((s) => (
-              <div
-                key={s.label}
-                className="rounded-lg border border-[#E8E5DE] bg-[#F2EEE6]/70 px-3.5 py-2.5"
-              >
-                <div className="text-[11px] text-[#5B6573]">{s.label}</div>
-                <div className="mt-0.5 text-xs font-semibold tabular-nums text-[#243B5A]">
-                  {s.value}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Display Mode 1: Narrative Report */}
-        {displayMode === 'narrative' && (
-          <div className="space-y-3 rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-5 text-sm leading-8 text-[#263448]">
-            {narrativeParagraphs.map((para, idx) => (
-              <p key={idx}>{para}</p>
-            ))}
-            {reportPayload.notes && (
-              <p className="border-t border-[#E2DDD2] pt-3 text-xs leading-7 text-[#5B6573]">
-                <strong>توضیحات تکمیلی پرونده:</strong> {reportPayload.notes}
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Display Mode 2: Tabular Report */}
-        {displayMode === 'table' && (
-          <div className="overflow-x-auto rounded-lg border border-[#E2DDD2]">
-            <table className="w-full text-right text-xs">
-              <thead>
-                <tr className="border-b border-[#E2DDD2] bg-[#F2EEE6] text-[#243B5A]">
-                  {reportPayload.headers.map((h) => (
-                    <th key={h} className="px-3 py-2.5 font-semibold whitespace-nowrap">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E8E5DE]">
-                {reportPayload.rows.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={Math.max(1, reportPayload.headers.length)}
-                      className="p-6 text-center text-[#788290]"
+              {/* Summary KPI Strip */}
+              {reportPayload.summaryRows && reportPayload.summaryRows.length > 0 && (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {reportPayload.summaryRows.map((s) => (
+                    <div
+                      key={s.label}
+                      className="rounded-lg border border-[#E8E5DE] bg-[#F2EEE6]/70 px-3.5 py-2.5"
                     >
-                      داده‌ای برای نمایش در این گزارش وجود ندارد.
-                    </td>
-                  </tr>
-                ) : (
-                  reportPayload.rows.map((r, i) => (
-                    <tr key={i} className="hover:bg-[#FAF8F3]">
-                      {r.map((cell, ci) => (
-                        <td key={ci} className="px-3 py-2.5 text-[#263448]">
-                          {cell}
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Display Mode 3: Chart Report (Real SVG/Bar Charts from IndexedDB) */}
-        {displayMode === 'chart' && (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {reportType === 'projects' && (
-              <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-5 lg:col-span-5">
-                <StatusChartPanel
-                  title="توزیع وضعیت پروژه‌ها"
-                  segments={donutSegments}
-                  total={store.projects.length}
-                  selectedStatus="همه"
-                  onSelectStatus={() => {}}
-                  interactive={false}
-                />
-              </div>
-            )}
-
-            <div
-              className={`rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-5 space-y-3 ${
-                reportType === 'projects' ? 'lg:col-span-7' : 'lg:col-span-12'
-              }`}
-            >
-              <div className="text-xs font-semibold text-[#243B5A]">
-                {reportType === 'projects'
-                  ? 'پیشرفت فیزیکی هر پروژه (نمودار میله‌ای)'
-                  : reportType === 'budget' || reportType === 'proposals'
-                    ? 'نمودار مقایسه‌ای بر مبنای داده‌های واقعی دستگاه (مبالغ به ریال)'
-                    : 'نمودار مقایسه‌ای بر مبنای داده‌های واقعی دستگاه'}
-              </div>
-              {barChartItems.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[#788290]">
-                  داده‌ای برای ترسیم نمودار وجود ندارد.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {barChartItems.map((item, idx) => (
-                    <div key={`${item.label}-${idx}`} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate font-medium text-[#263448]">{item.label}</span>
-                        <span className="shrink-0 tabular-nums text-[#354F73]">{item.display}</span>
-                      </div>
-                      <div className="h-3 w-full overflow-hidden rounded-md bg-[#E8E5DE]">
-                        <div
-                          className="h-full rounded-md transition-all duration-300"
-                          style={{
-                            width: `${Math.max(item.pct > 0 ? 3 : 0, Math.min(100, item.pct))}%`,
-                            backgroundColor: item.color ?? '#243B5A',
-                          }}
-                        />
+                      <div className="text-[11px] text-[#5B6573]">{s.label}</div>
+                      <div className="mt-0.5 text-xs font-semibold tabular-nums text-[#243B5A]">
+                        {s.value}
                       </div>
                     </div>
                   ))}
                 </div>
               )}
+
+              {/* Display Mode 1: Narrative Report */}
+              {displayMode === 'narrative' && (
+                <div className="space-y-3 rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-5 text-sm leading-8 text-[#263448]">
+                  {narrativeParagraphs.map((para, idx) => (
+                    <p key={idx}>{para}</p>
+                  ))}
+                  {reportPayload.notes && (
+                    <p className="border-t border-[#E2DDD2] pt-3 text-xs leading-7 text-[#5B6573]">
+                      <strong>توضیحات تکمیلی پرونده:</strong> {reportPayload.notes}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Display Mode 2: Tabular Report */}
+              {displayMode === 'table' && (
+                <div className="overflow-x-auto rounded-lg border border-[#E2DDD2]">
+                  <table className="w-full text-right text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E2DDD2] bg-[#F2EEE6] text-[#243B5A]">
+                        {reportPayload.headers.map((h) => (
+                          <th key={h} className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E8E5DE]">
+                      {reportPayload.rows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={Math.max(1, reportPayload.headers.length)}
+                            className="p-6 text-center text-[#788290]"
+                          >
+                            داده‌ای برای نمایش در این گزارش وجود ندارد.
+                          </td>
+                        </tr>
+                      ) : (
+                        reportPayload.rows.map((r, i) => (
+                          <tr key={i} className="hover:bg-[#FAF8F3]">
+                            {r.map((cell, ci) => (
+                              <td key={ci} className="px-3 py-2.5 text-[#263448]">
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Display Mode 3: Chart Report */}
+              {displayMode === 'chart' && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  {reportType === 'projects' && (
+                    <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-5 lg:col-span-5">
+                      <StatusChartPanel
+                        title="توزیع وضعیت پروژه‌ها"
+                        segments={donutSegments}
+                        total={store.projects.length}
+                        selectedStatus="همه"
+                        onSelectStatus={() => {}}
+                        interactive={false}
+                      />
+                    </div>
+                  )}
+
+                  <div
+                    className={`rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-5 space-y-3 ${
+                      reportType === 'projects' ? 'lg:col-span-7' : 'lg:col-span-12'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-[#243B5A]">
+                      {reportType === 'projects'
+                        ? 'پیشرفت فیزیکی هر پروژه (نمودار میله‌ای)'
+                        : reportType === 'budget' || reportType === 'proposals'
+                          ? 'نمودار مقایسه‌ای بر مبنای داده‌های واقعی دستگاه (مبالغ به ریال)'
+                          : 'نمودار مقایسه‌ای بر مبنای داده‌های واقعی دستگاه'}
+                    </div>
+                    {barChartItems.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-[#788290]">
+                        داده‌ای برای ترسیم نمودار وجود ندارد.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {barChartItems.map((item, idx) => (
+                          <div key={`${item.label}-${idx}`} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate font-medium text-[#263448]">
+                                {item.label}
+                              </span>
+                              <span className="shrink-0 tabular-nums text-[#354F73]">
+                                {item.display}
+                              </span>
+                            </div>
+                            <div className="h-3 w-full overflow-hidden rounded-md bg-[#E8E5DE]">
+                              <div
+                                className="h-full rounded-md transition-all duration-300"
+                                style={{
+                                  width: `${Math.max(item.pct > 0 ? 3 : 0, Math.min(100, item.pct))}%`,
+                                  backgroundColor: item.color ?? '#243B5A',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Signatories Collapsible Block inside Preview */}
+              {effectiveLetterhead.showSignaturesFooter && (
+                <CollapsibleSection
+                  title="امضاکنندگان گزارش"
+                  subtitle="افزودن، ویرایش یا حذف ردیف‌های امضا در ذیل گزارش رسمی"
+                  summary={`${toPersianDigits(signatures.length)} ردیف`}
+                  icon={<PenLine className="h-4 w-4" />}
+                  defaultOpen={signatures.length > 0}
+                  tone="subtle"
+                >
+                  <SignatureBlockEditor
+                    signatures={signatures}
+                    people={store.people}
+                    onChange={setSignatures}
+                  />
+                </CollapsibleSection>
+              )}
             </div>
           </div>
-        )}
-
-        {/* Signatures Block */}
-        {effectiveLetterhead.showSignaturesFooter && (
-          <SignatureBlockEditor
-            signatures={signatures}
-            people={store.people}
-            onChange={setSignatures}
-          />
-        )}
-      </section>
-        </>
-        )}
-      </div>
-
-      {/* Bottom Page Section: Standardized Word & Excel Report Export */}
-      {reportType !== 'office-activity' && (
-        <SectionReportExportBar
-          buildExport={() => ({
-            slug: `report-${reportType}-${todayJalaliFileStamp()}`,
-            payload: {
-              ...reportPayload,
-              narrativeParagraphs:
-                reportPayload.narrativeParagraphs && reportPayload.narrativeParagraphs.length > 0
-                  ? reportPayload.narrativeParagraphs
-                  : narrativeParagraphs,
-            },
-          })}
-        />
+        </FloatingWindow>
       )}
 
-      {/* Report Settings & Export Floating Window */}
+      {/* 4. Centralized Report Settings Modal (Display Mode, Sections, Letterhead, Signatories) */}
       {settingsModalOpen && (
         <FloatingWindow
-          title={`تنظیمات و خروجی — ${activeCard.title}`}
+          title={`تنظیمات گزارش — ${activeCard.title}`}
           onClose={() => setSettingsModalOpen(false)}
-          width={680}
+          width={740}
         >
           <div className="space-y-4">
+            {reportType !== 'office-activity' && (
+              <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-4 space-y-2.5">
+                <div className="text-xs font-semibold text-[#243B5A]">
+                  تنظیمات نمایش گزارش
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {displayModeOptions.map((mode) => {
+                    const Icon = mode.icon;
+                    return (
+                      <button
+                        key={mode.key}
+                        type="button"
+                        onClick={() => handleSelectDisplayMode(mode.key)}
+                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          displayMode === mode.key
+                            ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
+                            : 'border border-[#D7D2C6] bg-[#FFFFFF] text-[#263448] hover:bg-[#E5EBF2]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{mode.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {reportType === 'single-project' && (
               <div className="space-y-3 rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-4">
                 <div>
@@ -1591,7 +1714,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             )}
 
             <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-4 space-y-3">
-              <div className="text-xs font-semibold text-[#243B5A]">سربرگ و مشخصات گزارش</div>
+              <div className="text-xs font-semibold text-[#243B5A]">سربرگ و مشخصات گزارش رسمی</div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-[11px] text-[#5B6573]">عنوان سازمانی سربرگ</label>
@@ -1632,73 +1755,84 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   />
                 </div>
               </div>
+
+              {reportType !== 'single-project' && (
+                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#263448]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={letterhead.showDateAndNumber}
+                      onChange={(e) =>
+                        setLetterhead((l) => ({ ...l, showDateAndNumber: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-[#243B5A]"
+                    />
+                    <span>نمایش تاریخ و شماره در سربرگ</span>
+                  </label>
+                  {reportType !== 'office-activity' && (
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={letterhead.showSignaturesFooter}
+                        onChange={(e) =>
+                          setLetterhead((l) => ({ ...l, showSignaturesFooter: e.target.checked }))
+                        }
+                        className="h-4 w-4 accent-[#243B5A]"
+                      />
+                      <span>نمایش بخش امضاکنندگان در ذیل گزارش</span>
+                    </label>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 space-y-2.5">
-              <div className="text-xs font-semibold text-[#243B5A]">دریافت خروجی فوری</div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsModalOpen(false);
-                    void handleLandscapePrint();
-                  }}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>خروجی چاپ</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('pdf')}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] hover:border-[#243B5A] cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>پیش‌نمایش PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('word')}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Word</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('excel')}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#3D6B59] bg-[#FFFFFF] px-3 text-xs font-medium text-[#3D6B59] hover:bg-[#E7ECE6] cursor-pointer"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
-                  <span>Excel</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('json')}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] hover:border-[#243B5A] cursor-pointer"
-                >
-                  <FileJson className="h-3.5 w-3.5" />
-                  <span>JSON</span>
-                </button>
+            {reportType !== 'office-activity' && effectiveLetterhead.showSignaturesFooter && (
+              <div className="rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 space-y-2">
+                <SignatureBlockEditor
+                  signatures={signatures}
+                  people={store.people}
+                  onChange={setSignatures}
+                />
               </div>
-            </div>
+            )}
 
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsModalOpen(false);
-                  setTimeout(() => {
-                    reportWorkspaceRef.current?.scrollIntoView({
-                      behavior: 'smooth',
-                      block: 'start',
-                    });
-                  }, 60);
-                }}
-                className="rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-4 py-2 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-              >
-                اعمال و مشاهده پیش‌نمایش گزارش
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EFECE4] pt-3">
+              <div>
+                {reportType !== 'office-activity' && (
+                  <UnifiedReportExportMenu
+                    label="خروجی گزارش"
+                    items={exportMenuItems}
+                    variant="secondary"
+                    size="sm"
+                    align="right"
+                    direction="up"
+                    menuTitle="دریافت فایل گزارش"
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsModalOpen(false)}
+                  className="rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#5B6573] hover:bg-[#FAF8F3] cursor-pointer"
+                >
+                  بستن
+                </button>
+                {reportType !== 'office-activity' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsModalOpen(false);
+                      setReportPreviewOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] cursor-pointer"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>اعمال و مشاهده پیش‌نمایش گزارش</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </FloatingWindow>

@@ -16,6 +16,7 @@ import {
   Printer,
   Send,
   Square,
+  X,
 } from 'lucide-react';
 import { AppStore } from '../../hooks/useAppStore';
 import { LetterheadConfig } from '../../types';
@@ -37,6 +38,11 @@ import {
   printOfficeActivityReport,
 } from '../../utils/officeActivityReport';
 import { FloatingWindow } from '../layout/FloatingWindow';
+import {
+  UnifiedExportMenuItem,
+  UnifiedReportExportMenu,
+} from '../common/UnifiedReportExportMenu';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 
 interface OfficeActivityReportPanelProps {
   store: AppStore;
@@ -247,9 +253,52 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
     },
   ];
 
+  const officeExportMenuItems: UnifiedExportMenuItem[] = [
+    {
+      id: 'selective-preview',
+      label: 'انتخاب بخش‌ها و پیش‌نمایش چاپ',
+      description: 'تعیین بخش‌های دلخواه و مشاهده پیش‌نمایش A4',
+      icon: <Eye className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      onClick: () => setExportModalOpen(true),
+    },
+    {
+      id: 'direct-print',
+      label: 'چاپ مستقیم گزارش',
+      description: 'چاپ فوری با بخش‌های انتخاب‌شده فعلی',
+      icon: <Printer className="h-3.5 w-3.5" />,
+      disabled: !anySelected,
+      onClick: () => void handlePrint(),
+    },
+    {
+      id: 'pdf-export',
+      label: 'دانلود PDF تفکیکی',
+      description: 'ذخیره فایل PDF رسمی گزارش عملکرد دفتر',
+      icon: <FileDown className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      disabled: !anySelected,
+      onClick: () => void handleDownloadPdf(),
+    },
+    {
+      id: 'excel-export',
+      label: 'خروجی Excel',
+      description: 'خلاصه آماری و ریز تاریخچه زمانی فعالیت‌ها',
+      icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+      tone: 'success',
+      onClick: () => void handleExportExcel(),
+    },
+  ];
+
+  const busyLabel =
+    busy === 'print'
+      ? 'در حال چاپ...'
+      : busy === 'pdf'
+        ? 'در حال ساخت PDF...'
+        : 'در حال ساخت Excel...';
+
   return (
     <div className="space-y-4">
-      {/* Period Selector & Direct Selective Print/Export Bar */}
+      {/* Period Selector & Unified Export Bar */}
       <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-5 space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-1">
@@ -260,18 +309,20 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
               </h2>
             </div>
             <p className="text-xs text-[#5B6573]">
-              نمای جامع نامه‌های ثبت‌شده و ارسال‌شده، اقدامات مهم انجام‌شده، تاریخچه زمانی کارها و پروژه‌های در دست اقدام
+              خلاصه آماری مکاتبات، اقدامات مهم و پروژه‌های فعال؛ جزئیات نمودارها، جداول و تاریخچه در بخش‌های قابل باز شدن زیر در دسترس است.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setExportModalOpen(true)}
-            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Printer className="h-3.5 w-3.5 shrink-0" />
-            <span>چاپ و خروجی تفکیکی گزارش دفتر</span>
-          </button>
+          <UnifiedReportExportMenu
+            label="خروجی گزارش"
+            items={officeExportMenuItems}
+            busy={busy !== null}
+            busyLabel={busyLabel}
+            variant="primary"
+            align="left"
+            menuTitle={`خروجی عملکرد دفتر (${reportData.rangeLabel})`}
+            className="shrink-0"
+          />
         </div>
 
         {/* Daily / Weekly / Monthly / Yearly Period Controls */}
@@ -331,6 +382,27 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             )}
           </div>
         </div>
+
+        {notice && !exportModalOpen && (
+          <div
+            role={notice.type === 'err' ? 'alert' : 'status'}
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+              notice.type === 'err'
+                ? 'border-[#D8B4B4] bg-[#FBF1F1] text-[#9E3B3B]'
+                : 'border-[#C6D5C4] bg-[#E7ECE6] text-[#1E4D38]'
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="بستن پیام"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* KPI Strip */}
@@ -396,9 +468,16 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
         </div>
       </section>
 
-      {/* Full RTL Bar Chart Section (Time Series + Category Breakdown) */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-2xl border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-4 lg:col-span-7">
+      {/* Collapsible Detail 1: Time Series + Category Breakdown Charts */}
+      <CollapsibleSection
+        title="نمودارهای روند کارها و تفکیک حجم کار"
+        subtitle={`نمودار میله‌ای اقدامات و مکاتبات به همراه توزیع موضوعی در بازه ${reportData.rangeLabel}`}
+        summary={`${toPersianDigits(reportData.buckets.length)} بازه`}
+        icon={<BarChart3 className="h-4 w-4" />}
+        defaultOpen={false}
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="rounded-xl border border-[#E8E5DE] bg-[#FAF8F3]/60 p-4 space-y-4 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-4 w-4 text-[#243B5A]" />
@@ -466,7 +545,7 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
         </div>
 
         {/* Category Totals Bar Chart */}
-        <div className="rounded-2xl border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-4 lg:col-span-5">
+        <div className="rounded-xl border border-[#E8E5DE] bg-[#FAF8F3]/60 p-4 space-y-4 lg:col-span-5">
           <div className="border-b border-[#EFECE4] pb-3">
             <h3 className="text-xs font-bold text-[#1D3250]">
               توزیع کارهای دفتر فنی به تفکیک بخش
@@ -495,12 +574,20 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             })}
           </div>
         </div>
-      </section>
+        </div>
+      </CollapsibleSection>
 
-      {/* Detailed Tables: Registered/Sent Letters & Important Actions */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Documents / Letters Registered & Sent */}
-        <div className="overflow-hidden rounded-2xl border border-[#E2DDD2] bg-[#FFFFFF]">
+      {/* Collapsible Detail 2: Registered/Sent Letters & Important Actions */}
+      <CollapsibleSection
+        title="فهرست نامه‌ها و اقدامات مهم"
+        subtitle="جدول مکاتبات ثبت‌شده و ارسال‌شده به همراه پیگیری‌ها و اقدامات بازه"
+        summary={`${toPersianDigits(reportData.documentsInPeriod.length)} نامه · ${toPersianDigits(reportData.actionsInPeriod.length)} اقدام`}
+        icon={<FileText className="h-4 w-4" />}
+        defaultOpen={false}
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* Documents / Letters Registered & Sent */}
+          <div className="overflow-hidden rounded-xl border border-[#E2DDD2] bg-[#FFFFFF]">
           <div className="flex items-center justify-between border-b border-[#EFECE4] bg-[#FAF8F3] px-4 py-3">
             <h3 className="text-xs font-bold text-[#1D3250]">
               نامه‌های ثبت‌شده و ارسال‌شده ({toPersianDigits(reportData.documentsInPeriod.length)} فقره)
@@ -598,11 +685,19 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             )}
           </div>
         </div>
-      </section>
+        </div>
+      </CollapsibleSection>
 
-      {/* Active Projects + Chronological Timeline ("کی چه کاری انجام دادیم") */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="overflow-hidden rounded-2xl border border-[#E2DDD2] bg-[#FFFFFF] lg:col-span-5">
+      {/* Collapsible Detail 3: Active Projects + Chronological Timeline */}
+      <CollapsibleSection
+        title="پروژه‌های در دست اقدام و تاریخچه زمانی کارها"
+        subtitle="پروژه‌های فعال دفتر فنی به همراه ریز تاریخچه خط‌به‌خط فعالیت‌ها"
+        summary={`${toPersianDigits(reportData.activeProjects.length)} پروژه · ${toPersianDigits(reportData.timelineRows.length)} رخداد`}
+        icon={<Clock className="h-4 w-4" />}
+        defaultOpen={false}
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="overflow-hidden rounded-xl border border-[#E2DDD2] bg-[#FFFFFF] lg:col-span-5">
           <div className="flex items-center justify-between border-b border-[#EFECE4] bg-[#FAF8F3] px-4 py-3">
             <h3 className="text-xs font-bold text-[#1D3250]">
               پروژه‌های در دست اقدام ({toPersianDigits(reportData.activeProjects.length)} پروژه)
@@ -631,7 +726,7 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-2xl border border-[#E2DDD2] bg-[#FFFFFF] lg:col-span-7">
+        <div className="overflow-hidden rounded-xl border border-[#E2DDD2] bg-[#FFFFFF] lg:col-span-7">
           <div className="flex items-center justify-between border-b border-[#EFECE4] bg-[#FAF8F3] px-4 py-3">
             <div className="flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-[#243B5A]" />
@@ -665,7 +760,8 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             )}
           </div>
         </div>
-      </section>
+        </div>
+      </CollapsibleSection>
 
       {/* Selective Print & Export Modal */}
       {exportModalOpen && (

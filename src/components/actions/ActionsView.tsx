@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   Download,
   Edit2,
@@ -51,6 +54,39 @@ interface ActionsViewProps {
 
 type ActionFilterMode = 'همه' | 'فوری' | 'عقب‌افتاده' | 'مهلت نزدیک' | 'تکمیل‌شده';
 
+type ActionSortField =
+  | 'dueDate'
+  | 'registeredDate'
+  | 'priority'
+  | 'status'
+  | 'title'
+  | 'updatedAt';
+
+type SortDirection = 'asc' | 'desc';
+
+const ACTION_SORT_LABELS: Record<ActionSortField, string> = {
+  dueDate: 'مهلت انجام',
+  registeredDate: 'تاریخ ثبت',
+  priority: 'اولویت',
+  status: 'وضعیت',
+  title: 'عنوان اقدام',
+  updatedAt: 'آخرین ویرایش',
+};
+
+const PRIORITY_RANK: Record<ActionPriority, number> = {
+  فوری: 1,
+  عادی: 2,
+  کم: 3,
+};
+
+const STATUS_RANK: Record<ActionStatus, number> = {
+  'عقب‌افتاده': 1,
+  'در حال انجام': 2,
+  'در انتظار': 3,
+  'تکمیل‌شده': 4,
+  'لغوشده': 5,
+};
+
 export const ActionsView: React.FC<ActionsViewProps> = ({
   store,
   onOpenHelp,
@@ -60,6 +96,9 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
 }) => {
   const [filterMode, setFilterMode] = useState<ActionFilterMode>('همه');
   const [search, setSearch] = useState('');
+  const [sortField, setSortField] = useState<ActionSortField>('dueDate');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
+  const [viewing, setViewing] = useState<ActionItem | null>(null);
   const [editing, setEditing] = useState<ActionItem | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ActionItem | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -75,7 +114,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
     setFilterMode('همه');
     setSearch('');
     setHighlightedId(target.id);
-    setEditing(target);
+    setViewing(target);
     window.requestAnimationFrame(() => {
       rowRefs.current[target.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
@@ -128,7 +167,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
   };
 
   const filtered = useMemo(() => {
-    return store.actions.filter((a) => {
+    const matched = store.actions.filter((a) => {
       const overdue = a.status === 'عقب‌افتاده' || isOverdue(a.dueDate, a.status);
       if (filterMode === 'فوری' && (a.priority !== 'فوری' || a.status === 'تکمیل‌شده')) return false;
       if (filterMode === 'عقب‌افتاده' && !overdue) return false;
@@ -153,7 +192,86 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
         ...actAtts.map((att) => `${att.fileName} ${att.documentNumber ?? ''} ${att.notes ?? ''}`),
       ]);
     });
-  }, [store.actions, store.attachments, filterMode, search, projectMap, projectCodeMap]);
+
+    const dir = sortDir === 'asc' ? 1 : -1;
+
+    return [...matched].sort((a, b) => {
+      let cmp = 0;
+      switch (sortField) {
+        case 'dueDate': {
+          // Put unset due dates at the end regardless of direction
+          const aHas = Boolean(a.dueDate);
+          const bHas = Boolean(b.dueDate);
+          if (aHas !== bHas) return aHas ? -1 : 1;
+          cmp = (a.dueDate || '').localeCompare(b.dueDate || '');
+          break;
+        }
+        case 'registeredDate': {
+          cmp = (a.registeredDate || '').localeCompare(b.registeredDate || '');
+          break;
+        }
+        case 'priority': {
+          cmp = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+          break;
+        }
+        case 'status': {
+          const effA: ActionStatus =
+            a.status !== 'تکمیل‌شده' && isOverdue(a.dueDate, a.status) ? 'عقب‌افتاده' : a.status;
+          const effB: ActionStatus =
+            b.status !== 'تکمیل‌شده' && isOverdue(b.dueDate, b.status) ? 'عقب‌افتاده' : b.status;
+          cmp = (STATUS_RANK[effA] ?? 9) - (STATUS_RANK[effB] ?? 9);
+          break;
+        }
+        case 'title': {
+          cmp = (a.title || '').localeCompare(b.title || '', 'fa');
+          break;
+        }
+        case 'updatedAt': {
+          cmp = (a.updatedAt || a.createdAt || '').localeCompare(b.updatedAt || b.createdAt || '');
+          break;
+        }
+      }
+      if (cmp !== 0) return cmp * dir;
+      return (b.registeredDate || '').localeCompare(a.registeredDate || '');
+    });
+  }, [store.actions, store.attachments, filterMode, search, sortField, sortDir, projectMap, projectCodeMap]);
+
+  const handleHeaderSort = (field: ActionSortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      if (field === 'registeredDate' || field === 'updatedAt') {
+        setSortDir('desc');
+      } else {
+        setSortDir('asc');
+      }
+    }
+  };
+
+  const renderSortIcon = (field: ActionSortField) => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="h-3 w-3 shrink-0 opacity-45" />;
+    }
+    return sortDir === 'asc' ? (
+      <ArrowUp className="h-3 w-3 shrink-0 text-[#243B5A]" />
+    ) : (
+      <ArrowDown className="h-3 w-3 shrink-0 text-[#243B5A]" />
+    );
+  };
+
+  const sortDirectionLabel = useMemo(() => {
+    if (sortField === 'dueDate') {
+      return sortDir === 'asc' ? 'نزدیک‌ترین مهلت' : 'دورترین مهلت';
+    }
+    if (sortField === 'registeredDate' || sortField === 'updatedAt') {
+      return sortDir === 'desc' ? 'جدیدترین به قدیمی‌ترین' : 'قدیمی‌ترین به جدیدترین';
+    }
+    if (sortField === 'priority') {
+      return sortDir === 'asc' ? 'فوری به کم' : 'کم به فوری';
+    }
+    return sortDir === 'asc' ? 'صعودی (الف تا ی)' : 'نزولی (ی تا الف)';
+  }, [sortField, sortDir]);
 
   const markCompleted = async (item: ActionItem) => {
     await store.saveAction(
@@ -217,7 +335,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#7C8287]" />
             <input
@@ -238,12 +356,50 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
               </button>
             )}
           </div>
-          {(search.trim() || filterMode !== 'همه') && (
-            <span className="text-xs text-[#5B6573] tabular-nums whitespace-nowrap">
-              نمایش <strong className="text-[#1D3250]">{toPersianDigits(filtered.length)}</strong> از{' '}
-              {toPersianDigits(store.actions.length)} اقدام
-            </span>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={sortField}
+              onChange={(e) => {
+                const nextField = e.target.value as ActionSortField;
+                setSortField(nextField);
+                if (nextField === 'registeredDate' || nextField === 'updatedAt') {
+                  setSortDir('desc');
+                } else {
+                  setSortDir('asc');
+                }
+              }}
+              aria-label="مرتب‌سازی فهرست اقدامات"
+              className="h-10 rounded-xl border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs text-[#243B5A] focus:border-[#243B5A] focus:outline-none"
+            >
+              {(Object.keys(ACTION_SORT_LABELS) as ActionSortField[]).map((key) => (
+                <option key={key} value={key}>
+                  مرتب‌سازی: {ACTION_SORT_LABELS[key]}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+              title="تغییر جهت مرتب‌سازی"
+            >
+              {sortDir === 'asc' ? (
+                <ArrowUp className="h-3.5 w-3.5" />
+              ) : (
+                <ArrowDown className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">{sortDirectionLabel}</span>
+            </button>
+
+            {(search.trim() || filterMode !== 'همه') && (
+              <span className="text-xs text-[#5B6573] tabular-nums whitespace-nowrap">
+                <strong className="text-[#1D3250]">{toPersianDigits(filtered.length)}</strong> از{' '}
+                {toPersianDigits(store.actions.length)}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -260,7 +416,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
         </div>
       )}
 
-      {/* Actions Table */}
+      {/* Minimal Decluttered Actions Table (Click title/row to open full details) */}
       <div className="overflow-x-auto rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
         {filtered.length === 0 ? (
           <div className="p-8 text-center text-sm text-[#7C8287]">
@@ -270,106 +426,139 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
           <table className="w-full text-right text-sm">
             <thead>
               <tr className="border-b border-[#E2DDD0] bg-[#F3EFE6] text-xs text-[#5B6268]">
-                <th className="px-4 py-3 font-medium">عنوان و شرح اقدام</th>
-                <th className="px-4 py-3 font-medium">پروژه مرتبط</th>
-                <th className="px-4 py-3 font-medium">ثبت / مهلت</th>
-                <th className="px-4 py-3 font-medium">اولویت و وضعیت</th>
-                <th className="px-4 py-3 font-medium">نتیجه پیگیری و پیوست</th>
-                <th className="px-4 py-3 font-medium">عملیات</th>
+                <th className="px-4 py-2.5 font-medium w-full">
+                  <button
+                    type="button"
+                    onClick={() => handleHeaderSort('title')}
+                    className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
+                    title="مرتب‌سازی بر اساس عنوان اقدام"
+                  >
+                    <span>عنوان اقدام</span>
+                    {renderSortIcon('title')}
+                  </button>
+                </th>
+                <th className="px-4 py-2.5 font-medium whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => handleHeaderSort('dueDate')}
+                    className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
+                    title="مرتب‌سازی بر اساس مهلت انجام"
+                  >
+                    <span>مهلت</span>
+                    {renderSortIcon('dueDate')}
+                  </button>
+                </th>
+                <th className="px-4 py-2.5 font-medium whitespace-nowrap">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleHeaderSort('status')}
+                      className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
+                      title="مرتب‌سازی بر اساس وضعیت"
+                    >
+                      <span>وضعیت</span>
+                      {renderSortIcon('status')}
+                    </button>
+                    <span className="text-[#C5BEB0]">/</span>
+                    <button
+                      type="button"
+                      onClick={() => handleHeaderSort('priority')}
+                      className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
+                      title="مرتب‌سازی بر اساس اولویت"
+                    >
+                      <span>اولویت</span>
+                      {renderSortIcon('priority')}
+                    </button>
+                  </div>
+                </th>
+                <th className="px-4 py-2.5 font-medium whitespace-nowrap">عملیات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ECE7DA]">
               {filtered.map((act) => {
                 const overdue = act.status === 'عقب‌افتاده' || isOverdue(act.dueDate, act.status);
                 const linkedFiles = getActionAttachments(act);
+                const effectiveStatus =
+                  overdue && act.status !== 'تکمیل‌شده' ? 'عقب‌افتاده' : act.status;
                 return (
                   <tr
                     key={act.id}
                     ref={(el) => {
                       rowRefs.current[act.id] = el;
                     }}
-                    className={`transition-colors ${
+                    onClick={() => setViewing(act)}
+                    className={`transition-colors cursor-pointer ${
                       highlightedId === act.id
                         ? 'bg-[#EEF4FA]'
                         : 'hover:bg-[#FAF8F3]'
                     }`}
                   >
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-[#2B3033]">{act.title}</div>
-                      {act.description && (
-                        <div className="mt-0.5 text-xs text-[#5B6268]">{act.description}</div>
-                      )}
+                    <td className="px-4 py-2.5 max-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setViewing(act);
+                          }}
+                          className="truncate text-right text-sm font-medium text-[#1D3250] hover:text-[#243B5A] hover:underline cursor-pointer"
+                          title={`مشاهده کامل: ${act.title}`}
+                        >
+                          {act.title}
+                        </button>
+                        {linkedFiles.length > 0 && (
+                          <span
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[#F3EFE6] px-1.5 py-0.5 text-[10.5px] text-[#526071] tabular-nums"
+                            title={`${toPersianDigits(linkedFiles.length)} پیوست`}
+                          >
+                            <Paperclip className="h-3 w-3" />
+                            {toPersianDigits(linkedFiles.length)}
+                          </span>
+                        )}
+                      </div>
                     </td>
-                    <td className="px-4 py-3 text-xs text-[#5B6268]">
-                      {act.projectId ? projectMap.get(act.projectId) ?? '—' : 'عمومی دفتر فنی'}
-                    </td>
-                    <td className="px-4 py-3 text-xs tabular-nums whitespace-nowrap">
-                      <div className="text-[#7C8287]">ثبت: {formatJalaliDate(act.registeredDate)}</div>
+                    <td className="px-4 py-2.5 text-xs tabular-nums whitespace-nowrap">
                       {act.dueDate ? (
-                        <div className={overdue ? 'font-medium text-[#B43E3E]' : 'text-[#2B3033]'}>
-                          مهلت: {formatJalaliDate(act.dueDate)}
-                        </div>
+                        <span className={overdue ? 'font-semibold text-[#B43E3E]' : 'text-[#3C4652]'}>
+                          {formatJalaliDate(act.dueDate)}
+                        </span>
                       ) : (
-                        <div className="text-[#8E959E]">مهلت: تعیین‌نشده</div>
-                      )}
-                      {act.completedDate && (
-                        <div className="text-[#2D6A4F]">
-                          انجام: {formatJalaliDate(act.completedDate)}
-                        </div>
+                        <span className="text-[#8E959E]">—</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-xs whitespace-nowrap">
-                      <div className={act.priority === 'فوری' ? 'font-medium text-[#B43E3E]' : 'text-[#5B6268]'}>
-                        {act.priority}
-                      </div>
-                      <div
-                        className={`mt-0.5 font-medium ${
-                          act.status === 'تکمیل‌شده'
-                            ? 'text-[#2D6A4F]'
-                            : overdue
-                              ? 'text-[#B43E3E]'
-                              : 'text-[#243B5A]'
-                        }`}
-                      >
-                        {overdue && act.status !== 'تکمیل‌شده' ? 'عقب‌افتاده' : act.status}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-[#5B6268] max-w-[260px]">
-                      <div>{act.followUpResult || '—'}</div>
-                      {linkedFiles.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {linkedFiles.map((att) => (
-                            <span
-                              key={att.id}
-                              className="inline-flex max-w-[220px] items-center gap-1 rounded border border-[#D4CEBF] bg-[#FAF8F3] px-1.5 py-0.5 text-[11px] text-[#243B5A]"
-                            >
-                              <Paperclip className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{att.fileName}</span>
-                              {canPreviewAttachment(att) && (
-                                <button
-                                  type="button"
-                                  onClick={() => openAttachmentPreview(att)}
-                                  className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-[#E5EBF2] cursor-pointer"
-                                  title={`مشاهده ${att.fileName}`}
-                                >
-                                  <Eye className="h-3 w-3" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => void downloadAttachment(att)}
-                                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-[#E5EBF2] cursor-pointer"
-                                title={`دریافت ${att.fileName}`}
-                              >
-                                <Download className="h-3 w-3" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
+                    <td className="px-4 py-2.5 text-xs whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
+                        <span
+                          className={`font-medium ${
+                            act.status === 'تکمیل‌شده'
+                              ? 'text-[#2D6A4F]'
+                              : overdue
+                                ? 'text-[#B43E3E]'
+                                : 'text-[#243B5A]'
+                          }`}
+                        >
+                          {effectiveStatus}
+                        </span>
+                        {act.priority === 'فوری' && act.status !== 'تکمیل‌شده' && (
+                          <span className="rounded border border-[#DFBEBE] bg-[#FBF1F1] px-1.5 py-0.5 text-[10px] font-semibold text-[#9E3B3B]">
+                            فوری
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      className="px-4 py-2.5 whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setViewing(act)}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                          title="مشاهده کامل اقدام"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                        </button>
                         {act.status !== 'تکمیل‌شده' && (
                           <button
                             type="button"
@@ -467,6 +656,28 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
           };
         }}
       />
+
+      {viewing && (
+        <ActionDetailModal
+          action={viewing}
+          store={store}
+          attachments={getActionAttachments(viewing)}
+          onPreviewAttachment={openAttachmentPreview}
+          onDownloadAttachment={(att) => void downloadAttachment(att)}
+          onJumpToDocument={onJumpToDocument}
+          onJumpToProject={onJumpToProject}
+          onMarkCompleted={async () => {
+            await markCompleted(viewing);
+            setViewing(null);
+          }}
+          onEdit={() => {
+            const target = viewing;
+            setViewing(null);
+            setEditing(target);
+          }}
+          onClose={() => setViewing(null)}
+        />
+      )}
 
       {editing !== undefined && (
         <ActionEditorWindow
@@ -905,6 +1116,258 @@ const ActionEditorWindow: React.FC<{
           </button>
         </div>
       </form>
+    </FloatingWindow>
+  );
+};
+
+const ActionDetailModal: React.FC<{
+  action: ActionItem;
+  store: AppStore;
+  attachments: AttachmentRecord[];
+  onPreviewAttachment: (att: AttachmentRecord) => void;
+  onDownloadAttachment: (att: AttachmentRecord) => void;
+  onJumpToDocument?: (docId: string, sourceAction?: ActionItem) => void;
+  onJumpToProject?: (project: Project, sourceAction?: ActionItem) => void;
+  onMarkCompleted: () => Promise<void>;
+  onEdit: () => void;
+  onClose: () => void;
+}> = ({
+  action,
+  store,
+  attachments,
+  onPreviewAttachment,
+  onDownloadAttachment,
+  onJumpToDocument,
+  onJumpToProject,
+  onMarkCompleted,
+  onEdit,
+  onClose,
+}) => {
+  const overdue = action.status === 'عقب‌افتاده' || isOverdue(action.dueDate, action.status);
+  const effectiveStatus = overdue && action.status !== 'تکمیل‌شده' ? 'عقب‌افتاده' : action.status;
+  const linkedProject = useMemo(
+    () => (action.projectId ? store.projects.find((p) => p.id === action.projectId) : undefined),
+    [action.projectId, store.projects]
+  );
+  const relatedDoc = useMemo(
+    () => findRelatedDocumentForAction(action, store.documents)?.doc,
+    [action, store.documents]
+  );
+
+  return (
+    <FloatingWindow title={`جزئیات اقدام: ${action.title}`} onClose={onClose} width={680}>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+              action.status === 'تکمیل‌شده'
+                ? 'border-[#C6D8CC] bg-[#EDF5EF] text-[#28593D]'
+                : overdue
+                  ? 'border-[#DFBEBE] bg-[#FBF1F1] text-[#9E3B3B]'
+                  : 'border-[#CAD6E6] bg-[#EEF4FA] text-[#1D3250]'
+            }`}
+          >
+            وضعیت: {effectiveStatus}
+          </span>
+          <span
+            className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+              action.priority === 'فوری'
+                ? 'border-[#DFBEBE] bg-[#FBF1F1] text-[#9E3B3B]'
+                : 'border-[#E2DDD0] bg-[#FAF8F3] text-[#526071]'
+            }`}
+          >
+            اولویت: {action.priority}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5">
+          <div className="text-[11px] text-[#788290]">عنوان کامل اقدام</div>
+          <div className="mt-1 text-sm font-semibold leading-6 text-[#1D3250]">
+            {action.title}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">پروژه مرتبط</div>
+            <div className="mt-0.5 font-medium text-[#263448]">
+              {linkedProject
+                ? `${linkedProject.title} (${toPersianDigits(linkedProject.code)})`
+                : 'عمومی دفتر فنی'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">تاریخ ثبت</div>
+            <div className="mt-0.5 font-medium text-[#263448] tabular-nums">
+              {formatJalaliDate(action.registeredDate)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">مهلت انجام</div>
+            <div
+              className={`mt-0.5 font-medium tabular-nums ${
+                overdue ? 'text-[#B43E3E]' : 'text-[#263448]'
+              }`}
+            >
+              {action.dueDate ? formatJalaliDate(action.dueDate) : 'تعیین‌نشده'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">تاریخ انجام</div>
+            <div className="mt-0.5 font-medium text-[#2D6A4F] tabular-nums">
+              {action.completedDate ? formatJalaliDate(action.completedDate) : '—'}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] p-3.5 space-y-1.5">
+          <div className="text-xs font-semibold text-[#243B5A]">شرح کامل اقدام</div>
+          <p className="whitespace-pre-wrap text-xs leading-7 text-[#374250]">
+            {action.description?.trim() || 'شرحی ثبت نشده است.'}
+          </p>
+        </div>
+
+        {(action.followUpResult?.trim() || action.notes?.trim()) && (
+          <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2.5 text-xs">
+            {action.followUpResult?.trim() && (
+              <div>
+                <div className="font-semibold text-[#243B5A]">نتیجه پیگیری</div>
+                <p className="mt-1 whitespace-pre-wrap leading-6 text-[#374250]">
+                  {action.followUpResult}
+                </p>
+              </div>
+            )}
+            {action.notes?.trim() && (
+              <div className={action.followUpResult?.trim() ? 'border-t border-[#E6E2D8] pt-2.5' : ''}>
+                <div className="font-semibold text-[#243B5A]">توضیحات تکمیلی</div>
+                <p className="mt-1 whitespace-pre-wrap leading-6 text-[#5B6573]">
+                  {action.notes}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {((relatedDoc && onJumpToDocument) || (linkedProject && onJumpToProject)) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#D4CEBF] bg-[#FAF8F3] px-3 py-2.5 text-xs">
+            <span className="text-[11px] font-medium text-[#5B6573]">پیوند مرتبط:</span>
+            {relatedDoc && onJumpToDocument && (
+              <button
+                type="button"
+                onClick={() => {
+                  recordSmartNavigationChoice({
+                    sourceActionId: action.id,
+                    sourceText: `${action.title} ${action.description}`,
+                    targetKind: 'document',
+                    targetId: relatedDoc.id,
+                  });
+                  onClose();
+                  onJumpToDocument(relatedDoc.id, action);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  مشاهده {relatedDoc.category}: {relatedDoc.subject.slice(0, 34)}
+                </span>
+              </button>
+            )}
+            {linkedProject && onJumpToProject && (
+              <button
+                type="button"
+                onClick={() => {
+                  recordSmartNavigationChoice({
+                    sourceActionId: action.id,
+                    sourceText: `${action.title} ${action.description}`,
+                    targetKind: 'project',
+                    targetId: linkedProject.id,
+                  });
+                  onClose();
+                  onJumpToProject(linkedProject, action);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#FFFFFF] px-2.5 text-[11px] font-medium text-[#2E524E] hover:bg-[#E7ECEA] cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>ورود به پرونده پروژه ({toPersianDigits(linkedProject.code)})</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#243B5A]">
+            <Paperclip className="h-3.5 w-3.5" />
+            <span>پیوست‌ها ({toPersianDigits(attachments.length)})</span>
+          </div>
+          {attachments.length === 0 ? (
+            <div className="text-xs text-[#788290]">پیوستی برای این اقدام ثبت نشده است.</div>
+          ) : (
+            <div className="divide-y divide-[#ECE7DC] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-[#263448]">{att.fileName}</div>
+                    <div className="text-[11px] text-[#788290]">
+                      {formatFileSize(att.size)} · {formatJalaliDate(att.createdAt)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {canPreviewAttachment(att) && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewAttachment(att)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>مشاهده</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDownloadAttachment(att)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>دانلود</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E6E2D8] pt-3">
+          {action.status !== 'تکمیل‌شده' && (
+            <button
+              type="button"
+              onClick={() => void onMarkCompleted()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D6A4F] bg-[#EDF5EF] px-3.5 py-2 text-xs font-medium text-[#28593D] hover:bg-[#DFEEE3] cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>تکمیل اقدام</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+            <span>ویرایش اقدام</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-[#243B5A] bg-[#243B5A] px-5 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+          >
+            بستن
+          </button>
+        </div>
+      </div>
     </FloatingWindow>
   );
 };

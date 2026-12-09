@@ -23,6 +23,7 @@ export interface UnifiedReportExportMenuProps {
   size?: 'sm' | 'md';
   className?: string;
   menuTitle?: string;
+  triggerIcon?: React.ReactNode;
 }
 
 export function UnifiedReportExportMenu({
@@ -37,6 +38,7 @@ export function UnifiedReportExportMenu({
   size = 'md',
   className = '',
   menuTitle = 'انتخاب قالب خروجی',
+  triggerIcon,
 }: UnifiedReportExportMenuProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -101,7 +103,7 @@ export function UnifiedReportExportMenu({
         {busy ? (
           <Loader2 className="w-4 h-4 animate-spin shrink-0" />
         ) : (
-          <Download className="w-4 h-4 shrink-0" />
+          triggerIcon ?? <Download className="w-4 h-4 shrink-0" />
         )}
         <span>{busy ? busyLabel : label}</span>
         <ChevronDown

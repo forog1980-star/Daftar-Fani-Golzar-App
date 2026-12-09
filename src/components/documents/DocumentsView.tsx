@@ -150,6 +150,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [editingDoc, setEditingDoc] = useState<DocumentItem | null | undefined>(undefined);
+  const [viewingDoc, setViewingDoc] = useState<DocumentItem | null>(null);
   const [deletingDoc, setDeletingDoc] = useState<DocumentItem | null>(null);
   const [previewState, setPreviewState] = useState<{
     att: AttachmentRecord;
@@ -173,7 +174,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     setProjectFilter('همه');
     setStatusFilter('همه');
     setSearch('');
-    setEditingDoc(targetDoc);
+    setViewingDoc(targetDoc);
   }, [focusDocumentTarget, store.documents]);
 
   const projectObjMap = useMemo(
@@ -362,8 +363,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
   const advancedFilterCount =
     (projectFilter !== 'همه' ? 1 : 0) +
-    (statusFilter !== 'همه' ? 1 : 0) +
-    (sortField !== 'date' || sortDir !== 'desc' ? 1 : 0);
+    (statusFilter !== 'همه' ? 1 : 0);
 
   const resetFilters = () => {
     setSearch('');
@@ -470,7 +470,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             </div>
           )}
 
-          {/* Compact Search + Category Bar with Toggleable Advanced Filters & Sorting */}
+          {/* Compact Search + Direct Sort + Toggleable Advanced Filters */}
           <div className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 space-y-3 shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
             <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
               <div className="relative flex-1 min-w-0">
@@ -479,7 +479,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="جست‌وجو در موضوع، شماره سند، فرستنده/گیرنده، کد بودجه یا پروژه..."
+                  placeholder="جست‌وجو در موضوع، شماره اتوماسیون، فرستنده/گیرنده یا پروژه..."
                   className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] pr-9 pl-8 text-sm text-[#2B3033] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
                 />
                 {search && (
@@ -499,15 +499,51 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                   aria-label="فیلتر نوع سند"
-                  className="h-10 flex-1 rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none sm:flex-none"
+                  className="h-10 rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
                 >
-                  <option value="همه">همه انواع اسناد</option>
+                  <option value="همه">همه انواع</option>
                   {allCategories.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
                   ))}
                 </select>
+
+                <div className="inline-flex items-center gap-1">
+                  <select
+                    value={sortField}
+                    onChange={(e) => {
+                      const nextField = e.target.value as DocumentSortField;
+                      setSortField(nextField);
+                      if (nextField === 'date' || nextField === 'attachments' || nextField === 'updatedAt') {
+                        setSortDir('desc');
+                      } else {
+                        setSortDir('asc');
+                      }
+                    }}
+                    aria-label="مرتب‌سازی فهرست اسناد"
+                    className="h-10 rounded-xl border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs text-[#243B5A] focus:border-[#243B5A] focus:outline-none"
+                  >
+                    {(Object.keys(SORT_FIELD_LABELS) as DocumentSortField[]).map((key) => (
+                      <option key={key} value={key}>
+                        مرتب‌سازی: {SORT_FIELD_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                    title={`تغییر جهت مرتب‌سازی (${sortDirectionLabel})`}
+                    aria-label={`تغییر جهت مرتب‌سازی: ${sortDirectionLabel}`}
+                  >
+                    {sortDir === 'asc' ? (
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
 
                 <button
                   type="button"
@@ -520,7 +556,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   }`}
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                  <span>فیلتر و مرتب‌سازی</span>
+                  <span>فیلتر بیشتر</span>
                   {advancedFilterCount > 0 && (
                     <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-md bg-[#243B5A] px-1 text-[10.5px] font-bold text-[#FAF8F3] tabular-nums">
                       {toPersianDigits(advancedFilterCount)}
@@ -528,12 +564,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   )}
                 </button>
 
-                <span className="hidden xl:inline-block text-xs text-[#5B6573] tabular-nums px-1">
-                  <strong className="text-[#1D3250]">{toPersianDigits(filteredAndSortedDocs.length)}</strong> از{' '}
-                  {toPersianDigits(store.documents.length)}
-                </span>
-
-                {(hasActiveFilters || advancedFilterCount > 0) && (
+                {(hasActiveFilters || sortField !== 'date' || sortDir !== 'desc') && (
                   <button
                     type="button"
                     onClick={resetFilters}
@@ -548,13 +579,13 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             </div>
 
             {showAdvancedFilters && (
-              <div className="flex flex-col gap-3 border-t border-[#EFECE4] pt-3 lg:flex-row lg:items-center lg:justify-between">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:items-center">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#EFECE4] pt-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={projectFilter}
                     onChange={(e) => setProjectFilter(e.target.value)}
                     aria-label="فیلتر پروژه مرتبط"
-                    className="h-9 w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:max-w-[240px]"
+                    className="h-9 rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none max-w-[260px]"
                   >
                     <option value="همه">همه پروژه‌ها</option>
                     <option value="__general__">عمومی دفتر فنی (بدون پروژه)</option>
@@ -569,7 +600,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
                     aria-label="فیلتر وضعیت سند"
-                    className="h-9 w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:w-auto"
+                    className="h-9 rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
                   >
                     <option value="همه">همه وضعیت‌ها</option>
                     <option value="جاری">جاری</option>
@@ -578,51 +609,15 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   </select>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11.5px] font-medium text-[#5B6573]">مرتب‌سازی:</span>
-                  <select
-                    value={sortField}
-                    onChange={(e) => {
-                      const nextField = e.target.value as DocumentSortField;
-                      setSortField(nextField);
-                      if (nextField === 'date' || nextField === 'attachments' || nextField === 'updatedAt') {
-                        setSortDir('desc');
-                      } else {
-                        setSortDir('asc');
-                      }
-                    }}
-                    aria-label="مرتب‌سازی فهرست اسناد"
-                    className="h-9 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs text-[#243B5A] focus:border-[#243B5A] focus:outline-none"
-                  >
-                    {(Object.keys(SORT_FIELD_LABELS) as DocumentSortField[]).map((key) => (
-                      <option key={key} value={key}>
-                        {SORT_FIELD_LABELS[key]}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                    title="تغییر جهت مرتب‌سازی"
-                  >
-                    {sortDir === 'asc' ? (
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    )}
-                    <span>{sortDirectionLabel}</span>
-                  </button>
-                  <span className="xl:hidden text-xs text-[#5B6573] tabular-nums">
-                    نمایش <strong className="text-[#1D3250]">{toPersianDigits(filteredAndSortedDocs.length)}</strong> از{' '}
-                    {toPersianDigits(store.documents.length)} سند
-                  </span>
-                </div>
+                <span className="text-xs text-[#5B6573] tabular-nums">
+                  نمایش <strong className="text-[#1D3250]">{toPersianDigits(filteredAndSortedDocs.length)}</strong> از{' '}
+                  {toPersianDigits(store.documents.length)} سند · {sortDirectionLabel}
+                </span>
               </div>
             )}
           </div>
 
-          {/* Documents Table */}
+          {/* Minimal Decluttered Documents Table (Click title/row to open full document) */}
           <div className="overflow-x-auto rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF]">
             {filteredAndSortedDocs.length === 0 ? (
               <div className="p-8 text-center space-y-3">
@@ -646,52 +641,29 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               <table className="w-full text-right text-sm">
                 <thead>
                   <tr className="border-b border-[#E2DDD0] bg-[#F3EFE6] text-xs text-[#5B6268]">
-                    <th className="px-4 py-3 font-medium">
+                    <th className="px-4 py-2.5 font-medium whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => handleHeaderSort('category')}
                         className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
                         title="مرتب‌سازی بر اساس نوع و شماره سند"
                       >
-                        <span>نوع و شماره سند</span>
+                        <span>نوع / شماره اتوماسیون</span>
                         {renderSortIcon('category')}
                       </button>
                     </th>
-                    <th className="px-4 py-3 font-medium">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleHeaderSort('subject')}
-                          className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
-                          title="مرتب‌سازی بر اساس موضوع"
-                        >
-                          <span>موضوع و خلاصه</span>
-                          {renderSortIcon('subject')}
-                        </button>
-                        <span className="text-[#C5BEB0]">/</span>
-                        <button
-                          type="button"
-                          onClick={() => handleHeaderSort('party')}
-                          className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
-                          title="مرتب‌سازی بر اساس فرستنده یا گیرنده"
-                        >
-                          <span>فرستنده و گیرنده</span>
-                          {renderSortIcon('party')}
-                        </button>
-                      </div>
-                    </th>
-                    <th className="px-4 py-3 font-medium">
+                    <th className="px-4 py-2.5 font-medium w-full">
                       <button
                         type="button"
-                        onClick={() => handleHeaderSort('project')}
+                        onClick={() => handleHeaderSort('subject')}
                         className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
-                        title="مرتب‌سازی بر اساس پروژه و کد بودجه‌ای"
+                        title="مرتب‌سازی بر اساس موضوع سند"
                       >
-                        <span>پروژه و کد بودجه</span>
-                        {renderSortIcon('project')}
+                        <span>موضوع سند / نامه</span>
+                        {renderSortIcon('subject')}
                       </button>
                     </th>
-                    <th className="px-4 py-3 font-medium">
+                    <th className="px-4 py-2.5 font-medium whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -714,23 +686,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                         </button>
                       </div>
                     </th>
-                    <th className="px-4 py-3 font-medium">
-                      <button
-                        type="button"
-                        onClick={() => handleHeaderSort('attachments')}
-                        className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
-                        title="مرتب‌سازی بر اساس تعداد پیوست‌ها"
-                      >
-                        <span>پیوست‌ها</span>
-                        {renderSortIcon('attachments')}
-                      </button>
-                    </th>
-                    <th className="px-4 py-3 font-medium">
+                    <th className="px-4 py-2.5 font-medium whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => handleHeaderSort('updatedAt')}
                         className="inline-flex items-center gap-1 font-medium text-inherit hover:text-[#243B5A] cursor-pointer"
-                        title="مرتب‌سازی بر اساس زمان آخرین عملیات (ثبت یا ویرایش)"
+                        title="مرتب‌سازی بر اساس آخرین ویرایش"
                       >
                         <span>عملیات</span>
                         {renderSortIcon('updatedAt')}
@@ -741,137 +702,88 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 <tbody className="divide-y divide-[#ECE7DA]">
                   {filteredAndSortedDocs.map((doc) => {
                     const docAttachments = attachmentMapByDocId.get(doc.id) ?? [];
-                    const partyRole = inferDocumentPartyRole(doc.category, doc.partyRole);
-                    const effectiveBudgetCode = resolveEffectiveBudgetCode(
-                      doc,
-                      projectObjMap,
-                      budgetByProjectMap
-                    );
+                    const displayCode = doc.documentNumber || doc.systemDocumentNumber || '—';
                     return (
-                      <tr key={doc.id} className="animate-table-row-in hover:bg-[#FAF8F3]">
-                        <td className="px-4 py-3 text-xs whitespace-nowrap">
-                          <div className="font-medium text-[#243B5A]">{doc.category}</div>
-                          {doc.systemDocumentNumber && (
-                            <div
-                              dir="ltr"
-                              className="mt-1 inline-block rounded border border-[#CAD6E6] bg-[#EEF3F9] px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-[#1D3250]"
-                              title="شماره ثبت اختصاصی سامانه"
+                      <tr
+                        key={doc.id}
+                        onClick={() => setViewingDoc(doc)}
+                        className="animate-table-row-in hover:bg-[#FAF8F3] transition-colors cursor-pointer"
+                      >
+                        <td className="px-4 py-2.5 text-xs whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                                doc.category === 'نامه وارده'
+                                  ? 'border-[#C6D5E6] bg-[#EEF4FA] text-[#1F426B]'
+                                  : doc.category === 'نامه صادره'
+                                    ? 'border-[#C6D8CC] bg-[#EDF5EF] text-[#28593D]'
+                                    : 'border-[#DED7C8] bg-[#FAF8F3] text-[#243B5A]'
+                              }`}
                             >
-                              {toPersianDigits(doc.systemDocumentNumber)}
-                            </div>
-                          )}
-                          <div className="mt-0.5 text-[11px] text-[#5B6268]">
-                            اتوماسیون: {doc.documentNumber || '—'}
+                              {doc.category}
+                            </span>
+                            <span
+                              dir="ltr"
+                              className="text-[11.5px] font-medium tabular-nums text-[#526071]"
+                              title={doc.documentNumber ? 'شماره اتوماسیون' : 'شماره اختصاصی سامانه'}
+                            >
+                              {toPersianDigits(displayCode)}
+                            </span>
                           </div>
                         </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-[#2B3033]">{doc.subject}</span>
-                            {doc.formSubmissionId && (
-                              <span className="rounded border border-[#D7C7A3] bg-[#FBF7EE] px-1.5 py-0.5 text-[10px] font-medium text-[#8C6825]">
-                                ثبت‌شده از فرم‌ساز
+                        <td className="px-4 py-2.5 max-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setViewingDoc(doc);
+                              }}
+                              className="truncate text-right text-sm font-medium text-[#1D3250] hover:text-[#243B5A] hover:underline cursor-pointer"
+                              title={`مشاهده کامل: ${doc.subject}`}
+                            >
+                              {doc.subject}
+                            </button>
+                            {docAttachments.length > 0 && (
+                              <span
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[#F3EFE6] px-1.5 py-0.5 text-[10.5px] text-[#526071] tabular-nums"
+                                title={`${toPersianDigits(docAttachments.length)} پیوست`}
+                              >
+                                <Paperclip className="h-3 w-3" />
+                                {toPersianDigits(docAttachments.length)}
                               </span>
                             )}
                           </div>
-                          {doc.senderOrReceiver && (
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                              <span
-                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${getPartyRoleBadgeClasses(partyRole)}`}
-                              >
-                                {partyRole}
-                              </span>
-                              <span className="text-[#3C4652] font-medium">
-                                {doc.senderOrReceiver}
-                              </span>
-                            </div>
-                          )}
-                          {doc.summary && (
-                            <div className="mt-1 text-xs text-[#7C8287] line-clamp-2">
-                              {doc.summary}
-                            </div>
-                          )}
                         </td>
-                        <td className="px-4 py-3 text-xs">
-                          <div className="font-medium text-[#374250]">
-                            {doc.projectId ? projectMap.get(doc.projectId) ?? '—' : 'عمومی دفتر فنی'}
-                          </div>
-                          {doc.projectId && projectCodeMap.get(doc.projectId) && (
-                            <div className="mt-0.5 text-[11px] text-[#788290] tabular-nums">
-                              کد پرونده: {toPersianDigits(projectCodeMap.get(doc.projectId) ?? '')}
-                            </div>
-                          )}
-                          {effectiveBudgetCode && (
-                            <div className="mt-1 inline-flex items-center gap-1 rounded border border-[#DFD7C4] bg-[#FAF6EC] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6C5427] tabular-nums">
-                              <span>کد بودجه:</span>
-                              <span dir="ltr">{toPersianDigits(effectiveBudgetCode)}</span>
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-xs whitespace-nowrap">
-                          <div className="tabular-nums font-medium text-[#2B3033]">
-                            {formatJalaliDate(doc.date)}
-                          </div>
-                          <div
-                            className={`mt-0.5 font-medium ${
-                              doc.status === 'نیازمند پیگیری'
-                                ? 'text-[#9E3B3B]'
-                                : doc.status === 'جاری'
-                                  ? 'text-[#243B5A]'
-                                  : 'text-[#6C7580]'
-                            }`}
-                          >
-                            {doc.status}
+                        <td className="px-4 py-2.5 text-xs whitespace-nowrap">
+                          <div className="flex items-center gap-2 tabular-nums">
+                            <span className="text-[#3C4652]">{formatJalaliDate(doc.date)}</span>
+                            <span
+                              className={`text-[11px] font-medium ${
+                                doc.status === 'نیازمند پیگیری'
+                                  ? 'text-[#9E3B3B]'
+                                  : doc.status === 'جاری'
+                                    ? 'text-[#243B5A]'
+                                    : 'text-[#788290]'
+                              }`}
+                            >
+                              · {doc.status}
+                            </span>
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-xs">
-                          {docAttachments.length === 0 ? (
-                            <span className="text-[#7C8287]">—</span>
-                          ) : (
-                            <div className="space-y-1">
-                              {docAttachments.map((att) => (
-                                <div key={att.id} className="flex items-center gap-1.5">
-                                  <Paperclip className="h-3 w-3 shrink-0 text-[#243B5A]" />
-                                  {canPreviewAttachment(att) ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPreviewState({ att, siblings: docAttachments })
-                                      }
-                                      className="max-w-[140px] truncate text-right text-[#243B5A] hover:underline cursor-pointer"
-                                      title={`مشاهده ${att.fileName}`}
-                                    >
-                                      {att.fileName}
-                                    </button>
-                                  ) : (
-                                    <span className="max-w-[140px] truncate">{att.fileName}</span>
-                                  )}
-                                  {canPreviewAttachment(att) && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPreviewState({ att, siblings: docAttachments })
-                                      }
-                                      className="text-[#243B5A] hover:underline cursor-pointer"
-                                      title="مشاهده پیوست"
-                                    >
-                                      <Eye className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => downloadAttachment(att)}
-                                    className="text-[#5B6268] hover:text-[#2B3033] cursor-pointer"
-                                    title="دانلود"
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
+                        <td
+                          className="px-4 py-2.5 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setViewingDoc(doc)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                              title="مشاهده کامل سند"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setEditingDoc(doc)}
@@ -966,6 +878,35 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             }}
           />
         </>
+      )}
+
+      {viewingDoc && (
+        <DocumentDetailModal
+          doc={viewingDoc}
+          partyRole={inferDocumentPartyRole(viewingDoc.category, viewingDoc.partyRole)}
+          projectName={
+            viewingDoc.projectId
+              ? projectMap.get(viewingDoc.projectId) ?? '—'
+              : 'عمومی دفتر فنی'
+          }
+          projectCode={
+            viewingDoc.projectId ? projectCodeMap.get(viewingDoc.projectId) : undefined
+          }
+          budgetCode={resolveEffectiveBudgetCode(
+            viewingDoc,
+            projectObjMap,
+            budgetByProjectMap
+          )}
+          attachments={attachmentMapByDocId.get(viewingDoc.id) ?? []}
+          onPreviewAttachment={(att, siblings) => setPreviewState({ att, siblings })}
+          onDownloadAttachment={(att) => void downloadAttachment(att)}
+          onEdit={() => {
+            const target = viewingDoc;
+            setViewingDoc(null);
+            setEditingDoc(target);
+          }}
+          onClose={() => setViewingDoc(null)}
+        />
       )}
 
       {editingDoc !== undefined && (
@@ -1754,6 +1695,205 @@ const DocumentEditorWindow: React.FC<{
           </button>
         </div>
       </form>
+    </FloatingWindow>
+  );
+};
+
+const DocumentDetailModal: React.FC<{
+  doc: DocumentItem;
+  partyRole: DocumentPartyRole;
+  projectName: string;
+  projectCode?: string;
+  budgetCode?: string;
+  attachments: AttachmentRecord[];
+  onPreviewAttachment: (att: AttachmentRecord, siblings: AttachmentRecord[]) => void;
+  onDownloadAttachment: (att: AttachmentRecord) => void;
+  onEdit: () => void;
+  onClose: () => void;
+}> = ({
+  doc,
+  partyRole,
+  projectName,
+  projectCode,
+  budgetCode,
+  attachments,
+  onPreviewAttachment,
+  onDownloadAttachment,
+  onEdit,
+  onClose,
+}) => {
+  return (
+    <FloatingWindow
+      title={`${doc.category}: ${doc.subject}`}
+      onClose={onClose}
+      width={680}
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-lg border border-[#CAD6E6] bg-[#EEF4FA] px-2.5 py-1 text-xs font-semibold text-[#1D3250]">
+            {doc.category}
+          </span>
+          <span
+            className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+              doc.status === 'نیازمند پیگیری'
+                ? 'border-[#DFBEBE] bg-[#FBF1F1] text-[#9E3B3B]'
+                : doc.status === 'جاری'
+                  ? 'border-[#CAD6E6] bg-[#F5F8FC] text-[#243B5A]'
+                  : 'border-[#E2DDD0] bg-[#FAF8F3] text-[#6C7580]'
+            }`}
+          >
+            {doc.status}
+          </span>
+          {doc.formSubmissionId && (
+            <span className="rounded-lg border border-[#D7C7A3] bg-[#FBF7EE] px-2.5 py-1 text-xs font-medium text-[#8C6825]">
+              ثبت‌شده از فرم‌ساز
+            </span>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5">
+          <div className="text-[11px] text-[#788290]">موضوع کامل سند / نامه</div>
+          <div className="mt-1 text-sm font-semibold leading-6 text-[#1D3250]">
+            {doc.subject}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">شماره اتوماسیون اداری</div>
+            <div className="mt-0.5 font-semibold text-[#263448] tabular-nums">
+              {doc.documentNumber ? toPersianDigits(doc.documentNumber) : '—'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">شماره اختصاصی سامانه</div>
+            <div dir="ltr" className="mt-0.5 text-right font-semibold text-[#1D3250] tabular-nums">
+              {doc.systemDocumentNumber ? toPersianDigits(doc.systemDocumentNumber) : '—'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">تاریخ سند</div>
+            <div className="mt-0.5 font-medium text-[#263448] tabular-nums">
+              {formatJalaliDate(doc.date)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${getPartyRoleBadgeClasses(partyRole)}`}
+              >
+                {partyRole}
+              </span>
+            </div>
+            <div className="mt-1 font-medium text-[#263448]">
+              {doc.senderOrReceiver || '—'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">پروژه مرتبط</div>
+            <div className="mt-0.5 font-medium text-[#263448]">
+              {projectName}
+              {projectCode ? ` (${toPersianDigits(projectCode)})` : ''}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#ECE7DC] bg-[#FFFFFF] p-3">
+            <div className="text-[11px] text-[#788290]">کد بودجه</div>
+            <div className="mt-0.5 font-medium text-[#6C5427] tabular-nums">
+              {budgetCode ? toPersianDigits(budgetCode) : '—'}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FFFFFF] p-3.5 space-y-1.5">
+          <div className="text-xs font-semibold text-[#243B5A]">متن و خلاصه نامه / سند</div>
+          <p className="whitespace-pre-wrap text-xs leading-7 text-[#374250]">
+            {doc.summary?.trim() || 'متن یا توضیحی برای این سند ثبت نشده است.'}
+          </p>
+        </div>
+
+        {doc.signatures && doc.signatures.length > 0 && (
+          <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-[#243B5A]">امضاها و تأییدیه‌ها</div>
+            <div className="divide-y divide-[#ECE7DC] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
+              {doc.signatures.map((sig, idx) => (
+                <div key={`${sig.snapshotFullName}-${idx}`} className="px-3 py-2 text-xs">
+                  <span className="font-medium text-[#263448]">{sig.snapshotFullName}</span>
+                  {sig.snapshotRoleTitle && (
+                    <span className="text-[#5B6573]"> — {sig.snapshotRoleTitle}</span>
+                  )}
+                  {sig.comment && (
+                    <div className="mt-0.5 text-[11px] text-[#788290]">{sig.comment}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#243B5A]">
+            <Paperclip className="h-3.5 w-3.5" />
+            <span>پیوست‌ها ({toPersianDigits(attachments.length)})</span>
+          </div>
+          {attachments.length === 0 ? (
+            <div className="text-xs text-[#788290]">پیوستی برای این سند ثبت نشده است.</div>
+          ) : (
+            <div className="divide-y divide-[#ECE7DC] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-[#263448]">{att.fileName}</div>
+                    <div className="text-[11px] text-[#788290]">
+                      {formatFileSize(att.size)} · {formatJalaliDate(att.createdAt)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {canPreviewAttachment(att) && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewAttachment(att, attachments)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>مشاهده</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDownloadAttachment(att)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>دانلود</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-[#E6E2D8] pt-3">
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+            <span>ویرایش سند</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-[#243B5A] bg-[#243B5A] px-5 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+          >
+            بستن
+          </button>
+        </div>
+      </div>
     </FloatingWindow>
   );
 };

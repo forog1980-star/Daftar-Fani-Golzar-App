@@ -14,6 +14,26 @@ export interface SystemChangeLogEntry {
 
 export const SYSTEM_CHANGE_LOG_ENTRIES: SystemChangeLogEntry[] = [
   {
+    id: 'chg-14050918-export-unification',
+    dateJalali: '۱۴۰۵/۰۹/۱۸',
+    version: '1.4.2',
+    category: 'یکپارچه‌سازی خروجی‌ها و گزارش‌گیری',
+    title: 'یکپارچه‌سازی فرمت‌های خروجی Word (.docx)، Excel (.xlsx) و PDF (.pdf) در تمامی ۱۶ بخش و زیرصفحه نرم‌افزار',
+    details:
+      'ایجاد ماژول کمکی خالص unifiedExportPayloads.ts و تکمیل ۱۱ فایل رابط کاربری (داشبورد، مرکز گزارش‌ها، پنل گزارش عملکرد دفتر فنی، پشتیبانی و سوابق، پرونده پروژه، فرم‌های سازمانی تتبع و پیشنهاد بودجه، مودال انتخاب و جزئیات ردیف تتبع و فرم‌ساز) به‌طوری که هر سه فرمت Word، Excel و PDF به‌صورت واقعی، فعال و متناسب با داده‌های همان بخش در دسترس باشند. صحت ۴۸ فایل خروجی واقعی (۱۶ بخش × ۳ فرمت) همراه با ساختار راست‌به‌چپ فارسی و دست‌نخوردگی کامل فایل قفل‌شده exportEngine.ts و نقطه بازیابی مستقل export-unification-recovery-2026-12-09.tgz تأیید شد.',
+    reportRef: 'docs/reports/TECHNICAL-MANAGEMENT-REPORT-2026-12-09.md',
+  },
+  {
+    id: 'chg-14050918-ui-declutter',
+    dateJalali: '۱۴۰۵/۰۹/۱۸',
+    version: '1.4.2',
+    category: 'بازطراحی و خلوت‌سازی رابط کاربری',
+    title: 'خلوت‌سازی رابط کاربری ۱۳ بخش اصلی سامانه با منوی یکپارچه خروجی، بخش‌های کشویی و مرکز گزارش‌های فشرده',
+    details:
+      'پیش از شروع کار، نقطه بازیابی ui-declutter-recovery-2026-12-09.tgz (۱۵۱٬۰۴۸ بایت) ساخته، با SHA-256 راستی‌آزمایی و تحویل شد. سپس دو مؤلفه مشترک جدید UnifiedReportExportMenu و CollapsibleSection ایجاد و در ۱۳ فایل رابط کاربری (مرکز گزارش‌ها، عملکرد دفتر فنی، نوار خروجی بخش‌ها، داشبورد، بودجه و پیشنهاد بودجه، فهرست و پرونده پروژه، اقدامات، اسناد، فرم‌ساز و پشتیبانی) اعمال گردید تا دکمه‌های پراکنده جمع‌وجور شده، مرکز گزارش‌ها با انتخابگر کشویی و پیش‌نمایش درخواستی نمایش یابد و فضای کار برای کاربر خلوت‌تر و خواناتر شود.',
+    reportRef: 'docs/reports/TECHNICAL-MANAGEMENT-REPORT-2026-12-09.md',
+  },
+  {
     id: 'chg-14050911-budget-conversion-visual',
     dateJalali: '۱۴۰۵/۰۹/۱۱',
     version: '1.4.2',
@@ -106,31 +126,32 @@ export const SYSTEM_CHANGE_LOG_ENTRIES: SystemChangeLogEntry[] = [
 ];
 
 export const TODAY_VERIFICATION_SUMMARY = [
-  'بررسی TypeScript (tsc --noEmit)، compile_applet و lint_applet: موفق با صفر خطا.',
-  'آزمون عیب‌یابی مسیر شبکه و پروکسی ویندوز (verify-network-diagnostics.cjs): موفق.',
-  'آزمون چرخه عمر پایدار و بازگشت خودکار OTA ویندوز (test:ota-lifecycle): موفق.',
-  'آزمون OTA، خروجی‌ها، مدیریت will-prevent-unload، لغو فوری، نگهبان توقف و پاک‌سازی نشانه ناتمام (test:ota-exports): ۸ از ۸ مجموعه موفق.',
-  'آزمون فرم‌های سازمانی بودجه و صورت‌وضعیت (verify-three-org-forms.ts): ۶ از ۶ بررسی موفق.',
-  'آزمون پیگیری بودجه و تبدیل ارقام (test:budget-tracking): موفق.',
-  'آزمون جامع یکپارچگی، پرونده پروژه، صورت‌وضعیت و Migration نسخه ۳ به ۴ دیتابیس (test:integrity-dossier): ۷ از ۷ موفق.',
-  'آزمون ناوبری بازگشت (test:navigation): ۱۱ از ۱۱ سناریو موفق.',
-  'آزمون ذخیره‌سازی دسکتاپ، پشتیبان دوتایی و کنترل هش فایل قفل‌شده storagePolicy.cjs (test:storage-backup): ۷ از ۷ موفق.',
+  'تولید و راستی‌آزمایی دو نقطه بازیابی مستقل (ui-declutter-recovery-2026-12-09.tgz و export-unification-recovery-2026-12-09.tgz) با کنترل SHA-256 و آزمون Dry-run.',
+  'بررسی واقعی ۴۸ فایل خروجی تولیدشده (۱۶ بخش × ۳ فرمت Word/Excel/PDF): تأیید word/document.xml و <w:bidi/>، ساختار ExcelJS و rightToLeft="1"، و امضای %PDF-1.4/%%EOF با محتوای فارسی.',
+  'کنترل دست‌نخوردگی ۸ فایل قفل‌شده (LOCKED-FILES-BASELINE.sha256): ۸ از ۸ فایل بدون تغییر (شامل storagePolicy.cjs، exportEngine.ts، database.ts، package.json و bun.lock).',
+  'بررسی TypeScript، ساخت تولیدی و لینت (bun run lint، bun run build، compile_applet و lint_applet): موفق با صفر خطا.',
+  'آزمون ناوبری بازگشت (bun run test:navigation): ۱۱ از ۱۱ سناریو موفق.',
+  'آزمون OTA و خروجی‌ها (bun run test:ota-exports): ۸ از ۸ مجموعه موفق.',
+  'آزمون ذخیره‌سازی دسکتاپ، پشتیبان دوتایی و کنترل هش storagePolicy.cjs (bun run test:storage-backup): ۷ از ۷ مجموعه موفق.',
+  'آزمون جامع یکپارچگی داده، پرونده پروژه، صورت‌وضعیت و دیتابیس (bun run test:integrity-dossier): ۷ از ۷ مجموعه موفق.',
+  'آزمون پیگیری بودجه و تبدیل ارقام (bun run test:budget-tracking) و چرخه عمر پایدار OTA (bun run test:ota-lifecycle): هر دو موفق.',
 ];
 
 export function buildSystemDailyReportPayload(letterhead: LetterheadConfig): ExportTablePayload {
   return {
     title: 'گزارش فنی و مدیریتی اقدامات ثبت‌شده سامانه دفتر فنی اداره گلزار شهدا',
-    subtitle: 'نسخه ۱.۴.۲ — تاریخ گزارش: چهارشنبه ۱۴۰۵/۰۹/۱۱ (۲۰۲۶-۱۲-۰۲)',
-    documentNumber: 'گزارش-فنی-مدیریتی-۱۴۰۵۰۹۱۱',
+    subtitle: 'نسخه ۱.۴.۲ — تاریخ گزارش: چهارشنبه ۱۴۰۵/۰۹/۱۸ (۲۰۲۶-۱۲-۰۹)',
+    documentNumber: 'گزارش-فنی-مدیریتی-۱۴۰۵۰۹۱۸',
     date: todayIsoDate(),
     letterhead,
     summaryRows: [
       { label: 'نسخه نرم‌افزار', value: '۱.۴.۲ (DB_VERSION = 4)' },
-      { label: 'تاریخ ثبت گزارش در سامانه', value: 'چهارشنبه ۱۴۰۵/۰۹/۱۱ (۲۰۲۶-۱۲-۰۲)' },
-      { label: 'وضعیت داده‌های آزمایشی', value: 'صفر (آماده و امن برای داده‌های واقعی)' },
-      { label: 'سلامت سیاست ذخیره دسکتاپ', value: 'electron/storagePolicy.cjs بدون تغییر (SHA-256 تأییدشده)' },
-      { label: 'وضعیت آزمون‌های خودکار ایزوله', value: 'همه ۸ مجموعه آزمون + کامپایل و لینت — ۱۰۰٪ موفق' },
-      { label: 'گزارش جامع فنی و مدیریتی', value: 'docs/reports/TECHNICAL-MANAGEMENT-REPORT-2026-12-02.md' },
+      { label: 'تاریخ ثبت گزارش در سامانه', value: 'چهارشنبه ۱۴۰۵/۰۹/۱۸ (۲۰۲۶-۱۲-۰۹)' },
+      { label: 'پوشش خروجی‌های یکپارچه', value: '۱۶ بخش و زیرصفحه × ۳ فرمت Word / Excel / PDF (۴۸/۴۸ خروجی تأییدشده)' },
+      { label: 'نقاط بازیابی ثبت‌شده امروز', value: 'ui-declutter-recovery-2026-12-09.tgz و export-unification-recovery-2026-12-09.tgz' },
+      { label: 'سلامت ۸ فایل قفل‌شده و داده‌ها', value: '۸ از ۸ فایل قفل‌شده دست‌نخورده (SHA-256 تأییدشده) — صفر تغییر در دیتابیس' },
+      { label: 'وضعیت آزمون‌های خودکار (Bun 1.4.5)', value: 'همه ۸ مجموعه آزمون + کامپایل و لینت — ۱۰۰٪ موفق' },
+      { label: 'گزارش جامع فنی و مدیریتی', value: 'docs/reports/TECHNICAL-MANAGEMENT-REPORT-2026-12-09.md' },
     ],
     narrativeParagraphs: [
       ...SYSTEM_CHANGE_LOG_ENTRIES.map(
@@ -147,6 +168,6 @@ export function buildSystemDailyReportPayload(letterhead: LetterheadConfig): Exp
       item.reportRef || '—',
     ]),
     notes:
-      'این گزارش مستقیماً از سوابق تغییرات ثبت‌شده در نسخه ۱.۴.۲ سامانه تولید شده است. تفکیک وضعیت تأیید: تمامی تغییرات در محیط ایزوله آزمایش و تأیید شده‌اند؛ ساخت و انتشار نسخه پایدار Setup.exe ویندوز روی GitHub Releases و آزمون میدانی روی رایانه ویندوز کاربر به‌عنوان گام استقرار بعدی باقی مانده است.',
+      'این گزارش مستقیماً از سوابق تغییرات ثبت‌شده در نسخه ۱.۴.۲ سامانه تولید شده است. تفکیک وضعیت تأیید: تمامی تغییرات و ۴۸ خروجی واقعی در محیط ایزوله آزمایش و تأیید شده‌اند؛ بازبینی چشمی نهایی فایل‌های PDF در مرورگر و انتقال (Push) تغییرات به مخزن GitHub (شاخه main) توسط کاربر به‌عنوان گام نهایی باقی مانده است.',
   };
 }

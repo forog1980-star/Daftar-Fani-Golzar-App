@@ -630,7 +630,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
               icon={<ClipboardList className="h-4.5 w-4.5 shrink-0 text-[#243B5A]" />}
               title={
                 <h4 className="text-sm font-bold text-[#243B5A]">
-                  گزارش اقدامات و تغییرات ثبت‌شده سامانه ({toPersianDigits('۱۴۰۵/۰۹/۱۱')})
+                  گزارش اقدامات و تغییرات ثبت‌شده سامانه ({toPersianDigits(SYSTEM_CHANGE_LOG_ENTRIES[0]?.dateJalali || '۱۴۰۵/۰۹/۱۸')})
                 </h4>
               }
               summary={
@@ -644,7 +644,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#ECE7DC] bg-[#FAF8F3] px-3.5 py-2.5 text-xs text-[#263448]">
                   <span>
-                    تمامی تغییرات و گزارش‌های فنی و مدیریتی امروز ({toPersianDigits('۱۴۰۵/۰۹/۱۱')}) در نسخه{' '}
+                    تمامی تغییرات و گزارش‌های فنی و مدیریتی امروز ({toPersianDigits(SYSTEM_CHANGE_LOG_ENTRIES[0]?.dateJalali || '۱۴۰۵/۰۹/۱۸')}) در نسخه{' '}
                     <strong className="font-bold text-[#243B5A]">
                       {toPersianDigits(activeAppVersion)}
                     </strong>{' '}
@@ -667,7 +667,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                           const payload = buildSystemDailyReportPayload(store.settings.letterhead);
                           const outcome = await exportToPdfFile(
                             payload,
-                            'gozaresh-eghdamat-samane-1405-09-11'
+                            'gozaresh-eghdamat-samane-1405-09-18'
                           );
                           if (outcome.ok) {
                             setNotice('گزارش فنی و مدیریتی سامانه در قالب PDF ذخیره شد.');
@@ -686,7 +686,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                           const payload = buildSystemDailyReportPayload(store.settings.letterhead);
                           const outcome = await exportToWordDocx(
                             payload,
-                            'gozaresh-eghdamat-samane-1405-09-11.docx'
+                            'gozaresh-eghdamat-samane-1405-09-18.docx'
                           );
                           if (outcome.ok) {
                             setNotice('گزارش فنی و مدیریتی سامانه در قالب Word ذخیره شد.');
@@ -705,7 +705,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                           const payload = buildSystemDailyReportPayload(store.settings.letterhead);
                           const outcome = await exportToExcelXlsx(
                             payload,
-                            'gozaresh-eghdamat-samane-1405-09-11'
+                            'gozaresh-eghdamat-samane-1405-09-18'
                           );
                           if (outcome.ok) {
                             setNotice('گزارش فنی و مدیریتی سامانه در قالب Excel ذخیره شد.');
@@ -724,7 +724,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                           const payload = buildSystemDailyReportPayload(store.settings.letterhead);
                           const outcome = await exportToJson(
                             payload,
-                            'gozaresh-eghdamat-samane-1405-09-11.json'
+                            'gozaresh-eghdamat-samane-1405-09-18.json'
                           );
                           if (outcome.ok) {
                             setNotice('گزارش فنی و مدیریتی سامانه در قالب JSON ذخیره شد.');

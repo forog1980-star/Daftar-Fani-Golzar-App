@@ -20,6 +20,10 @@ import {
   revealSavedDesktopFile,
   SaveFileOutcome,
 } from '../../utils/platformBridge';
+import {
+  UnifiedExportMenuItem,
+  UnifiedReportExportMenu,
+} from '../common/UnifiedReportExportMenu';
 
 interface SectionReportExportBarProps {
   buildExport: () => { payload: ExportTablePayload; slug: string };
@@ -111,50 +115,65 @@ export const SectionReportExportBar: React.FC<SectionReportExportBarProps> = ({ 
     }
   };
 
+  const menuItems: UnifiedExportMenuItem[] = [
+    {
+      id: 'pdf',
+      label: 'خروجی PDF',
+      description: 'نسخه رسمی آماده چاپ در قطع A4',
+      icon: <FileDown className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      onClick: () => void handleExport('pdf'),
+    },
+    {
+      id: 'word',
+      label: 'خروجی Word',
+      description: 'فایل قابل ویرایش (.docx) با سربرگ رسمی',
+      icon: <FileText className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      onClick: () => void handleExport('word'),
+    },
+    {
+      id: 'excel',
+      label: 'خروجی Excel',
+      description: 'فایل صفحه‌گسترده (.xlsx) جهت تحلیل و بایگانی',
+      icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+      tone: 'success',
+      onClick: () => void handleExport('excel'),
+    },
+  ];
+
+  const busyLabel =
+    exportingFormat === 'pdf'
+      ? 'در حال ساخت PDF...'
+      : exportingFormat === 'word'
+        ? 'در حال آماده‌سازی Word...'
+        : 'در حال آماده‌سازی Excel...';
+
   return (
     <>
       <section
         aria-label="خروجی گزارش"
-        className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] px-4 py-3.5 sm:px-5 shadow-[0_2px_8px_rgba(29,50,80,0.04)]"
+        className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] px-4 py-3 sm:px-5 shadow-[0_2px_8px_rgba(29,50,80,0.04)]"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h3 className="text-sm font-bold text-[#1D3250]">خروجی گزارش</h3>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={exportingFormat !== null}
-              onClick={() => void handleExport('pdf')}
-              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-xl border border-[#243B5A] bg-[#FAF8F3] px-4 text-xs font-medium text-[#243B5A] transition-colors hover:bg-[#E5EBF2] disabled:opacity-60 cursor-pointer whitespace-nowrap sm:flex-initial"
-            >
-              <FileDown className="h-4 w-4 shrink-0" />
-              <span>
-                {exportingFormat === 'pdf' ? 'در حال ساخت PDF...' : 'خروجی PDF'}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={exportingFormat !== null}
-              onClick={() => void handleExport('word')}
-              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-xl border border-[#263B54] bg-[#263B54] px-4 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#364F6D] disabled:opacity-60 cursor-pointer whitespace-nowrap sm:flex-initial"
-            >
-              <FileText className="h-4 w-4 shrink-0" />
-              <span>
-                {exportingFormat === 'word' ? 'در حال آماده‌سازی Word...' : 'خروجی Word'}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={exportingFormat !== null}
-              onClick={() => void handleExport('excel')}
-              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-xl border border-[#C2A866] bg-[#F2E7C9] px-4 text-xs font-semibold text-[#263B54] transition-colors hover:bg-[#EADBB2] disabled:opacity-60 cursor-pointer whitespace-nowrap sm:flex-initial"
-            >
-              <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#263B54]" />
-              <span>
-                {exportingFormat === 'excel' ? 'در حال آماده‌سازی Excel...' : 'خروجی Excel'}
-              </span>
-            </button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-xs sm:text-sm font-bold text-[#1D3250]">خروجی گزارش این بخش</h3>
+            <p className="text-[11px] text-[#647080] mt-0.5">
+              دریافت گزارش رسمی با داده‌های فعلی در قالب PDF، Word یا Excel
+            </p>
           </div>
+
+          <UnifiedReportExportMenu
+            label="خروجی گزارش"
+            items={menuItems}
+            busy={exportingFormat !== null}
+            busyLabel={busyLabel}
+            variant="secondary"
+            align="left"
+            direction="up"
+            menuTitle="انتخاب قالب خروجی گزارش"
+            className="shrink-0"
+          />
         </div>
       </section>
 

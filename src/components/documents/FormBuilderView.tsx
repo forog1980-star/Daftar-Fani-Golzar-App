@@ -98,6 +98,7 @@ import {
   StatementPaperSheetEditor,
 } from '../projects/StatementPaperSheetEditor';
 import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
+import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 import { canPreviewAttachment } from '../../utils/attachmentPreview';
 import {
   extractIndexableValues,
@@ -562,25 +563,25 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
       {/* Form Builder Header & Word/Excel Importer */}
       <div className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 space-y-3 shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap">
+          <div className="grid grid-cols-1 gap-1 rounded-xl border border-[#ECE7DC] bg-[#FAF8F3] p-1 sm:grid-cols-2 lg:flex lg:flex-wrap">
             <button
               type="button"
               onClick={() => setViewMode('templates')}
-              className={`inline-flex h-9 items-center justify-center rounded-xl px-3.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex h-9 items-center justify-center rounded-lg px-3.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                 viewMode === 'templates'
-                  ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
-                  : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6268] hover:bg-[#F3EFE6]'
+                  ? 'bg-[#243B5A] text-[#FAF8F3] shadow-xs'
+                  : 'text-[#526071] hover:bg-[#FFFFFF] hover:text-[#1D3250]'
               }`}
             >
-              قالب‌های فرم و دو فرم مرجع ({toPersianDigits(store.formTemplates.length)})
+              قالب‌های فرم و مرجع ({toPersianDigits(store.formTemplates.length)})
             </button>
             <button
               type="button"
               onClick={() => setViewMode('submissions')}
-              className={`inline-flex h-9 items-center justify-center rounded-xl px-3.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex h-9 items-center justify-center rounded-lg px-3.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                 viewMode === 'submissions'
-                  ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
-                  : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6268] hover:bg-[#F3EFE6]'
+                  ? 'bg-[#243B5A] text-[#FAF8F3] shadow-xs'
+                  : 'text-[#526071] hover:bg-[#FFFFFF] hover:text-[#1D3250]'
               }`}
             >
               فرم‌های تکمیل‌شده ({toPersianDigits(store.formSubmissions.length)})
@@ -619,7 +620,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && searchQuery) setSearchQuery('');
               }}
-              placeholder="جست‌وجوی بلادرنگ کلمه‌به‌کلمه در عنوان قالب، شماره فرم، کد سامانه، پروژه، نام‌ها و محتوای فرم‌ها..."
+              placeholder="جست‌وجو در عنوان قالب، شماره فرم، کد سامانه، پروژه یا محتوای فرم‌ها..."
               className="h-9 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] pr-9 pl-8 text-xs text-[#2B3033] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
             />
             {searchQuery && (
@@ -634,16 +635,12 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
             )}
           </div>
           {searchQuery.trim() && (
-            <div className="text-[11px] font-medium text-[#243B5A] whitespace-nowrap">
+            <div className="text-[11px] font-medium text-[#243B5A] whitespace-nowrap tabular-nums">
               یافته‌ها: {toPersianDigits(filteredTemplates.length)} قالب ·{' '}
               {toPersianDigits(filteredSubmissions.length)} فرم تکمیل‌شده
             </div>
           )}
         </div>
-
-        <p className="text-xs text-[#5B6268]">
-          فایل‌های Word و Excel مستقیماً به فرم استاندارد قابل تکمیل تبدیل و جایگزین می‌شوند؛ «فرم رسیدگی به صورت وضعیت» به‌صورت خودکار روی برگه رسمی تک‌صفحه‌ای باز می‌شود.
-        </p>
 
         {importStatus && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D5DEC8] bg-[#F2F6EE] px-3 py-2 text-xs text-[#2D6A4F]">
@@ -681,33 +678,33 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
             return (
               <div
                 key={tpl.id}
-                className={`flex flex-col justify-between border border-[#E2DDD0] bg-[#FFFFFF] p-5 ${
+                className={`flex flex-col justify-between rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-5 shadow-[0_2px_8px_rgba(29,50,80,0.04)] ${
                   tpl.disabled ? 'opacity-75' : ''
                 }`}
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5B6268]">
-                    <span>
+                    <span className="tabular-nums">
                       {tpl.code} · {tpl.documentKind || 'فرم'} · نسخه {toPersianDigits(tpl.version)}
-                      {tpl.isReferenceForm ? ' · فرم مرجع مستقل' : ''}
+                      {tpl.isReferenceForm ? ' · مرجع' : ''}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {tpl.isVerifiedForBinding && (
-                        <span className="rounded border border-[#C6D5C4] bg-[#E7ECE6] px-1.5 py-0.5 text-[10px] text-[#2D6A4F]">
+                        <span className="rounded-md border border-[#C6D5C4] bg-[#E7ECE6] px-1.5 py-0.5 text-[10px] text-[#2D6A4F]">
                           تطبیق‌شده با PDF
                         </span>
                       )}
                       {tpl.disabled && (
-                        <span className="rounded border border-[#E6C5C5] bg-[#FBF1F1] px-1.5 py-0.5 text-[10px] text-[#9E3B3B]">
+                        <span className="rounded-md border border-[#E6C5C5] bg-[#FBF1F1] px-1.5 py-0.5 text-[10px] text-[#9E3B3B]">
                           غیرفعال
                         </span>
                       )}
-                      <span>{toPersianDigits(tpl.blocks.length)} بخش</span>
+                      <span className="tabular-nums">{toPersianDigits(tpl.blocks.length)} بخش</span>
                     </div>
                   </div>
-                  <h3 className="mt-2 text-sm font-semibold text-[#2B3033]">{tpl.title}</h3>
+                  <h3 className="mt-2 text-sm font-semibold text-[#1D3250]">{tpl.title}</h3>
                   {(tpl.description || tpl.workflowPurpose) && (
-                    <p className="mt-1.5 text-xs leading-6 text-[#5B6268]">
+                    <p className="mt-1.5 text-xs leading-6 text-[#5B6268] line-clamp-2">
                       {tpl.description || tpl.workflowPurpose}
                     </p>
                   )}
@@ -717,7 +714,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                       <span>اعتبار: {formatJalaliDate(tpl.validityDate)}</span>
                     )}
                     {boundFieldsCount > 0 && (
-                      <span className="text-[#243B5A]">
+                      <span className="text-[#243B5A] tabular-nums">
                         {toPersianDigits(boundFieldsCount)} فیلد متصل به سامانه
                       </span>
                     )}
@@ -729,7 +726,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                     type="button"
                     disabled={Boolean(tpl.disabled)}
                     onClick={() => setFillingTarget({ template: tpl, submission: null })}
-                    className={`inline-flex items-center gap-1.5 border px-3.5 py-1.5 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-medium ${
                       tpl.disabled
                         ? 'border-[#D4CEBF] bg-[#F3EFE6] text-[#7C8287] cursor-not-allowed'
                         : 'border-[#243B5A] bg-[#243B5A] text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer'
@@ -745,11 +742,11 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                     </span>
                   </button>
                   <label
-                    className="inline-flex items-center gap-1 border border-[#B99A62] bg-[#FFFBF2] px-2.5 py-1.5 text-xs font-medium text-[#785616] hover:bg-[#F7EFE0] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#D4C39A] bg-[#FFFBF2] px-2.5 py-1.5 text-xs font-medium text-[#785616] hover:bg-[#F7EFE0] cursor-pointer"
                     title="جایگزینی مستقیم این قالب با فایل Word یا Excel استاندارد"
                   >
                     <FileUp className="h-3.5 w-3.5" />
-                    <span>جایگزینی با Word/Excel</span>
+                    <span>جایگزینی Word/Excel</span>
                     <input
                       type="file"
                       accept=".docx,.xlsx,.xls"
@@ -760,16 +757,16 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setEditingTemplate(tpl)}
-                    className="inline-flex items-center gap-1 border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#2B3033] hover:bg-[#ECE7DA] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#2B3033] hover:bg-[#ECE7DA] cursor-pointer"
                   >
                     <Edit2 className="h-3.5 w-3.5" />
-                    <span>ویرایش ساختار</span>
+                    <span>ساختار</span>
                   </button>
                   {!tpl.isReferenceForm && (
                     <button
                       type="button"
                       onClick={() => setDeletingTemplate(tpl)}
-                      className="inline-flex h-8 w-8 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
                       title="حذف قالب"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -785,7 +782,11 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
 
       {/* Filled Submissions List */}
       {viewMode === 'submissions' && (
-        <div className="border border-[#E2DDD0] bg-[#FFFFFF] overflow-x-auto">
+        <div
+          className={`rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] overflow-x-auto shadow-[0_2px_8px_rgba(29,50,80,0.04)] ${
+            filteredSubmissions.length > 0 && filteredSubmissions.length <= 2 ? 'min-h-[260px]' : ''
+          }`}
+        >
           {filteredSubmissions.length === 0 ? (
             <div className="p-8 text-center text-sm text-[#7C8287]">
               {searchQuery.trim()
@@ -804,7 +805,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#ECE7DA]">
-                {filteredSubmissions.map((sub) => {
+                {filteredSubmissions.map((sub, idx) => {
                   const tpl = store.formTemplates.find((t) => t.id === sub.templateId);
                   const confirmedSigs = sub.signatures.filter((s) => s.isSignedConfirmed).length;
                   const subAttachmentCount = store.attachments.filter(
@@ -812,6 +813,8 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                       a.formSubmissionId === sub.id ||
                       (sub.attachmentIds ?? []).includes(a.id)
                   ).length;
+                  const openMenuUp =
+                    filteredSubmissions.length > 2 && idx >= filteredSubmissions.length - 2;
                   return (
                     <tr key={sub.id} className="hover:bg-[#FAF8F3]">
                       <td className="px-4 py-3">
@@ -854,129 +857,142 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setFillingTarget({ template: tpl, submission: sub })}
-                              className="border border-[#CEC7B6] bg-[#FAF8F3] px-2.5 py-1 text-xs hover:bg-[#ECE7DA] cursor-pointer"
+                              className="inline-flex h-8 items-center rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-2.5 text-xs font-medium text-[#1D3250] hover:bg-[#ECE7DA] cursor-pointer"
                             >
                               مشاهده / ویرایش
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setImportError('');
-                              const stmtDraft = getStatementDraftFromSubmission(sub);
-                              const cumDraft = getCumulativeDraftFromSubmission(sub);
-                              const activeBlocks =
-                                sub.templateSnapshot?.blocks ?? tpl?.blocks ?? [];
-                              const outcome = stmtDraft
-                                ? await exportOfficialStatementWordDocx(
-                                    stmtDraft,
-                                    `صورت-وضعیت-${sub.submissionNumber || sub.id}`,
-                                    store.settings.statementDefaults
-                                  )
-                                : cumDraft
-                                  ? await exportCumulativeStatementWordDocx(
-                                      cumDraft,
-                                      `صورت-وضعیت-تجمیعی-${sub.submissionNumber || sub.id}`
-                                    )
-                                  : hasStructuredDocumentBlocks(activeBlocks)
-                                    ? await exportOrderedFormWordDocx(
-                                        sub.templateTitle,
-                                        activeBlocks,
-                                        sub,
-                                        `form-${sub.submissionNumber || sub.id}`
+                          <UnifiedReportExportMenu
+                            label="خروجی"
+                            menuTitle="انتخاب قالب خروجی فرم"
+                            size="sm"
+                            variant="secondary"
+                            align="left"
+                            direction={openMenuUp ? 'up' : 'down'}
+                            items={[
+                              {
+                                id: 'word',
+                                label: 'خروجی Word (.docx)',
+                                description: 'فایل قابل ویرایش راست‌چین با فونت B Zar',
+                                icon: <FileText className="h-3.5 w-3.5" />,
+                                tone: 'primary',
+                                onClick: async () => {
+                                  setImportError('');
+                                  const stmtDraft = getStatementDraftFromSubmission(sub);
+                                  const cumDraft = getCumulativeDraftFromSubmission(sub);
+                                  const activeBlocks =
+                                    sub.templateSnapshot?.blocks ?? tpl?.blocks ?? [];
+                                  const outcome = stmtDraft
+                                    ? await exportOfficialStatementWordDocx(
+                                        stmtDraft,
+                                        `صورت-وضعیت-${sub.submissionNumber || sub.id}`,
+                                        store.settings.statementDefaults
                                       )
-                                    : await exportToWordDocx(
-                                        buildSubmissionExportPayload(sub),
-                                        `form-${sub.submissionNumber || sub.id}`
-                                      );
-                              if (!outcome.ok && !outcome.cancelled) {
-                                setImportError(outcome.error || 'خروجی Word فرم ذخیره نشد.');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 border border-[#D4CEBF] bg-[#FFFFFF] px-2 py-1 text-xs text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                            title="خروجی Word (راست‌چین B Zar)"
-                          >
-                            <Download className="h-3 w-3" />
-                            <span>Word</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setImportError('');
-                              const cumDraft = getCumulativeDraftFromSubmission(sub);
-                              const outcome = await exportToExcelXlsx(
-                                cumDraft
-                                  ? buildCumulativeStatementExcelPayload(
-                                      cumDraft,
-                                      store.settings.letterhead
-                                    )
-                                  : buildSubmissionExportPayload(sub),
-                                `form-${sub.submissionNumber || sub.id}`
-                              );
-                              if (!outcome.ok && !outcome.cancelled) {
-                                setImportError(outcome.error || 'خروجی Excel فرم ذخیره نشد.');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 border border-[#D4CEBF] bg-[#FFFFFF] px-2 py-1 text-xs text-[#2D6A4F] hover:bg-[#F2F6EE] cursor-pointer"
-                            title="خروجی Excel (راست‌چین B Zar)"
-                          >
-                            <FileSpreadsheet className="h-3 w-3" />
-                            <span>Excel</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setImportError('');
-                              const stmtDraft = getStatementDraftFromSubmission(sub);
-                              const cumDraft = getCumulativeDraftFromSubmission(sub);
-                              const activeBlocks =
-                                sub.templateSnapshot?.blocks ?? tpl?.blocks ?? [];
-                              const outcome = stmtDraft
-                                ? await exportOfficialStatementPdfFile(
-                                    stmtDraft,
-                                    `صورت-وضعیت-${sub.submissionNumber || sub.id}`,
-                                    store.settings.statementDefaults
-                                  )
-                                : cumDraft
-                                  ? await exportCumulativeStatementPdfFile(
-                                      cumDraft,
-                                      `صورت-وضعیت-تجمیعی-${sub.submissionNumber || sub.id}`
-                                    )
-                                  : hasStructuredDocumentBlocks(activeBlocks)
-                                    ? await printOrderedFormPdf(
-                                        sub.templateTitle,
-                                        activeBlocks,
-                                        sub,
-                                        `form-${sub.submissionNumber || sub.id}`
+                                    : cumDraft
+                                      ? await exportCumulativeStatementWordDocx(
+                                          cumDraft,
+                                          `صورت-وضعیت-تجمیعی-${sub.submissionNumber || sub.id}`
+                                        )
+                                      : hasStructuredDocumentBlocks(activeBlocks)
+                                        ? await exportOrderedFormWordDocx(
+                                            sub.templateTitle,
+                                            activeBlocks,
+                                            sub,
+                                            `form-${sub.submissionNumber || sub.id}`
+                                          )
+                                        : await exportToWordDocx(
+                                            buildSubmissionExportPayload(sub),
+                                            `form-${sub.submissionNumber || sub.id}`
+                                          );
+                                  if (!outcome.ok && !outcome.cancelled) {
+                                    setImportError(outcome.error || 'خروجی Word فرم ذخیره نشد.');
+                                  }
+                                },
+                              },
+                              {
+                                id: 'excel',
+                                label: 'خروجی Excel (.xlsx)',
+                                description: 'جدول ساختاریافته اکسل راست‌چین',
+                                icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                                tone: 'success',
+                                onClick: async () => {
+                                  setImportError('');
+                                  const cumDraft = getCumulativeDraftFromSubmission(sub);
+                                  const outcome = await exportToExcelXlsx(
+                                    cumDraft
+                                      ? buildCumulativeStatementExcelPayload(
+                                          cumDraft,
+                                          store.settings.letterhead
+                                        )
+                                      : buildSubmissionExportPayload(sub),
+                                    `form-${sub.submissionNumber || sub.id}`
+                                  );
+                                  if (!outcome.ok && !outcome.cancelled) {
+                                    setImportError(outcome.error || 'خروجی Excel فرم ذخیره نشد.');
+                                  }
+                                },
+                              },
+                              {
+                                id: 'pdf',
+                                label: 'چاپ / PDF رسمی',
+                                description: 'آماده‌سازی نسخه قابل چاپ و ذخیره PDF',
+                                icon: <Printer className="h-3.5 w-3.5" />,
+                                tone: 'default',
+                                onClick: async () => {
+                                  setImportError('');
+                                  const stmtDraft = getStatementDraftFromSubmission(sub);
+                                  const cumDraft = getCumulativeDraftFromSubmission(sub);
+                                  const activeBlocks =
+                                    sub.templateSnapshot?.blocks ?? tpl?.blocks ?? [];
+                                  const outcome = stmtDraft
+                                    ? await exportOfficialStatementPdfFile(
+                                        stmtDraft,
+                                        `صورت-وضعیت-${sub.submissionNumber || sub.id}`,
+                                        store.settings.statementDefaults
                                       )
-                                    : await exportToPdfPrint(buildSubmissionExportPayload(sub));
-                              if (outcome && !outcome.ok && !outcome.cancelled) {
-                                setImportError(outcome.error || 'آماده‌سازی نسخه قابل چاپ فرم ناموفق بود.');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 border border-[#D4CEBF] bg-[#FFFFFF] px-2 py-1 text-xs text-[#5B6268] hover:bg-[#F3EFE6] cursor-pointer"
-                            title="چاپ / PDF"
-                          >
-                            <Printer className="h-3 w-3" />
-                            <span>PDF</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setImportError('');
-                              const outcome = await exportToJson(sub, `form-${sub.submissionNumber || sub.id}`);
-                              if (!outcome.ok && !outcome.cancelled) {
-                                setImportError(outcome.error || 'خروجی JSON فرم ذخیره نشد.');
-                              }
-                            }}
-                            className="border border-[#D4CEBF] bg-[#FFFFFF] px-2 py-1 text-xs text-[#5B6268] hover:bg-[#F3EFE6] cursor-pointer"
-                          >
-                            JSON
-                          </button>
+                                    : cumDraft
+                                      ? await exportCumulativeStatementPdfFile(
+                                          cumDraft,
+                                          `صورت-وضعیت-تجمیعی-${sub.submissionNumber || sub.id}`
+                                        )
+                                      : hasStructuredDocumentBlocks(activeBlocks)
+                                        ? await printOrderedFormPdf(
+                                            sub.templateTitle,
+                                            activeBlocks,
+                                            sub,
+                                            `form-${sub.submissionNumber || sub.id}`
+                                          )
+                                        : await exportToPdfPrint(buildSubmissionExportPayload(sub));
+                                  if (outcome && !outcome.ok && !outcome.cancelled) {
+                                    setImportError(
+                                      outcome.error || 'آماده‌سازی نسخه قابل چاپ فرم ناموفق بود.'
+                                    );
+                                  }
+                                },
+                              },
+                              {
+                                id: 'json',
+                                label: 'خروجی JSON داده',
+                                description: 'ذخیره ساختار خام اطلاعات فرم',
+                                icon: <Download className="h-3.5 w-3.5" />,
+                                tone: 'default',
+                                onClick: async () => {
+                                  setImportError('');
+                                  const outcome = await exportToJson(
+                                    sub,
+                                    `form-${sub.submissionNumber || sub.id}`
+                                  );
+                                  if (!outcome.ok && !outcome.cancelled) {
+                                    setImportError(outcome.error || 'خروجی JSON فرم ذخیره نشد.');
+                                  }
+                                },
+                              },
+                            ]}
+                          />
                           <button
                             type="button"
                             onClick={() => setDeletingSubmission(sub)}
-                            className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
                             title="حذف فرم"
                           >
                             <Trash2 className="h-3.5 w-3.5" />

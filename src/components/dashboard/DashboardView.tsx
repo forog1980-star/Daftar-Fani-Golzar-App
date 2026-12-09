@@ -31,6 +31,7 @@ import { StatusChartPanel } from './StatusChartPanel';
 import { D3AnalyticsOverview, ProjectStatusBucketKey } from './D3AnalyticsOverview';
 import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 import { resolveSmartDashboardActionTarget } from '../../utils/smartNavigationMemory';
 
 interface DashboardViewProps {
@@ -74,6 +75,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'همه'>('همه');
   const [bucketFilter, setBucketFilter] = useState<ProjectStatusBucketKey | null>(null);
+  const [statsPanelOpen, setStatsPanelOpen] = useState(false);
   const [showAllActivities, setShowAllActivities] = useState(false);
 
   const activeProjects = projects.filter(
@@ -179,12 +181,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setBucketFilter(bucket);
     if (bucket !== null) {
       setStatusFilter('همه');
+      setStatsPanelOpen(true);
     }
   };
 
   const handleSelectStatus = (st: ProjectStatus | 'همه') => {
     setStatusFilter(st);
     setBucketFilter(null);
+    if (st !== 'همه') {
+      setStatsPanelOpen(true);
+    }
   };
 
   const importantActionsTable = useMemo(() => {
@@ -256,16 +262,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onNavigate={onNavigate}
       />
 
-      {/* Row 3: Standalone «گزارش آماری پروژه‌ها» Section */}
-      <section
-        aria-label="گزارش آماری پروژه‌ها"
-        className="rounded-[var(--app-radius)] border border-[#E5E0D5] bg-[#FFFFFF] p-4 sm:p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
-          <div className="flex items-center gap-2">
-            <BarChart3 className="h-4.5 w-4.5 text-[#243B5A]" />
-            <h2 className="text-sm font-bold text-[#1D3250] sm:text-base">گزارش آماری پروژه‌ها</h2>
-          </div>
+      {/* Row 3: Collapsible Detailed «گزارش آماری پروژه‌ها» Section (auto-opens on chart filter selection) */}
+      <CollapsibleSection
+        title="گزارش آماری و تفکیک وضعیت پروژه‌ها"
+        subtitle="نمودار تفصیلی وضعیت، درصد پیشرفت کلی و فهرست فیلترشده پروژه‌ها"
+        summary={`${toPersianDigits(filteredProjects.length)} پروژه · پیشرفت کلی ${toPersianDigits(overallProgressPct)}٪`}
+        icon={<BarChart3 className="h-4 w-4 text-[#243B5A]" />}
+        open={statsPanelOpen || Boolean(activeFilterLabel)}
+        onToggle={(next) => {
+          setStatsPanelOpen(next);
+          if (!next && activeFilterLabel) {
+            setStatusFilter('همه');
+            setBucketFilter(null);
+          }
+        }}
+        headerAction={
           <div className="flex flex-wrap items-center gap-2">
             {activeFilterLabel && (
               <button
@@ -274,15 +285,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   setStatusFilter('همه');
                   setBucketFilter(null);
                 }}
-                className="inline-flex min-h-[36px] items-center rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-3 py-1 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                className="inline-flex h-8 items-center rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
               >
-                حذف فیلتر وضعیت ({activeFilterLabel})
+                حذف فیلتر ({activeFilterLabel})
               </button>
             )}
             {onOpenHelp && <SectionHelpLink sectionId="dashboard" onOpenHelp={onOpenHelp} />}
           </div>
-        </div>
-
+        }
+      >
         <StatusChartPanel
           title="توزیع تفصیلی وضعیت و پیشرفت پروژه‌ها"
           segments={donutSegments}
@@ -297,7 +308,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             if (target) onOpenProject(target);
           }}
         />
-      </section>
+      </CollapsibleSection>
 
       {/* Row 3: Two Structured Table Cards («اقدامات مهم» & «مهلت نزدیک») */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">

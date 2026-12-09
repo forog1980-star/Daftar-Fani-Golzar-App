@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   Trash2,
@@ -147,6 +148,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const [search, setSearch] = useState('');
   const [sortField, setSortField] = useState<DocumentSortField>('date');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [editingDoc, setEditingDoc] = useState<DocumentItem | null | undefined>(undefined);
   const [deletingDoc, setDeletingDoc] = useState<DocumentItem | null>(null);
   const [previewState, setPreviewState] = useState<{
@@ -358,11 +360,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     projectFilter !== 'همه' ||
     statusFilter !== 'همه';
 
+  const advancedFilterCount =
+    (projectFilter !== 'همه' ? 1 : 0) +
+    (statusFilter !== 'همه' ? 1 : 0) +
+    (sortField !== 'date' || sortDir !== 'desc' ? 1 : 0);
+
   const resetFilters = () => {
     setSearch('');
     setCategoryFilter('همه');
     setProjectFilter('همه');
     setStatusFilter('همه');
+    setSortField('date');
+    setSortDir('desc');
   };
 
   const sortDirectionLabel = useMemo(() => {
@@ -397,29 +406,29 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   return (
     <div className="animate-page-in mx-auto max-w-[1320px] px-3.5 py-4 sm:px-6 space-y-5">
       {/* Top Section Switch: Correspondence Archive vs Organizational Form Builder */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-3.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap">
+      <div className="flex flex-col gap-3 rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-3.5 shadow-[0_2px_8px_rgba(29,50,80,0.04)] lg:flex-row lg:items-center lg:justify-between">
+        <div className="grid grid-cols-1 gap-1 rounded-xl border border-[#ECE7DC] bg-[#FAF8F3] p-1 sm:grid-cols-2 lg:flex lg:flex-wrap">
           <button
             type="button"
             onClick={() => handleSelectSection('archive')}
-            className={`inline-flex h-11 items-center justify-center rounded-xl px-4 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex h-9 items-center justify-center rounded-lg px-4 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
               sectionTab === 'archive'
-                ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
-                : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6268] hover:bg-[#F3EFE6]'
+                ? 'bg-[#243B5A] text-[#FAF8F3] shadow-xs'
+                : 'text-[#526071] hover:bg-[#FFFFFF] hover:text-[#1D3250]'
             }`}
           >
-            ثبت و بایگانی اسناد و مکاتبات ({toPersianDigits(store.documents.length)})
+            بایگانی اسناد و مکاتبات ({toPersianDigits(store.documents.length)})
           </button>
           <button
             type="button"
             onClick={() => handleSelectSection('forms')}
-            className={`inline-flex h-11 items-center justify-center rounded-xl px-4 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex h-9 items-center justify-center rounded-lg px-4 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
               sectionTab === 'forms'
-                ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
-                : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6268] hover:bg-[#F3EFE6]'
+                ? 'bg-[#243B5A] text-[#FAF8F3] shadow-xs'
+                : 'text-[#526071] hover:bg-[#FFFFFF] hover:text-[#1D3250]'
             }`}
           >
-            مدیریت فرم‌ها و دستورالعمل‌ها ({toPersianDigits(store.formSubmissions.length)})
+            فرم‌ها و دستورالعمل‌ها ({toPersianDigits(store.formSubmissions.length)})
           </button>
         </div>
 
@@ -428,7 +437,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             <button
               type="button"
               onClick={() => setEditingDoc(null)}
-              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap lg:flex-none"
+              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap lg:flex-none"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
               <span>ثبت سند یا مکاتبه جدید</span>
@@ -461,8 +470,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             </div>
           )}
 
-          {/* Filter & Sort Bar */}
-          <div className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 space-y-3">
+          {/* Compact Search + Category Bar with Toggleable Advanced Filters & Sorting */}
+          <div className="rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 space-y-3 shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
             <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
               <div className="relative flex-1 min-w-0">
                 <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#7C8287]" />
@@ -485,12 +494,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <select
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                   aria-label="فیلتر نوع سند"
-                  className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:w-auto"
+                  className="h-10 flex-1 rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none sm:flex-none"
                 >
                   <option value="همه">همه انواع اسناد</option>
                   {allCategories.map((c) => (
@@ -500,91 +509,117 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   ))}
                 </select>
 
-                <select
-                  value={projectFilter}
-                  onChange={(e) => setProjectFilter(e.target.value)}
-                  aria-label="فیلتر پروژه مرتبط"
-                  className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:max-w-[230px]"
-                >
-                  <option value="همه">همه پروژه‌ها</option>
-                  <option value="__general__">عمومی دفتر فنی (بدون پروژه)</option>
-                  {store.projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.title}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  aria-label="فیلتر وضعیت سند"
-                  className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:w-auto"
-                >
-                  <option value="همه">همه وضعیت‌ها</option>
-                  <option value="جاری">جاری</option>
-                  <option value="نیازمند پیگیری">نیازمند پیگیری</option>
-                  <option value="بایگانی‌شده">بایگانی‌شده</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Sort & Summary Sub-bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#EFECE4] pt-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11.5px] font-medium text-[#5B6573]">مرتب‌سازی بر اساس:</span>
-                <select
-                  value={sortField}
-                  onChange={(e) => {
-                    const nextField = e.target.value as DocumentSortField;
-                    setSortField(nextField);
-                    if (nextField === 'date' || nextField === 'attachments' || nextField === 'updatedAt') {
-                      setSortDir('desc');
-                    } else {
-                      setSortDir('asc');
-                    }
-                  }}
-                  aria-label="مرتب‌سازی فهرست اسناد"
-                  className="h-8 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs text-[#243B5A] focus:border-[#243B5A] focus:outline-none"
-                >
-                  {(Object.keys(SORT_FIELD_LABELS) as DocumentSortField[]).map((key) => (
-                    <option key={key} value={key}>
-                      {SORT_FIELD_LABELS[key]}
-                    </option>
-                  ))}
-                </select>
                 <button
                   type="button"
-                  onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                  title="تغییر جهت مرتب‌سازی"
+                  onClick={() => setShowAdvancedFilters((prev) => !prev)}
+                  aria-expanded={showAdvancedFilters}
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    showAdvancedFilters || advancedFilterCount > 0
+                      ? 'border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
+                      : 'border-[#D7D2C6] bg-[#FAF8F3] text-[#4B5868] hover:border-[#B99A62] hover:bg-[#FFFFFF]'
+                  }`}
                 >
-                  {sortDir === 'asc' ? (
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  ) : (
-                    <ArrowDown className="h-3.5 w-3.5" />
+                  <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                  <span>فیلتر و مرتب‌سازی</span>
+                  {advancedFilterCount > 0 && (
+                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-md bg-[#243B5A] px-1 text-[10.5px] font-bold text-[#FAF8F3] tabular-nums">
+                      {toPersianDigits(advancedFilterCount)}
+                    </span>
                   )}
-                  <span>{sortDirectionLabel}</span>
                 </button>
-              </div>
 
-              <div className="flex items-center gap-2 text-xs text-[#5B6573]">
-                <span className="tabular-nums">
-                  نمایش <strong className="text-[#1D3250]">{toPersianDigits(filteredAndSortedDocs.length)}</strong> از{' '}
-                  {toPersianDigits(store.documents.length)} سند
+                <span className="hidden xl:inline-block text-xs text-[#5B6573] tabular-nums px-1">
+                  <strong className="text-[#1D3250]">{toPersianDigits(filteredAndSortedDocs.length)}</strong> از{' '}
+                  {toPersianDigits(store.documents.length)}
                 </span>
-                {hasActiveFilters && (
+
+                {(hasActiveFilters || advancedFilterCount > 0) && (
                   <button
                     type="button"
                     onClick={resetFilters}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                    className="inline-flex h-10 items-center gap-1 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+                    title="بازنشانی فیلترها و مرتب‌سازی"
                   >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>پاک کردن فیلترها</span>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">بازنشانی</span>
                   </button>
                 )}
               </div>
             </div>
+
+            {showAdvancedFilters && (
+              <div className="flex flex-col gap-3 border-t border-[#EFECE4] pt-3 lg:flex-row lg:items-center lg:justify-between">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:items-center">
+                  <select
+                    value={projectFilter}
+                    onChange={(e) => setProjectFilter(e.target.value)}
+                    aria-label="فیلتر پروژه مرتبط"
+                    className="h-9 w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:max-w-[240px]"
+                  >
+                    <option value="همه">همه پروژه‌ها</option>
+                    <option value="__general__">عمومی دفتر فنی (بدون پروژه)</option>
+                    {store.projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.title}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    aria-label="فیلتر وضعیت سند"
+                    className="h-9 w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033] focus:border-[#243B5A] focus:outline-none lg:w-auto"
+                  >
+                    <option value="همه">همه وضعیت‌ها</option>
+                    <option value="جاری">جاری</option>
+                    <option value="نیازمند پیگیری">نیازمند پیگیری</option>
+                    <option value="بایگانی‌شده">بایگانی‌شده</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11.5px] font-medium text-[#5B6573]">مرتب‌سازی:</span>
+                  <select
+                    value={sortField}
+                    onChange={(e) => {
+                      const nextField = e.target.value as DocumentSortField;
+                      setSortField(nextField);
+                      if (nextField === 'date' || nextField === 'attachments' || nextField === 'updatedAt') {
+                        setSortDir('desc');
+                      } else {
+                        setSortDir('asc');
+                      }
+                    }}
+                    aria-label="مرتب‌سازی فهرست اسناد"
+                    className="h-9 rounded-lg border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 text-xs text-[#243B5A] focus:border-[#243B5A] focus:outline-none"
+                  >
+                    {(Object.keys(SORT_FIELD_LABELS) as DocumentSortField[]).map((key) => (
+                      <option key={key} value={key}>
+                        {SORT_FIELD_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                    title="تغییر جهت مرتب‌سازی"
+                  >
+                    {sortDir === 'asc' ? (
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    )}
+                    <span>{sortDirectionLabel}</span>
+                  </button>
+                  <span className="xl:hidden text-xs text-[#5B6573] tabular-nums">
+                    نمایش <strong className="text-[#1D3250]">{toPersianDigits(filteredAndSortedDocs.length)}</strong> از{' '}
+                    {toPersianDigits(store.documents.length)} سند
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Documents Table */}

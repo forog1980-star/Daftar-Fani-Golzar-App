@@ -4,6 +4,10 @@ import { formatJalaliDate, toPersianDigits } from '../../utils/format';
 import { OrgBudgetProposalSheet } from '../../utils/orgBudgetForms';
 import { BudgetProposalStatusVisualizer } from './BudgetProposalStatusVisualizer';
 import { ProposalExportSelectorModal } from './ProposalExportSelectorModal';
+import {
+  UnifiedExportMenuItem,
+  UnifiedReportExportMenu,
+} from '../common/UnifiedReportExportMenu';
 
 interface OrgBudgetProposalSummaryCardProps {
   sheet: OrgBudgetProposalSheet;
@@ -20,11 +24,45 @@ export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCard
 }) => {
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
+  const manageItems: UnifiedExportMenuItem[] = [
+    ...(onAddRow
+      ? [
+          {
+            id: 'add-row',
+            label: 'افزودن کد بودجه جدید',
+            description: 'ثبت مستقیم یک ردیف جدید در این فرم',
+            icon: <Plus className="h-3.5 w-3.5" />,
+            tone: 'success' as const,
+            onClick: onAddRow,
+          },
+        ]
+      : []),
+    ...(onBulkManage
+      ? [
+          {
+            id: 'bulk-manage',
+            label: 'ویرایش کلی ردیف‌ها',
+            description: 'ویرایش گروهی، حذف یا مرتب‌سازی ردیف‌ها',
+            icon: <ListChecks className="h-3.5 w-3.5" />,
+            tone: 'primary' as const,
+            onClick: onBulkManage,
+          },
+        ]
+      : []),
+    {
+      id: 'selective-export',
+      label: 'چاپ و خروجی تفکیکی',
+      description: 'انتخاب بخش‌ها، پیش‌نمایش چاپ و PDF/Excel',
+      icon: <Printer className="h-3.5 w-3.5" />,
+      onClick: () => setExportModalOpen(true),
+    },
+  ];
+
   return (
     <>
-      <article className="w-full overflow-hidden rounded-2xl border border-[#DFD6C2] bg-[#FFFFFF]">
-        {/* Full-Width Card Header (Zero-Pill Clean Metadata) */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE4D6] bg-[#FAF8F3] px-4 py-3.5 sm:px-5">
+      <article className="w-full rounded-2xl border border-[#DFD6C2] bg-[#FFFFFF]">
+        {/* Full-Width Card Header (Calm Hierarchy) */}
+        <header className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl border-b border-[#EAE4D6] bg-[#FAF8F3] px-4 py-3.5 sm:px-5">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5B6573] tabular-nums">
               <span className="font-semibold text-[#243B5A]">
@@ -41,44 +79,20 @@ export const OrgBudgetProposalSummaryCard: React.FC<OrgBudgetProposalSummaryCard
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onAddRow && (
-              <button
-                type="button"
-                onClick={onAddRow}
-                title="افزودن مستقیم یک کد بودجه جدید به این فرم"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#2E524E] bg-[#2E524E] px-3 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span>افزودن کد بودجه</span>
-              </button>
-            )}
-
-            {onBulkManage && (
-              <button
-                type="button"
-                onClick={onBulkManage}
-                title="ویرایش گروهی، افزودن سریع، حذف یا مرتب‌سازی کلی ردیف‌های این فرم"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#B38834] bg-[#FDF8EA] px-3 text-xs font-semibold text-[#785616] transition-colors hover:bg-[#F7EBCB] cursor-pointer whitespace-nowrap"
-              >
-                <ListChecks className="h-3.5 w-3.5 shrink-0" />
-                <span>ویرایش کلی</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setExportModalOpen(true)}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#D4CEBF] bg-[#FFFFFF] px-3.5 text-xs font-medium text-[#243B5A] transition-colors hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-            >
-              <Printer className="h-3.5 w-3.5 shrink-0" />
-              <span>چاپ و خروجی تفکیکی</span>
-            </button>
+            <UnifiedReportExportMenu
+              label="عملیات و خروجی"
+              items={manageItems}
+              variant="secondary"
+              size="sm"
+              align="left"
+              menuTitle="مدیریت و خروجی فرم پیشنهاد"
+            />
 
             <button
               type="button"
               onClick={onEdit}
               title="باز کردن فهرست تک‌تک کد پروژه‌ها برای مشاهده، افزودن و ویرایش ردیف‌ها"
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#1D3250] cursor-pointer whitespace-nowrap"
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0" />
               <span>ورود به فهرست کد پروژه‌ها</span>

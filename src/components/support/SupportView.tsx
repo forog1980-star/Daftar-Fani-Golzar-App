@@ -66,6 +66,8 @@ import { AppUpdatePanel } from './AppUpdatePanel';
 import { NativeInstallerActions } from './NativeInstallerActions';
 import { StorageLocationPanel } from './StorageLocationPanel';
 import { DataCleanupPanel } from './DataCleanupPanel';
+import { CollapsibleSection } from '../common/CollapsibleSection';
+import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 
 export type SupportTab = 'settings' | 'media' | 'transfer' | 'backup' | 'people' | 'guide';
 
@@ -641,38 +643,45 @@ export const SupportView: React.FC<SupportViewProps> = ({
                     </strong>{' '}
                     (پایگاه داده نسخه {toPersianDigits(4)}) ثبت و در محیط ایزوله آزمایش شده‌اند.
                   </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const payload = buildSystemDailyReportPayload(store.settings.letterhead);
-                        await exportToWordDocx(
-                          payload,
-                          'gozaresh-eghdamat-samane-1405-09-11.docx'
-                        );
-                        setNotice('گزارش فنی و مدیریتی سامانه در قالب Word ذخیره شد.');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 py-1.5 text-[11px] font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
-                    >
-                      <FileText className="h-3.5 w-3.5" />
-                      <span>دریافت گزارش Word</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const payload = buildSystemDailyReportPayload(store.settings.letterhead);
-                        await exportToJson(
-                          payload,
-                          'gozaresh-eghdamat-samane-1405-09-11.json'
-                        );
-                        setNotice('گزارش فنی و مدیریتی سامانه در قالب JSON ذخیره شد.');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                    >
-                      <FileJson className="h-3.5 w-3.5" />
-                      <span>دریافت JSON</span>
-                    </button>
-                  </div>
+                  <UnifiedReportExportMenu
+                    label="خروجی گزارش"
+                    menuTitle="دریافت گزارش فنی سامانه"
+                    size="sm"
+                    variant="primary"
+                    align="left"
+                    items={[
+                      {
+                        id: 'word',
+                        label: 'دریافت گزارش Word (.docx)',
+                        description: 'گزارش رسمی فنی و مدیریتی با سربرگ',
+                        icon: <FileText className="h-3.5 w-3.5" />,
+                        tone: 'primary',
+                        onClick: async () => {
+                          const payload = buildSystemDailyReportPayload(store.settings.letterhead);
+                          await exportToWordDocx(
+                            payload,
+                            'gozaresh-eghdamat-samane-1405-09-11.docx'
+                          );
+                          setNotice('گزارش فنی و مدیریتی سامانه در قالب Word ذخیره شد.');
+                        },
+                      },
+                      {
+                        id: 'json',
+                        label: 'دریافت فایل JSON',
+                        description: 'خروجی ساختاریافته سوابق و آزمون‌ها',
+                        icon: <FileJson className="h-3.5 w-3.5" />,
+                        tone: 'default',
+                        onClick: async () => {
+                          const payload = buildSystemDailyReportPayload(store.settings.letterhead);
+                          await exportToJson(
+                            payload,
+                            'gozaresh-eghdamat-samane-1405-09-11.json'
+                          );
+                          setNotice('گزارش فنی و مدیریتی سامانه در قالب JSON ذخیره شد.');
+                        },
+                      },
+                    ]}
+                  />
                 </div>
 
                 <div className="space-y-2.5">
@@ -1019,22 +1028,6 @@ export const SupportView: React.FC<SupportViewProps> = ({
             </SettingsAccordion>
           </section>
 
-          {notice && (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-3 rounded-lg border border-[#C6D5C4] bg-[#E7ECE6] px-4 py-2.5 text-xs text-[#263448]"
-            >
-              <span>{notice}</span>
-              <button
-                type="button"
-                onClick={() => setNotice('')}
-                className="shrink-0 rounded-md border border-[#9BB59A] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-semibold text-[#2E5746] hover:bg-[#F4F7F3] cursor-pointer"
-              >
-                تأیید
-              </button>
-            </div>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E8E5DE] pt-4">
             <span className="text-xs text-[#788290] tabular-nums">
               ذخیره در حافظه محلی دستگاه · نسخه {toPersianDigits(activeAppVersion)}
@@ -1260,51 +1253,14 @@ export const SupportView: React.FC<SupportViewProps> = ({
             )}
           </div>
 
-          {/* Chrome Instant JSON + Excel Backup Card — Explicitly Disabled Per User Request */}
-          <div
-            aria-disabled="true"
-            className="rounded-[var(--app-radius)] border border-[#DDD9CE] bg-[#F5F3EE] p-5 space-y-3 opacity-75"
+          {/* Rollback Snapshots (Collapsible when empty to reduce clutter) */}
+          <CollapsibleSection
+            title="نقاط بازگشت به وضعیت قبلی"
+            subtitle="نسخه‌های خودکار ذخیره‌شده پیش از هر بازیابی پشتیبان"
+            summary={`${toPersianDigits(store.snapshots.length)} نقطه بازگشت`}
+            icon={<History className="h-4 w-4 text-[#354F73]" />}
+            defaultOpen={store.snapshots.length > 0}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#5B6573]">
-                <Lock className="h-4 w-4 text-[#788290]" />
-                <span>پشتیبان فوری، بازیابی و خروجی اکسل (مخصوص مرورگر کروم)</span>
-              </div>
-              <span className="rounded border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 py-0.5 text-[11px] font-semibold text-[#6B7280]">
-                فعلاً غیرفعال
-              </span>
-            </div>
-            <p className="text-xs leading-6 text-[#6B7280]">
-              این بخش (پشتیبان فوری و خروجی اکسل مخصوص مرورگر کروم) در حال حاضر غیرفعال شده است. برای
-              پشتیبان‌گیری و بازیابی کامل کل اطلاعات نرم‌افزار از بخش «تولید فایل پشتیبان کامل زیپ» در
-              بالا و برای انتقال داده‌ها بین دستگاه‌ها از تب «ورودی و خروجی JSON» استفاده نمایید.
-            </p>
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CFC3] bg-[#EAE6DC] px-4 py-2 text-xs font-medium text-[#788290] cursor-not-allowed"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>دریافت فوری پشتیبان JSON + اکسل (غیرفعال)</span>
-              </button>
-              <button
-                type="button"
-                disabled
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CFC3] bg-[#EAE6DC] px-4 py-2 text-xs font-medium text-[#788290] cursor-not-allowed"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span>بازیابی از فایل پشتیبان کروم (غیرفعال)</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#243B5A]">
-              <History className="h-4 w-4 text-[#354F73]" />
-              <span>نقاط بازگشت به وضعیت قبلی ({toPersianDigits(store.snapshots.length)})</span>
-            </div>
-
             {store.snapshots.length === 0 ? (
               <div className="text-xs text-[#788290]">
                 هنوز نقطه بازگشتی ثبت نشده است. هنگام اجرای اولین بازیابی نسخه پشتیبان، وضعیت قبلی
@@ -1337,14 +1293,50 @@ export const SupportView: React.FC<SupportViewProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </CollapsibleSection>
+
+          {/* Chrome Instant JSON + Excel Backup Card — Explicitly Disabled Per User Request (Collapsed by default) */}
+          <CollapsibleSection
+            title="پشتیبان فوری، بازیابی و خروجی اکسل (مخصوص مرورگر کروم)"
+            subtitle="این بخش به‌صورت موقت غیرفعال است؛ از پشتیبان کامل زیپ در بالا استفاده کنید"
+            summary="فعلاً غیرفعال"
+            icon={<Lock className="h-4 w-4 text-[#788290]" />}
+            tone="subtle"
+            defaultOpen={false}
+          >
+            <div aria-disabled="true" className="space-y-3 opacity-75">
+              <p className="text-xs leading-6 text-[#6B7280]">
+                این بخش (پشتیبان فوری و خروجی اکسل مخصوص مرورگر کروم) در حال حاضر غیرفعال شده است. برای
+                پشتیبان‌گیری و بازیابی کامل کل اطلاعات نرم‌افزار از بخش «تولید فایل پشتیبان کامل زیپ» در
+                بالا و برای انتقال داده‌ها بین دستگاه‌ها از تب «ورودی و خروجی JSON» استفاده نمایید.
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CFC3] bg-[#EAE6DC] px-4 py-2 text-xs font-medium text-[#788290] cursor-not-allowed"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>دریافت فوری پشتیبان JSON + اکسل (غیرفعال)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CFC3] bg-[#EAE6DC] px-4 py-2 text-xs font-medium text-[#788290] cursor-not-allowed"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>بازیابی از فایل پشتیبان کروم (غیرفعال)</span>
+                </button>
+              </div>
+            </div>
+          </CollapsibleSection>
         </div>
       )}
 
       {/* Tab 5: People & Signatures */}
       {tab === 'people' && <PeopleManager store={store} />}
 
-      {/* Tab 6: Unified Help Center + Software Version, PWA Install & Sample Data Controls */}
+      {/* Tab 6: Unified Help Center + Collapsible Software Version, PWA Install & Sample Data Controls */}
       {tab === 'guide' && (
         <div className="space-y-5">
           <HelpCenterView
@@ -1352,36 +1344,43 @@ export const SupportView: React.FC<SupportViewProps> = ({
             onSectionChange={onHelpSectionChange}
           />
 
-          {/* Software Version, GitHub Update, PWA Install & Sample Data Controls */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <AppUpdatePanel compact />
+          <CollapsibleSection
+            title="وضعیت نسخه نرم‌افزار، به‌روزرسانی و پاکیزگی داده‌ها"
+            subtitle="بررسی نسخه جدید، وضعیت نصب و مدیریت داده‌های آزمایشی"
+            summary={`نسخه ${toPersianDigits(activeAppVersion)} · ${updateStateLabel}`}
+            icon={<Wrench className="h-4 w-4 text-[#243B5A]" />}
+            defaultOpen={store.hasSampleData || updater.status === 'update-available'}
+          >
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <AppUpdatePanel compact />
 
-            <div className="flex flex-col justify-between rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-3">
-              <div className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-[#243B5A]">وضعیت پاکیزگی داده‌های سامانه</h3>
-                <p className="text-xs leading-6 text-[#5B6573]">
-                  نرم‌افزار بدون داده‌های آزمایشی اولیه راه‌اندازی می‌شود تا هنگام به‌روزرسانی یا
-                  انتقال فایل JSON بین دستگاه‌ها، هیچ رکورد قدیمی روی اطلاعات شما ننشیند.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                {store.hasSampleData ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearSamples(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#9E3B3B] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#9E3B3B] hover:bg-[#FBF1F1] cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>حذف تمام داده‌های نمونه آزمایشی</span>
-                  </button>
-                ) : (
-                  <div className="rounded-lg border border-[#C6D5C4] bg-[#E7ECE6] px-3.5 py-2 text-xs font-medium text-[#263448]">
-                    هیچ داده آزمایشی در این دستگاه وجود ندارد و سامانه برای ثبت و انتقال واقعی آماده است.
-                  </div>
-                )}
+              <div className="flex flex-col justify-between rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FAF8F3] p-5 space-y-3">
+                <div className="space-y-1.5">
+                  <h3 className="text-sm font-semibold text-[#243B5A]">وضعیت پاکیزگی داده‌های سامانه</h3>
+                  <p className="text-xs leading-6 text-[#5B6573]">
+                    نرم‌افزار بدون داده‌های آزمایشی اولیه راه‌اندازی می‌شود تا هنگام به‌روزرسانی یا
+                    انتقال فایل JSON بین دستگاه‌ها، هیچ رکورد قدیمی روی اطلاعات شما ننشیند.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  {store.hasSampleData ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearSamples(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#9E3B3B] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#9E3B3B] hover:bg-[#FBF1F1] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>حذف تمام داده‌های نمونه آزمایشی</span>
+                    </button>
+                  ) : (
+                    <div className="rounded-lg border border-[#C6D5C4] bg-[#E7ECE6] px-3.5 py-2 text-xs font-medium text-[#263448]">
+                      هیچ داده آزمایشی در این دستگاه وجود ندارد و سامانه برای ثبت و انتقال واقعی آماده است.
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          </CollapsibleSection>
         </div>
       )}
 

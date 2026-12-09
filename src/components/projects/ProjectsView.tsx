@@ -304,11 +304,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              type="submit"
-              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] whitespace-nowrap cursor-pointer lg:flex-none"
+              type="button"
+              onClick={() => setEditing(null)}
+              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] whitespace-nowrap cursor-pointer lg:flex-none"
             >
-              <Search className="h-4 w-4" />
-              <span>جست‌وجو</span>
+              <Plus className="h-4 w-4 shrink-0" />
+              <span>ثبت پروژه جدید</span>
             </button>
             {onOpenHelp && <SectionHelpLink sectionId="projects" onOpenHelp={onOpenHelp} />}
           </div>
@@ -380,18 +381,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] overflow-hidden"
       >
         {store.projects.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] bg-[#FAF8F3] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] bg-[#FAF8F3] px-4 py-2.5">
             <span className="text-xs font-semibold text-[#1D3250] tabular-nums">
               فهرست پرونده پروژه‌ها ({toPersianDigits(filtered.length)} پرونده)
             </span>
-            <button
-              type="button"
-              onClick={() => setEditing(null)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>ثبت پروژه جدید</span>
-            </button>
           </div>
         )}
 

@@ -52,6 +52,11 @@ import { BudgetProposalEditor } from './BudgetProposalEditor';
 import { BudgetStatusDonut, buildBudgetReportPayload } from './BudgetStatusDonut';
 import { MonthlyAllocatedBarChart } from './MonthlyAllocatedBarChart';
 import { SectionReportExportBar } from '../layout/SectionReportExportBar';
+import { CollapsibleSection } from '../common/CollapsibleSection';
+import {
+  UnifiedExportMenuItem,
+  UnifiedReportExportMenu,
+} from '../common/UnifiedReportExportMenu';
 import { JalaliDateInput } from '../common/JalaliDateInput';
 import { MoneyInput } from '../common/FormattedNumberInput';
 import { DiscrepancyComparisonPanel } from '../common/DiscrepancyComparisonPanel';
@@ -583,11 +588,19 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
             onScopeChange={setDonutScopeProjectId}
           />
 
-          <MonthlyAllocatedBarChart
-            rows={projectFinancialRows}
-            payments={validConfirmedPayments}
-            scopeProjectId={donutScopeProjectId}
-          />
+          <CollapsibleSection
+            title="نمودار ماهانه اعتبارات تخصیصی و پرداخت‌ها"
+            subtitle="مقایسه روند ماهانه تأمین اعتبار و پرداخت‌های قطعی پروژه‌ها"
+            summary={`${toPersianDigits(validConfirmedPayments.length)} پرداخت قطعی`}
+            icon={<Calendar className="h-4 w-4" />}
+            defaultOpen={false}
+          >
+            <MonthlyAllocatedBarChart
+              rows={projectFinancialRows}
+              payments={validConfirmedPayments}
+              scopeProjectId={donutScopeProjectId}
+            />
+          </CollapsibleSection>
         </>
       )}
 
@@ -603,13 +616,15 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           {/* Independent Top Window 1: Project Credits, Execution Tracking & Payment History */}
           <section
             ref={creditsSectionRef}
-            className="scroll-mt-20 overflow-hidden rounded-2xl border border-[#D4CEBF] bg-[#FFFFFF] shadow-[0_2px_10px_rgba(29,50,80,0.05)]"
+            className="scroll-mt-20 rounded-2xl border border-[#D4CEBF] bg-[#FFFFFF] shadow-[0_2px_10px_rgba(29,50,80,0.05)]"
           >
             <button
               type="button"
               aria-expanded={creditsWindowOpen}
               onClick={() => setCreditsWindowOpen((prev) => !prev)}
-              className="flex w-full items-center justify-between gap-3 bg-[#FAF8F3] px-4 py-4 text-right transition-colors hover:bg-[#F3EFE6] cursor-pointer sm:px-5"
+              className={`flex w-full items-center justify-between gap-3 bg-[#FAF8F3] px-4 py-4 text-right transition-colors hover:bg-[#F3EFE6] cursor-pointer sm:px-5 ${
+                creditsWindowOpen ? 'rounded-t-2xl' : 'rounded-2xl'
+              }`}
             >
               <div className="flex min-w-0 items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#CAD6E6] bg-[#E5EBF2] text-[#243B5A]">
@@ -657,44 +672,6 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => {
-                        setPendingOrgFormAction(null);
-                        handleSelectSubTab('org-tracking');
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#C6D5C4] bg-[#FFFFFF] px-3 text-xs font-medium text-[#223E3B] transition-colors hover:bg-[#E7ECEA] cursor-pointer whitespace-nowrap"
-                    >
-                      <Table2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>کد پروژه‌های سال جاری</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingOrgFormAction('add-row');
-                        handleSelectSubTab('org-tracking');
-                      }}
-                      title="افزودن یک کد بودجه جدید به فهرست سال جاری"
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2E524E] bg-[#2E524E] px-3 text-xs font-medium text-[#FFFFFF] transition-colors hover:bg-[#223E3B] cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="h-3.5 w-3.5 shrink-0" />
-                      <span>افزودن کد بودجه سال جاری</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingOrgFormAction('bulk-edit');
-                        handleSelectSubTab('org-tracking');
-                      }}
-                      title="مدیریت، ویرایش گروهی، افزودن و حذف کدهای بودجه سال جاری"
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#B38834] bg-[#FDF8EA] px-3 text-xs font-semibold text-[#785616] transition-colors hover:bg-[#F7EBCB] cursor-pointer whitespace-nowrap"
-                    >
-                      <ListChecks className="h-3.5 w-3.5 shrink-0" />
-                      <span>ویرایش کلی سال جاری</span>
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={() => handleSelectSubTab('payments')}
                       className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer ${
                         creditsSubView === 'payments'
@@ -706,19 +683,65 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                     </button>
                   </div>
 
-                  {creditsSubView === 'payments' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resetPaymentForm(store.projects[0]?.id ?? '');
-                        setPaymentModalOpen(true);
-                      }}
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="h-3.5 w-3.5 shrink-0" />
-                      <span>ثبت پرداخت جدید</span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <UnifiedReportExportMenu
+                      label="کد پروژه‌های سال جاری"
+                      variant="secondary"
+                      size="sm"
+                      align="left"
+                      menuTitle="فرم رسمی پیگیری بودجه سال جاری"
+                      items={
+                        [
+                          {
+                            id: 'open-org-tracking',
+                            label: 'مشاهده فرم کد پروژه‌های سال جاری',
+                            description: 'جدول رسمی ۱۴ ستونه پیگیری اعتبارات و اجرا',
+                            icon: <Table2 className="h-3.5 w-3.5" />,
+                            tone: 'primary',
+                            onClick: () => {
+                              setPendingOrgFormAction(null);
+                              handleSelectSubTab('org-tracking');
+                            },
+                          },
+                          {
+                            id: 'add-org-tracking-row',
+                            label: 'افزودن کد بودجه سال جاری',
+                            description: 'ثبت مستقیم یک ردیف جدید در فهرست سال جاری',
+                            icon: <Plus className="h-3.5 w-3.5" />,
+                            tone: 'success',
+                            onClick: () => {
+                              setPendingOrgFormAction('add-row');
+                              handleSelectSubTab('org-tracking');
+                            },
+                          },
+                          {
+                            id: 'bulk-org-tracking',
+                            label: 'ویرایش کلی سال جاری',
+                            description: 'ویرایش گروهی، افزودن و مدیریت ردیف‌ها',
+                            icon: <ListChecks className="h-3.5 w-3.5" />,
+                            onClick: () => {
+                              setPendingOrgFormAction('bulk-edit');
+                              handleSelectSubTab('org-tracking');
+                            },
+                          },
+                        ] as UnifiedExportMenuItem[]
+                      }
+                    />
+
+                    {creditsSubView === 'payments' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetPaymentForm(store.projects[0]?.id ?? '');
+                          setPaymentModalOpen(true);
+                        }}
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="h-3.5 w-3.5 shrink-0" />
+                        <span>ثبت پرداخت جدید</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Sub-view 1A: Per-Project Financial Matrix */}

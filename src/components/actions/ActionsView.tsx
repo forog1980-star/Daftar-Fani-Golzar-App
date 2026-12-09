@@ -11,6 +11,7 @@ import {
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { ActionItem, ActionPriority, ActionStatus, AttachmentRecord, Project } from '../../types';
 import { AppStore } from '../../hooks/useAppStore';
@@ -32,6 +33,7 @@ import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
 import { JalaliDateInput } from '../common/JalaliDateInput';
 import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 import { canPreviewAttachment } from '../../utils/attachmentPreview';
 import { indexableDateText, matchesPersianSearch } from '../../utils/searchEngine';
 import {
@@ -174,14 +176,14 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
 
   return (
     <div className="animate-page-in mx-auto max-w-[1320px] px-3.5 py-4 sm:px-6 space-y-5">
-      {/* Filter Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4">
+      {/* Compact Filter & Search Toolbar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[#E2DDD0] bg-[#FFFFFF] p-4 shadow-[0_2px_8px_rgba(29,50,80,0.04)]">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:flex lg:flex-wrap">
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#ECE7DC] bg-[#FAF8F3] p-1 sm:grid-cols-3 lg:flex lg:flex-wrap">
             {(
               [
                 { key: 'همه', label: `همه (${toPersianDigits(counts.all)})` },
-                { key: 'فوری', label: `اقدامات فوری (${toPersianDigits(counts.urgent)})` },
+                { key: 'فوری', label: `فوری (${toPersianDigits(counts.urgent)})` },
                 { key: 'عقب‌افتاده', label: `عقب‌افتاده (${toPersianDigits(counts.overdue)})` },
                 { key: 'مهلت نزدیک', label: `مهلت نزدیک (${toPersianDigits(counts.upcoming)})` },
                 { key: 'تکمیل‌شده', label: `تکمیل‌شده (${toPersianDigits(counts.done)})` },
@@ -191,10 +193,10 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                 key={f.key}
                 type="button"
                 onClick={() => setFilterMode(f.key)}
-                className={`inline-flex h-10 items-center justify-center rounded-xl px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex h-9 items-center justify-center rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   filterMode === f.key
-                    ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
-                    : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6268] hover:bg-[#F3EFE6]'
+                    ? 'bg-[#243B5A] text-[#FAF8F3] shadow-xs'
+                    : 'text-[#526071] hover:bg-[#FFFFFF] hover:text-[#1D3250]'
                 }`}
               >
                 {f.label}
@@ -206,7 +208,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
             <button
               type="button"
               onClick={() => setEditing(null)}
-              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap lg:flex-none"
+              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap lg:flex-none"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
               <span>ثبت اقدام جدید</span>
@@ -215,15 +217,33 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
           </div>
         </div>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#7C8287]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="جست‌وجو در عنوان، شرح اقدام، نتیجه پیگیری یا نام پروژه..."
-            className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] pr-9 pl-3 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-          />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1 min-w-0">
+            <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-[#7C8287]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="جست‌وجو در عنوان، شرح اقدام، نتیجه پیگیری یا نام پروژه..."
+              className="h-10 w-full rounded-xl border border-[#CEC7B6] bg-[#FAF8F3] pr-9 pl-8 text-sm text-[#2B3033] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute left-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7C8287] hover:bg-[#E8E5DE] hover:text-[#243B5A] cursor-pointer"
+                aria-label="پاک کردن جست‌وجو"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {(search.trim() || filterMode !== 'همه') && (
+            <span className="text-xs text-[#5B6573] tabular-nums whitespace-nowrap">
+              نمایش <strong className="text-[#1D3250]">{toPersianDigits(filtered.length)}</strong> از{' '}
+              {toPersianDigits(store.actions.length)} اقدام
+            </span>
+          )}
         </div>
       </div>
 
@@ -354,7 +374,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => markCompleted(act)}
-                            className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#2D6A4F] hover:border-[#2D6A4F] hover:bg-[#F2F6EE] cursor-pointer"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#2D6A4F] hover:border-[#2D6A4F] hover:bg-[#F2F6EE] cursor-pointer"
                             title="تکمیل اقدام"
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -363,7 +383,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setEditing(act)}
-                          className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:text-[#243B5A] cursor-pointer"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#5B6268] hover:border-[#243B5A] hover:text-[#243B5A] cursor-pointer"
                           title="ویرایش و ثبت نتیجه پیگیری"
                         >
                           <Edit2 className="h-3.5 w-3.5" />
@@ -371,7 +391,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setDeleting(act)}
-                          className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
                           title="حذف"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -674,7 +694,7 @@ const ActionEditorWindow: React.FC<{
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="مثال: پیگیری تلفنی وضعیت تأمین مصالح قطعه ۲۴"
-            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
           />
         </div>
         <div>
@@ -685,7 +705,7 @@ const ActionEditorWindow: React.FC<{
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="شرح مختصر اقدام، تماس، جلسه یا پیگیری انجام‌شده..."
-            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
           />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -694,7 +714,7 @@ const ActionEditorWindow: React.FC<{
             <select
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
             >
               <option value="">عمومی دفتر فنی (بدون پروژه)</option>
               {projects.map((p) => (
@@ -709,7 +729,7 @@ const ActionEditorWindow: React.FC<{
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value as ActionPriority)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
             >
               <option value="فوری">فوری</option>
               <option value="عادی">عادی</option>
@@ -741,7 +761,7 @@ const ActionEditorWindow: React.FC<{
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as ActionStatus)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
             >
               <option value="در انتظار">در انتظار</option>
               <option value="در حال انجام">در حال انجام</option>
@@ -751,118 +771,135 @@ const ActionEditorWindow: React.FC<{
             </select>
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs text-[#5B6268]">تاریخ انجام (اختیاری)</label>
-            <JalaliDateInput
-              value={completedDate}
-              onChange={setCompletedDate}
-              placeholder="انتخاب تاریخ انجام (شمسی)"
-              ariaLabel="تاریخ انجام شمسی"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs text-[#5B6268]">نتیجه پیگیری (اختیاری)</label>
-            <input
-              type="text"
-              value={followUpResult}
-              onChange={(e) => setFollowUpResult(e.target.value)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-[#5B6268]">توضیحات تکمیلی (اختیاری)</label>
-          <textarea
-            rows={2}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-          />
-        </div>
 
-        {/* Optional Universal Multi-File Attachment Section — never mandatory */}
-        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2B3033]">
-                <Paperclip className="h-3.5 w-3.5 text-[#243B5A]" />
-                <span>پیوست‌های اقدام (اختیاری)</span>
-              </span>
-              <div className="text-[11px] text-[#788290]">
-                افزودن فایل اجباری نیست؛ برای پیگیری‌های تلفنی، جلسات و اقدامات شفاهی می‌توانید بدون پیوست ثبت کنید.
-              </div>
-            </div>
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap">
-              <Upload className="h-3.5 w-3.5" />
-              <span>الحاق فایل (اختیاری)</span>
-              <input
-                type="file"
-                multiple
-                onChange={handleFileAdd}
-                className="hidden"
+        {/* Optional Follow-Up Details & Multi-File Attachments (Collapsed by default for fast new entry) */}
+        <CollapsibleSection
+          title="نتیجه پیگیری، توضیحات و پیوست‌ها (اختیاری)"
+          subtitle="ثبت تاریخ انجام، نتیجه پیگیری، یادداشت و الحاق فایل"
+          summary={
+            linkedAttachments.length > 0
+              ? `${toPersianDigits(linkedAttachments.length)} پیوست`
+              : followUpResult.trim() || notes.trim()
+                ? 'دارای توضیح'
+                : 'اختیاری'
+          }
+          icon={<Paperclip className="h-4 w-4" />}
+          tone="subtle"
+          defaultOpen={!isNew}
+          contentClassName="space-y-3.5 bg-[#FFFFFF]"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6268]">تاریخ انجام (اختیاری)</label>
+              <JalaliDateInput
+                value={completedDate}
+                onChange={setCompletedDate}
+                placeholder="انتخاب تاریخ انجام (شمسی)"
+                ariaLabel="تاریخ انجام شمسی"
               />
-            </label>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#5B6268]">نتیجه پیگیری (اختیاری)</label>
+              <input
+                type="text"
+                value={followUpResult}
+                onChange={(e) => setFollowUpResult(e.target.value)}
+                className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[#5B6268]">توضیحات تکمیلی (اختیاری)</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
+            />
           </div>
 
-          {linkedAttachments.length > 0 && (
-            <div className="divide-y divide-[#ECE7DA] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
-              {linkedAttachments.map((att) => (
-                <div
-                  key={att.id}
-                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-[#263448]">{att.fileName}</div>
-                    <div className="text-[11px] text-[#788290]">
-                      {formatFileSize(att.size)} · {formatJalaliDate(att.createdAt)}
+          <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2B3033]">
+                  <Paperclip className="h-3.5 w-3.5 text-[#243B5A]" />
+                  <span>پیوست‌های اقدام (اختیاری)</span>
+                </span>
+                <div className="text-[11px] text-[#788290]">
+                  افزودن فایل اجباری نیست؛ برای پیگیری‌های تلفنی و جلسات می‌توانید بدون پیوست ثبت کنید.
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap">
+                <Upload className="h-3.5 w-3.5" />
+                <span>الحاق فایل</span>
+                <input
+                  type="file"
+                  multiple
+                  onChange={handleFileAdd}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {linkedAttachments.length > 0 && (
+              <div className="divide-y divide-[#ECE7DA] rounded-lg border border-[#E2DDD0] bg-[#FFFFFF]">
+                {linkedAttachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[#263448]">{att.fileName}</div>
+                      <div className="text-[11px] text-[#788290]">
+                        {formatFileSize(att.size)} · {formatJalaliDate(att.createdAt)}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {canPreview(att) && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canPreview(att) && (
+                        <button
+                          type="button"
+                          onClick={() => onPreviewAttachment(att)}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                          title="مشاهده پیش‌نمایش"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onPreviewAttachment(att)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                        title="مشاهده پیش‌نمایش"
+                        onClick={() => void handleDownloadAttachment(att)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                        title="دریافت فایل"
                       >
-                        <Eye className="h-3.5 w-3.5" />
+                        <Download className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleDownloadAttachment(att)}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                      title="دریافت فایل"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRemoveAttachment(att)}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
-                      title="حذف پیوست"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveAttachment(att)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] text-[#5B6268] hover:border-[#B43E3E] hover:text-[#B43E3E] cursor-pointer"
+                        title="حذف پیوست"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </CollapsibleSection>
 
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
             onClick={onClose}
-            className="border border-[#CEC7B6] px-4 py-2 text-xs cursor-pointer"
+            className="rounded-xl border border-[#CEC7B6] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#2B3033] hover:bg-[#FAF8F3] cursor-pointer"
           >
             انصراف
           </button>
           <button
             type="submit"
-            className="border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs text-[#FAF8F3] cursor-pointer"
+            className="rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
           >
             {isNew ? 'ثبت اقدام' : 'ذخیره تغییرات'}
           </button>

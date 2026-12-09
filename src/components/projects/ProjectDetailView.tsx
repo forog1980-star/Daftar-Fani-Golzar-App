@@ -61,6 +61,11 @@ import { getNeutralProjectImage } from '../../utils/officialAssets';
 import { JalaliDateInput } from '../common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../common/FormattedNumberInput';
 import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
+import {
+  UnifiedExportMenuItem,
+  UnifiedReportExportMenu,
+} from '../common/UnifiedReportExportMenu';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 import { canPreviewAttachment } from '../../utils/attachmentPreview';
 
 const formatProjectAmount = (amount: number | undefined | null): string =>
@@ -1037,82 +1042,81 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate('budget', { mode: 'drill' })}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-            >
-              <Wallet className="h-3.5 w-3.5 shrink-0 text-[#243B5A]" />
-              <span>بودجه</span>
-            </button>
-            <button
-              type="button"
-              onClick={exportSingleProjectWord}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5 shrink-0 text-[#243B5A]" />
-              <span>خروجی Word</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <UnifiedReportExportMenu
+              label="اقدامات مستقیم پرونده"
+              variant="primary"
+              size="sm"
+              align="left"
+              menuTitle="ثبت سریع در این پرونده پروژه"
+              items={
+                [
+                  {
+                    id: 'new-statement',
+                    label: 'تهیه صورت‌وضعیت',
+                    description: 'ثبت صورت‌وضعیت جدید برای این پروژه',
+                    icon: <Plus className="h-3.5 w-3.5" />,
+                    tone: 'primary',
+                    onClick: () => {
+                      handleSelectTab('minutes');
+                      setAutoOpenStatementKey((k) => k + 1);
+                    },
+                  },
+                  {
+                    id: 'delivery-minutes-form',
+                    label: 'فرم تحویل خدمات و کالا (FRM-TF-02)',
+                    description: 'تکمیل فرم رسمی صورت‌جلسه تحویل پروژه',
+                    icon: <FileText className="h-3.5 w-3.5" />,
+                    onClick: () =>
+                      onNavigate('documents', {
+                        subTab: 'forms',
+                        formTemplateId: 'ref_form_delivery_minutes',
+                        formProjectId: project.id,
+                        openFormNew: true,
+                        mode: 'drill',
+                      }),
+                  },
+                  {
+                    id: 'quick-doc',
+                    label: 'ثبت نامه / صورت‌جلسه / سند',
+                    description: 'افزودن مکاتبه یا مدرک با پیوست فایل',
+                    icon: <FilePlus2 className="h-3.5 w-3.5" />,
+                    onClick: () => openQuickDocModal('نامه صادره'),
+                  },
+                  {
+                    id: 'quick-action',
+                    label: 'ثبت اقدام / گزارش بازدید',
+                    description: 'درج اقدام پیگیری یا گزارش بازدید میدانی',
+                    icon: <Plus className="h-3.5 w-3.5" />,
+                    tone: 'success',
+                    onClick: () => setQuickActionOpen(true),
+                  },
+                  {
+                    id: 'project-budget',
+                    label: 'مشاهده بودجه و اعتبارات',
+                    description: 'ورود به بخش بودجه و سوابق پرداخت',
+                    icon: <Wallet className="h-3.5 w-3.5" />,
+                    onClick: () => onNavigate('budget', { mode: 'drill' }),
+                  },
+                  {
+                    id: 'project-word',
+                    label: 'خروجی Word پرونده',
+                    description: 'دریافت گزارش رسمی Word این پروژه',
+                    icon: <Download className="h-3.5 w-3.5" />,
+                    tone: 'primary',
+                    onClick: () => void exportSingleProjectWord(),
+                  },
+                ] as UnifiedExportMenuItem[]
+              }
+            />
+
             <button
               type="button"
               onClick={() => setEditingProject(true)}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#1D3250] hover:border-[#B99A62] hover:bg-[#FAF8F3] cursor-pointer whitespace-nowrap"
             >
               <Edit2 className="h-3.5 w-3.5 shrink-0" />
-              <span>ویرایش</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Streamlined Direct Project Dossier Action Bar */}
-        <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3">
-          <div className="mb-2 text-[11px] font-semibold text-[#5B6573]">
-            اقدامات مستقیم روی این پرونده پروژه
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
-            <button
-              type="button"
-              onClick={() => {
-                handleSelectTab('minutes');
-                setAutoOpenStatementKey((k) => k + 1);
-              }}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>تهیه صورت‌وضعیت</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onNavigate('documents', {
-                  subTab: 'forms',
-                  formTemplateId: 'ref_form_delivery_minutes',
-                  formProjectId: project.id,
-                  openFormNew: true,
-                  mode: 'drill',
-                })
-              }
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#B99A62] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#F2EEE6] cursor-pointer whitespace-nowrap"
-            >
-              <FileText className="h-3.5 w-3.5 text-[#9A742B]" />
-              <span>فرم تحویل خدمات و کالا (FRM-TF-02)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openQuickDocModal('نامه صادره')}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-            >
-              <FilePlus2 className="h-3.5 w-3.5 text-[#243B5A]" />
-              <span>ثبت نامه / صورت‌جلسه / سند</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuickActionOpen(true)}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs font-medium text-[#263448] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5 text-[#243B5A]" />
-              <span>ثبت اقدام / گزارش بازدید</span>
+              <span>ویرایش پرونده</span>
             </button>
           </div>
         </div>
@@ -1230,38 +1234,6 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
         {tab === 'overview' && (
           <div className="space-y-6">
-            <ProjectImageUploader
-              projectTitle={project.title}
-              currentImage={projectImage}
-              libraryImages={store.golzarImages}
-              onSaveImage={async (processed) => {
-                await store.saveProjectImage(project.id, project.title, {
-                  fileName: processed.fileName,
-                  mimeType: processed.mimeType,
-                  sizeBytes: processed.sizeBytes,
-                  dataUrl: processed.dataUrl,
-                });
-              }}
-              onDeleteImage={async () => {
-                await store.deleteProjectImage(project.id, project.title);
-              }}
-            />
-
-            <ProjectPhotoGallerySection
-              projectTitle={project.title}
-              photos={projectGalleryImages}
-              libraryImages={store.golzarImages}
-              onAddPhoto={async (photo) =>
-                store.saveProjectGalleryImage(project.id, project.title, photo)
-              }
-              onUpdateCaption={async (photo, caption) =>
-                store.updateProjectGalleryImage(photo, { caption })
-              }
-              onDeletePhoto={async (photo) => {
-                await store.deleteProjectGalleryImage(photo, project.title);
-              }}
-            />
-
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {[
                 { label: 'حوزه / معاونت متولی', val: project.responsibleDepartment || '—' },
@@ -1285,6 +1257,48 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </div>
               ))}
             </div>
+
+            <CollapsibleSection
+              title="تصویر شاخص و گالری تصاویر پروژه"
+              subtitle="مدیریت تصویر اصلی پروژه و افزودن تصاویر مستندسازی اجرا"
+              summary={`${projectImage ? 'تصویر اختصاصی ثبت‌شده' : 'تصویر پیش‌فرض'} · ${toPersianDigits(projectGalleryImages.length)} عکس گالری`}
+              icon={<ImageIcon className="h-4 w-4" />}
+              defaultOpen={false}
+            >
+              <div className="space-y-5">
+                <ProjectImageUploader
+                  projectTitle={project.title}
+                  currentImage={projectImage}
+                  libraryImages={store.golzarImages}
+                  onSaveImage={async (processed) => {
+                    await store.saveProjectImage(project.id, project.title, {
+                      fileName: processed.fileName,
+                      mimeType: processed.mimeType,
+                      sizeBytes: processed.sizeBytes,
+                      dataUrl: processed.dataUrl,
+                    });
+                  }}
+                  onDeleteImage={async () => {
+                    await store.deleteProjectImage(project.id, project.title);
+                  }}
+                />
+
+                <ProjectPhotoGallerySection
+                  projectTitle={project.title}
+                  photos={projectGalleryImages}
+                  libraryImages={store.golzarImages}
+                  onAddPhoto={async (photo) =>
+                    store.saveProjectGalleryImage(project.id, project.title, photo)
+                  }
+                  onUpdateCaption={async (photo, caption) =>
+                    store.updateProjectGalleryImage(photo, { caption })
+                  }
+                  onDeletePhoto={async (photo) => {
+                    await store.deleteProjectGalleryImage(photo, project.title);
+                  }}
+                />
+              </div>
+            </CollapsibleSection>
 
             {/* Unified Project Financial Ledger Cards */}
             <div className="border-t border-[#E8E5DE] pt-5 space-y-3">

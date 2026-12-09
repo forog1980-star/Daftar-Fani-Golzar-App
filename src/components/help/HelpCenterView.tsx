@@ -30,6 +30,7 @@ import {
 import { toPersianDigits } from '../../utils/format';
 import { matchesPersianSearch } from '../../utils/searchEngine';
 import { KnowledgeCenterView } from '../../modules/knowledge-center';
+import { useBackSubviewLayer } from '../../utils/modalStack';
 
 interface HelpCenterViewProps {
   initialSection?: HelpSectionId | null;
@@ -58,6 +59,12 @@ export const HelpCenterView: React.FC<HelpCenterViewProps> = ({
   const [openPrincipleIds, setOpenPrincipleIds] = useState<string[]>([]);
 
   const sectionRefs = useRef<Partial<Record<HelpSectionId, HTMLDivElement | null>>>({});
+
+  useBackSubviewLayer(
+    activeMode === 'knowledge',
+    () => setActiveMode('guide'),
+    'بازگشت به راهنمای نرم‌افزار'
+  );
 
   // Auto-open and smoothly focus on the requested section when navigated via a page's "?" icon
   useEffect(() => {

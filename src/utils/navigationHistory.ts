@@ -296,6 +296,16 @@ export function getParentLabel(stack: HistoryStack): string {
       }
       return 'اسناد و مکاتبات';
     case 'reports':
+      if (sameRoute && target.reportType && target.reportType !== current?.reportType) {
+        if (target.reportType === 'projects') return 'گزارش جامع پروژه‌ها';
+        if (target.reportType === 'budget') return 'گزارش بودجه و اعتبارات';
+        if (target.reportType === 'statements') return 'گزارش وضعیت صورت‌وضعیت‌ها';
+        if (target.reportType === 'proposals') return 'گزارش پیشنهاد بودجه سالانه';
+        if (target.reportType === 'actions') return 'گزارش اقدامات و پیگیری‌ها';
+        if (target.reportType === 'documents') return 'گزارش اسناد و مکاتبات';
+        if (target.reportType === 'office-activity') return 'گزارش عملکرد دفتر فنی';
+        if (target.reportType === 'single-project') return 'گزارش تفصیلی پروژه';
+      }
       return 'گزارش‌ها';
     case 'support':
       if (target.supportTab === 'guide') return 'راهنما';

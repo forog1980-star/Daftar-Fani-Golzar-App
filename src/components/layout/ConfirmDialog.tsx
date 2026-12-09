@@ -1,4 +1,5 @@
 import React from 'react';
+import { useModalLayer } from '../../utils/modalStack';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -21,11 +22,22 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const modalRank = useModalLayer(open, onCancel, `بستن پنجره «${title}»`);
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#243B5A]/30 p-4">
-      <div className="w-full max-w-md rounded-[var(--app-radius)] border border-[#D7D2C6] bg-[#FFFFFF] p-6">
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-[#243B5A]/30 p-4"
+      style={{ zIndex: 55 + modalRank * 10 }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-md rounded-[var(--app-radius)] border border-[#D7D2C6] bg-[#FFFFFF] p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
         <h3 className="text-base font-semibold text-[#243B5A]">{title}</h3>
         <p className="mt-2.5 text-sm leading-7 text-[#5B6573]">{message}</p>
         <div className="mt-6 flex items-center justify-end gap-2.5">

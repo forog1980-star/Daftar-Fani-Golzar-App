@@ -150,7 +150,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [editingDoc, setEditingDoc] = useState<DocumentItem | null | undefined>(undefined);
-  const [viewingDoc, setViewingDoc] = useState<DocumentItem | null>(null);
+  const [viewingDocId, setViewingDocId] = useState<string | null>(null);
   const [deletingDoc, setDeletingDoc] = useState<DocumentItem | null>(null);
   const [previewState, setPreviewState] = useState<{
     att: AttachmentRecord;
@@ -160,6 +160,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     kind: 'error' | 'info';
     message: string;
   } | null>(null);
+
+  const viewingDoc = useMemo(
+    () => (viewingDocId ? store.documents.find((d) => d.id === viewingDocId) ?? null : null),
+    [viewingDocId, store.documents]
+  );
 
   const handledFocusDocNonceRef = useRef<number>(0);
 
@@ -174,7 +179,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     setProjectFilter('همه');
     setStatusFilter('همه');
     setSearch('');
-    setViewingDoc(targetDoc);
+    setViewingDocId(targetDoc.id);
   }, [focusDocumentTarget, store.documents]);
 
   const projectObjMap = useMemo(
@@ -706,7 +711,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     return (
                       <tr
                         key={doc.id}
-                        onClick={() => setViewingDoc(doc)}
+                        onClick={() => setViewingDocId(doc.id)}
                         className="animate-table-row-in hover:bg-[#FAF8F3] transition-colors cursor-pointer"
                       >
                         <td className="px-4 py-2.5 text-xs whitespace-nowrap">
@@ -737,7 +742,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setViewingDoc(doc);
+                                setViewingDocId(doc.id);
                               }}
                               className="truncate text-right text-sm font-medium text-[#1D3250] hover:text-[#243B5A] hover:underline cursor-pointer"
                               title={`مشاهده کامل: ${doc.subject}`}
@@ -778,7 +783,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => setViewingDoc(doc)}
+                              onClick={() => setViewingDocId(doc.id)}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
                               title="مشاهده کامل سند"
                             >
@@ -901,11 +906,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           onPreviewAttachment={(att, siblings) => setPreviewState({ att, siblings })}
           onDownloadAttachment={(att) => void downloadAttachment(att)}
           onEdit={() => {
-            const target = viewingDoc;
-            setViewingDoc(null);
-            setEditingDoc(target);
+            setEditingDoc(viewingDoc);
           }}
-          onClose={() => setViewingDoc(null)}
+          onClose={() => setViewingDocId(null)}
         />
       )}
 
@@ -939,8 +942,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
         onCancel={() => setDeletingDoc(null)}
         onConfirm={async () => {
           if (deletingDoc) {
+            const deletedId = deletingDoc.id;
             await store.deleteDocument(deletingDoc);
             setDeletingDoc(null);
+            if (viewingDocId === deletedId) {
+              setViewingDocId(null);
+            }
           }
         }}
       />

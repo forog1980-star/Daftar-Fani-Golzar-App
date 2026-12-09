@@ -88,6 +88,7 @@ interface BudgetViewProps {
   store: AppStore;
   activeTab?: BudgetSubTab;
   onTabChange?: (tab: BudgetSubTab) => void;
+  onBack?: () => void;
   onOpenProject: (project: Project) => void;
   onOpenHelp?: (sectionId: HelpSectionId) => void;
 }
@@ -96,6 +97,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
   store,
   activeTab,
   onTabChange,
+  onBack,
   onOpenProject,
   onOpenHelp,
 }) => {
@@ -1560,7 +1562,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           initialSheetId={selectedOrgProposalId}
           initialAction={pendingOrgFormAction}
           onClearInitialAction={() => setPendingOrgFormAction(null)}
-          onBack={() => handleSelectSubTab('proposals')}
+          onBack={() => (onBack ? onBack() : handleSelectSubTab('proposals'))}
         />
       )}
 
@@ -1570,7 +1572,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           store={store}
           initialAction={pendingOrgFormAction}
           onClearInitialAction={() => setPendingOrgFormAction(null)}
-          onBack={() => handleSelectSubTab('credits')}
+          onBack={() => (onBack ? onBack() : handleSelectSubTab('credits'))}
         />
       )}
 

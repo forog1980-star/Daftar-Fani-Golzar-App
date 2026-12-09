@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { toPersianDigits } from '../../../utils/format';
+import { useBackSubviewLayer } from '../../../utils/modalStack';
 import {
   BUILT_IN_CONTENT_PACKS,
   KNOWLEDGE_DOMAINS,
@@ -99,6 +100,28 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   const [selectedGlossaryTermId, setSelectedGlossaryTermId] = useState<string | null>(null);
   const [studyInitialSubTab, setStudyInitialSubTab] = useState<StudySubTab>('notes');
   const [packModalOpen, setPackModalOpen] = useState(false);
+
+  const subviewBackLabel =
+    view === 'lesson'
+      ? 'بازگشت از صفحه درس'
+      : view === 'domain-detail'
+        ? 'بازگشت به فهرست موضوعات مرکز دانش'
+        : 'بازگشت به صفحه اصلی مرکز دانش';
+
+  useBackSubviewLayer(
+    view !== 'home',
+    () => {
+      if (view === 'lesson') {
+        setIsBlueprintPreview(false);
+        setView(previousView === 'lesson' ? 'home' : previousView);
+      } else if (view === 'domain-detail') {
+        setView('domains');
+      } else {
+        setView('home');
+      }
+    },
+    subviewBackLabel
+  );
 
   // Global search state (with domain + course + course-scoped chapter filters, Section F)
   const [searchQuery, setSearchQuery] = useState('');

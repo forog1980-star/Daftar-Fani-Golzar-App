@@ -273,32 +273,12 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
     },
   ];
 
+  const openPreviewModal = () => {
+    setShowPreview(true);
+    setExportModalOpen(true);
+  };
+
   const officeExportMenuItems: UnifiedExportMenuItem[] = [
-    {
-      id: 'selective-preview',
-      label: 'انتخاب بخش‌ها و پیش‌نمایش چاپ',
-      description: 'تعیین بخش‌های دلخواه و مشاهده پیش‌نمایش A4',
-      icon: <Eye className="h-3.5 w-3.5" />,
-      tone: 'primary',
-      onClick: () => setExportModalOpen(true),
-    },
-    {
-      id: 'direct-print',
-      label: 'چاپ مستقیم گزارش',
-      description: 'چاپ فوری با بخش‌های انتخاب‌شده فعلی',
-      icon: <Printer className="h-3.5 w-3.5" />,
-      disabled: !anySelected,
-      onClick: () => void handlePrint(),
-    },
-    {
-      id: 'pdf-export',
-      label: 'خروجی PDF (.pdf)',
-      description: 'ذخیره فایل PDF رسمی گزارش عملکرد دفتر',
-      icon: <FileDown className="h-3.5 w-3.5" />,
-      tone: 'primary',
-      disabled: !anySelected,
-      onClick: () => void handleDownloadPdf(),
-    },
     {
       id: 'word-export',
       label: 'خروجی Word (.docx)',
@@ -314,6 +294,23 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
       icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
       tone: 'success',
       onClick: () => void handleExportExcel(),
+    },
+    {
+      id: 'pdf-export',
+      label: 'خروجی PDF (.pdf)',
+      description: 'مشاهده پیش‌نمایش و سپس ذخیره فایل PDF رسمی گزارش عملکرد',
+      icon: <FileDown className="h-3.5 w-3.5" />,
+      tone: 'primary',
+      disabled: !anySelected,
+      onClick: openPreviewModal,
+    },
+    {
+      id: 'direct-print',
+      label: 'چاپ مستقیم گزارش',
+      description: 'چاپ فوری با بخش‌های انتخاب‌شده فعلی',
+      icon: <Printer className="h-3.5 w-3.5" />,
+      disabled: !anySelected,
+      onClick: () => void handlePrint(),
     },
   ];
 
@@ -343,16 +340,28 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             </p>
           </div>
 
-          <UnifiedReportExportMenu
-            label="خروجی گزارش"
-            items={officeExportMenuItems}
-            busy={busy !== null}
-            busyLabel={busyLabel}
-            variant="primary"
-            align="left"
-            menuTitle={`خروجی عملکرد دفتر (${reportData.rangeLabel})`}
-            className="shrink-0"
-          />
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openPreviewModal}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Eye className="h-3.5 w-3.5 shrink-0" />
+              <span>پیش‌نمایش</span>
+            </button>
+
+            <UnifiedReportExportMenu
+              label="خروجی گزارش"
+              items={officeExportMenuItems}
+              busy={busy !== null}
+              busyLabel={busyLabel}
+              size="sm"
+              variant="secondary"
+              align="left"
+              menuTitle={`خروجی عملکرد دفتر (${reportData.rangeLabel})`}
+              className="shrink-0"
+            />
+          </div>
         </div>
 
         {/* Daily / Weekly / Monthly / Yearly Period Controls */}

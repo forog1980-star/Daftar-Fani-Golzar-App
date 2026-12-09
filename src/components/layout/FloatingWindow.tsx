@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Maximize2, Minus, Move, X } from 'lucide-react';
+import { useModalLayer } from '../../utils/modalStack';
 
 interface FloatingWindowProps {
   title: string;
@@ -19,6 +20,9 @@ export const FloatingWindow: React.FC<FloatingWindowProps> = ({
   width = 720,
   maxHeightClass = 'max-h-[82vh]',
 }) => {
+  const modalRank = useModalLayer(true, onClose, `بستن پنجره «${title}»`);
+  const backdropZIndex = 48 + modalRank * 10;
+  const panelZIndex = 50 + modalRank * 10;
   const [minimized, setMinimized] = useState(false);
   const [isDesktop, setIsDesktop] = useState(
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
@@ -26,9 +30,10 @@ export const FloatingWindow: React.FC<FloatingWindowProps> = ({
   const [pos, setPos] = useState(() => {
     if (typeof window === 'undefined') return { x: 120, y: 48 };
     const safeW = Math.min(width, window.innerWidth - 32);
+    const offset = Math.min(modalRank * 18, 72);
     return {
-      x: Math.max(16, Math.round((window.innerWidth - safeW) / 2)),
-      y: Math.max(24, Math.min(72, Math.round(window.innerHeight * 0.06))),
+      x: Math.max(16, Math.round((window.innerWidth - safeW) / 2) + offset),
+      y: Math.max(24, Math.min(96, Math.round(window.innerHeight * 0.06) + offset)),
     };
   });
 
@@ -51,16 +56,6 @@ export const FloatingWindow: React.FC<FloatingWindowProps> = ({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [width]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -94,7 +89,8 @@ export const FloatingWindow: React.FC<FloatingWindowProps> = ({
 
   const content = !isDesktop ? (
     <div
-      className="fixed inset-0 z-50 flex items-end bg-[#1D3250]/35 backdrop-blur-[1.5px]"
+      className="fixed inset-0 flex items-end bg-[#1D3250]/35 backdrop-blur-[1.5px]"
+      style={{ zIndex: panelZIndex }}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -124,13 +120,15 @@ export const FloatingWindow: React.FC<FloatingWindowProps> = ({
   ) : (
     <>
       <div
-        className="fixed inset-0 z-40 bg-[#1D3250]/25 backdrop-blur-[1px]"
+        className="fixed inset-0 bg-[#1D3250]/25 backdrop-blur-[1px]"
+        style={{ zIndex: backdropZIndex }}
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className="animate-modal-in app-overlay-elevation fixed z-50 flex flex-col overflow-hidden rounded-[var(--app-radius)] border border-[#CFCAC0] bg-[#FFFFFF]"
+        className="animate-modal-in app-overlay-elevation fixed flex flex-col overflow-hidden rounded-[var(--app-radius)] border border-[#CFCAC0] bg-[#FFFFFF]"
         style={{
+          zIndex: panelZIndex,
           left: `${pos.x}px`,
           top: `${pos.y}px`,
           width: `${Math.min(width, typeof window !== 'undefined' ? window.innerWidth - 32 : width)}px`,

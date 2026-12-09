@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { toPersianDigits } from '../../../utils/format';
+import { useModalLayer } from '../../../utils/modalStack';
 import { saveKnowledgeJsonFile } from '../fileTransfer';
 import {
   analyzePackDeleteImpact,
@@ -71,22 +72,21 @@ export const ContentPackManagerModal: React.FC<ContentPackManagerModalProps> = (
     null
   );
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        if (pendingReplacement) {
-          setPendingReplacement(null);
-        } else if (pendingDeleteImpact) {
-          setPendingDeleteImpact(null);
-        } else {
-          onClose();
-        }
+  const modalRank = useModalLayer(
+    open && !busy,
+    () => {
+      if (pendingReplacement) {
+        setPendingReplacement(null);
+      } else if (pendingDeleteImpact) {
+        setPendingDeleteImpact(null);
+      } else {
+        onClose();
       }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, busy, pendingReplacement, pendingDeleteImpact, onClose]);
+    },
+    pendingReplacement || pendingDeleteImpact
+      ? 'انصراف از پنجره تأیید بسته'
+      : 'بستن مدیریت بسته‌های محتوا'
+  );
 
   if (!open) return null;
 
@@ -254,7 +254,8 @@ export const ContentPackManagerModal: React.FC<ContentPackManagerModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1D3250]/45 p-4 backdrop-blur-[1px]"
+      style={{ zIndex: 55 + modalRank * 10 }}
+      className="fixed inset-0 flex items-center justify-center bg-[#1D3250]/45 p-4 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="kc-pack-modal-title"

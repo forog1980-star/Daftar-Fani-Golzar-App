@@ -141,8 +141,22 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   const [quickDocCat, setQuickDocCat] = useState<DocumentCategory | null>(null);
   const [editingQuickDoc, setEditingQuickDoc] = useState<DocumentItem | null>(null);
-  const [viewingDossierDoc, setViewingDossierDoc] = useState<DocumentItem | null>(null);
-  const [viewingDossierAction, setViewingDossierAction] = useState<ActionItem | null>(null);
+  const [viewingDossierDocId, setViewingDossierDocId] = useState<string | null>(null);
+  const [viewingDossierActionId, setViewingDossierActionId] = useState<string | null>(null);
+  const viewingDossierDoc = useMemo(
+    () =>
+      viewingDossierDocId
+        ? store.documents.find((d) => d.id === viewingDossierDocId) ?? null
+        : null,
+    [viewingDossierDocId, store.documents]
+  );
+  const viewingDossierAction = useMemo(
+    () =>
+      viewingDossierActionId
+        ? store.actions.find((a) => a.id === viewingDossierActionId) ?? null
+        : null,
+    [viewingDossierActionId, store.actions]
+  );
   const [quickActionOpen, setQuickActionOpen] = useState(false);
   const [previewState, setPreviewState] = useState<{
     att: AttachmentRecord;
@@ -894,7 +908,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               return (
                 <div
                   key={doc.id}
-                  onClick={() => setViewingDossierDoc(doc)}
+                  onClick={() => setViewingDossierDocId(doc.id)}
                   className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-[#FAF8F3] transition-colors cursor-pointer"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -911,7 +925,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setViewingDossierDoc(doc);
+                        setViewingDossierDocId(doc.id);
                       }}
                       className="min-w-0 truncate text-right text-sm font-medium text-[#1D3250] hover:text-[#243B5A] hover:underline cursor-pointer"
                       title={`مشاهده کامل: ${doc.subject}`}
@@ -937,7 +951,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setViewingDossierDoc(doc)}
+                      onClick={() => setViewingDossierDocId(doc.id)}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
                       title="مشاهده کامل سند"
                     >
@@ -2082,14 +2096,14 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 {filteredActions.map((a) => (
                   <div
                     key={a.id}
-                    onClick={() => setViewingDossierAction(a)}
+                    onClick={() => setViewingDossierActionId(a.id)}
                     className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-[#FAF8F3] transition-colors cursor-pointer"
                   >
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setViewingDossierAction(a);
+                        setViewingDossierActionId(a.id);
                       }}
                       className="min-w-0 flex-1 truncate text-right text-sm font-medium text-[#1D3250] hover:text-[#243B5A] hover:underline cursor-pointer"
                       title={`مشاهده کامل: ${a.title}`}
@@ -2116,7 +2130,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setViewingDossierAction(a)}
+                        onClick={() => setViewingDossierActionId(a.id)}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
                         title="مشاهده کامل اقدام"
                       >
@@ -2876,7 +2890,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {viewingDossierDoc && (
         <FloatingWindow
           title={`${viewingDossierDoc.category}: ${viewingDossierDoc.subject}`}
-          onClose={() => setViewingDossierDoc(null)}
+          onClose={() => setViewingDossierDocId(null)}
           width={640}
         >
           {(() => {
@@ -2974,9 +2988,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const target = viewingDossierDoc;
-                      setViewingDossierDoc(null);
-                      openQuickDocModal(target.category, target);
+                      openQuickDocModal(viewingDossierDoc.category, viewingDossierDoc);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
                   >
@@ -2985,7 +2997,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewingDossierDoc(null)}
+                    onClick={() => setViewingDossierDocId(null)}
                     className="rounded-lg border border-[#243B5A] bg-[#243B5A] px-4 py-1.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
                   >
                     بستن
@@ -3000,7 +3012,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {viewingDossierAction && (
         <FloatingWindow
           title={`جزئیات اقدام: ${viewingDossierAction.title}`}
-          onClose={() => setViewingDossierAction(null)}
+          onClose={() => setViewingDossierActionId(null)}
           width={620}
         >
           <div className="space-y-3.5 text-xs">
@@ -3049,7 +3061,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <div className="flex justify-end gap-2 border-t border-[#E6E2D8] pt-3">
               <button
                 type="button"
-                onClick={() => setViewingDossierAction(null)}
+                onClick={() => setViewingDossierActionId(null)}
                 className="rounded-lg border border-[#243B5A] bg-[#243B5A] px-4 py-1.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
               >
                 بستن

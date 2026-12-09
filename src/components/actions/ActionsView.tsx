@@ -98,12 +98,17 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
   const [search, setSearch] = useState('');
   const [sortField, setSortField] = useState<ActionSortField>('dueDate');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
-  const [viewing, setViewing] = useState<ActionItem | null>(null);
+  const [viewingId, setViewingId] = useState<string | null>(null);
   const [editing, setEditing] = useState<ActionItem | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ActionItem | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const handledFocusNonceRef = useRef<number>(0);
+
+  const viewing = useMemo(
+    () => (viewingId ? store.actions.find((a) => a.id === viewingId) ?? null : null),
+    [viewingId, store.actions]
+  );
 
   useEffect(() => {
     if (!focusTarget || !focusTarget.actionId) return;
@@ -114,7 +119,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
     setFilterMode('همه');
     setSearch('');
     setHighlightedId(target.id);
-    setViewing(target);
+    setViewingId(target.id);
     window.requestAnimationFrame(() => {
       rowRefs.current[target.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
@@ -486,7 +491,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                     ref={(el) => {
                       rowRefs.current[act.id] = el;
                     }}
-                    onClick={() => setViewing(act)}
+                    onClick={() => setViewingId(act.id)}
                     className={`transition-colors cursor-pointer ${
                       highlightedId === act.id
                         ? 'bg-[#EEF4FA]'
@@ -499,7 +504,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setViewing(act);
+                            setViewingId(act.id);
                           }}
                           className="truncate text-right text-sm font-medium text-[#1D3250] hover:text-[#243B5A] hover:underline cursor-pointer"
                           title={`مشاهده کامل: ${act.title}`}
@@ -553,7 +558,7 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => setViewing(act)}
+                          onClick={() => setViewingId(act.id)}
                           className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
                           title="مشاهده کامل اقدام"
                         >
@@ -668,14 +673,12 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
           onJumpToProject={onJumpToProject}
           onMarkCompleted={async () => {
             await markCompleted(viewing);
-            setViewing(null);
+            setViewingId(null);
           }}
           onEdit={() => {
-            const target = viewing;
-            setViewing(null);
-            setEditing(target);
+            setEditing(viewing);
           }}
-          onClose={() => setViewing(null)}
+          onClose={() => setViewingId(null)}
         />
       )}
 
@@ -713,8 +716,12 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
         onCancel={() => setDeleting(null)}
         onConfirm={async () => {
           if (deleting) {
+            const deletedId = deleting.id;
             await store.deleteAction(deleting);
             setDeleting(null);
+            if (viewingId === deletedId) {
+              setViewingId(null);
+            }
           }
         }}
       />

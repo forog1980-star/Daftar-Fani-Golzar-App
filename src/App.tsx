@@ -54,6 +54,12 @@ import {
   resolveBrowserPopHistory,
   resolveLogicalBackHistory,
 } from './utils/navigationHistory';
+import {
+  dismissTopLayerForBack,
+  hasDismissibleBackLayer,
+  useModalLayer,
+  useTopBackLayerInfo,
+} from './utils/modalStack';
 
 const REPORT_TITLES: Record<ReportType, string> = {
   projects: 'گزارش جامع پروژه‌ها',
@@ -223,8 +229,12 @@ export default function App() {
     [syncBrowserHistoryEntry]
   );
 
-  // Steps back exactly one screen in HistoryStack and keeps browser/Android history synchronized
+  // Steps back strictly one open modal/subview first, otherwise pops one screen in HistoryStack
   const handleBack = useCallback(() => {
+    if (dismissTopLayerForBack()) {
+      return;
+    }
+
     const prevStack = historyStackRef.current;
     const topEntry = prevStack[prevStack.length - 1];
     const topRoute = topEntry ? normalizeAppRoute(topEntry.route) : 'dashboard';
@@ -304,6 +314,24 @@ export default function App() {
 
       if (mobileMenuOpenRef.current) {
         setMobileMenuOpen(false);
+        const restoredStepId = nextStepIdRef.current + 1;
+        nextStepIdRef.current = restoredStepId;
+        activeStepIdRef.current = restoredStepId;
+        const restoredIndex = Math.max(1, browserStepIndexRef.current);
+        browserStepIndexRef.current = restoredIndex;
+        syncBrowserHistoryEntry('push', restoredStepId, restoredIndex, historyStackRef.current);
+        return;
+      }
+
+      if (hasDismissibleBackLayer()) {
+        dismissTopLayerForBack();
+        const restoredStepId = nextStepIdRef.current + 1;
+        nextStepIdRef.current = restoredStepId;
+        activeStepIdRef.current = restoredStepId;
+        const restoredIndex = Math.max(1, browserStepIndexRef.current);
+        browserStepIndexRef.current = restoredIndex;
+        syncBrowserHistoryEntry('push', restoredStepId, restoredIndex, historyStackRef.current);
+        return;
       }
 
       const currentBrowserIndex = browserStepIndexRef.current;
@@ -907,42 +935,50 @@ export default function App() {
     }
   }, [current, store.projects, navigate]);
 
-  const backTooltip = useMemo(() => `بازگشت به ${getParentLabel(historyStack)}`, [historyStack]);
+  const topBackLayer = useTopBackLayerInfo();
+  const backTooltip = useMemo(() => {
+    if (topBackLayer.hasLayer && topBackLayer.label) {
+      return topBackLayer.label;
+    }
+    return `بازگشت به ${getParentLabel(historyStack)}`;
+  }, [historyStack, topBackLayer.hasLayer, topBackLayer.label]);
 
   const handleClosePreUpdatePrompt = useCallback(() => {
     updater.dismissPreUpdatePrompt();
     setDismissUpdateBanner(true);
   }, [updater]);
 
-  useEffect(() => {
-    const preOpen = Boolean(
-      updater.updatePromptOpen && updater.needRefresh && updater.remoteVersion && updater.remoteBuildId
-    );
-    const postOpen = Boolean(
-      updater.updateCompletedNotice && updater.updateCompletedNotice.notes.length > 0
-    );
-    if (!preOpen && !postOpen) return;
+  const preUpdateModalOpen = Boolean(
+    updater.updatePromptOpen && updater.needRefresh && updater.remoteVersion && updater.remoteBuildId
+  );
+  const postUpdateModalOpen = Boolean(
+    updater.updateCompletedNotice && updater.updateCompletedNotice.notes.length > 0
+  );
 
+  useModalLayer(
+    preUpdateModalOpen && updater.status !== 'updating',
+    handleClosePreUpdatePrompt,
+    'بستن پنجره به‌روزرسانی'
+  );
+  useModalLayer(
+    postUpdateModalOpen,
+    () => updater.dismissUpdateNotice(),
+    'بستن پیام تکمیل به‌روزرسانی'
+  );
+
+  useEffect(() => {
+    if (!preUpdateModalOpen && !postUpdateModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (preOpen && updater.status !== 'updating') {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (preUpdateModalOpen && updater.status !== 'updating') {
         handleClosePreUpdatePrompt();
-      } else if (postOpen) {
+      } else if (postUpdateModalOpen) {
         updater.dismissUpdateNotice();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    handleClosePreUpdatePrompt,
-    updater,
-    updater.needRefresh,
-    updater.remoteBuildId,
-    updater.remoteVersion,
-    updater.status,
-    updater.updateCompletedNotice,
-    updater.updatePromptOpen,
-  ]);
+  }, [handleClosePreUpdatePrompt, postUpdateModalOpen, preUpdateModalOpen, updater]);
 
   if (showSplash) {
     return (
@@ -1018,7 +1054,11 @@ export default function App() {
         pageTitle={headerMeta.title}
         pageSubtitle={headerMeta.subtitle}
         breadcrumbs={headerMeta.breadcrumbs}
-        canGoBack={historyStack.length > 1 || (current.route !== 'dashboard' && current.route !== 'home')}
+        canGoBack={
+          topBackLayer.hasLayer ||
+          historyStack.length > 1 ||
+          (current.route !== 'dashboard' && current.route !== 'home')
+        }
         backTooltip={backTooltip}
         officialLogoDataUrl={store.settings.officialLogoDataUrl}
         onBack={handleBack}
@@ -1188,6 +1228,7 @@ export default function App() {
                   scrollToTop: false,
                 })
               }
+              onBack={handleBack}
               onOpenProject={handleOpenProject}
               onOpenHelp={handleOpenHelp}
             />
@@ -1245,7 +1286,7 @@ export default function App() {
                 navigate('reports', {
                   reportType: latest?.reportType ?? 'projects',
                   reportDisplayMode: mode,
-                  mode: 'drill',
+                  mode: 'replace',
                   scrollToTop: false,
                 });
               }}

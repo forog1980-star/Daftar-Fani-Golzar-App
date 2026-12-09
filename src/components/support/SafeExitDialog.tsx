@@ -13,6 +13,7 @@ import { formatFileSize, formatJalaliDateTime } from '../../utils/format';
 import { RollingBackupResult } from '../../utils/rollingBackup';
 
 import { AutoBackupExportResult } from '../../utils/autoBackupExporter';
+import { useModalLayer } from '../../utils/modalStack';
 
 export type SafeExitPhase = 'confirm' | 'processing' | 'verified' | 'error';
 
@@ -47,6 +48,12 @@ export const SafeExitDialog: React.FC<SafeExitDialogProps> = ({
   onQuitDesktopWindow,
   onReturnToApp,
 }) => {
+  const modalRank = useModalLayer(
+    open && phase !== 'processing',
+    onReturnToApp,
+    'بازگشت به برنامه'
+  );
+
   if (!open) return null;
 
   return (
@@ -54,7 +61,8 @@ export const SafeExitDialog: React.FC<SafeExitDialogProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="safe-exit-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#243B5A]/35 p-4"
+      style={{ zIndex: 55 + modalRank * 10 }}
+      className="fixed inset-0 flex items-center justify-center bg-[#243B5A]/35 p-4"
     >
       <div className="w-full max-w-lg rounded-[var(--app-radius)] border border-[#D7D2C6] bg-[#FFFFFF] p-6 space-y-4 shadow-lg">
         <div className="flex items-start gap-3">

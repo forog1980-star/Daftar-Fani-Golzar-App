@@ -39,6 +39,7 @@ import {
   scoreSearchBuckets,
   SearchFieldBucket,
 } from '../../utils/searchEngine';
+import { useModalLayer } from '../../utils/modalStack';
 
 interface CommandPaletteModalProps {
   open: boolean;
@@ -106,6 +107,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onNavigate,
   onOpenProject,
 }) => {
+  const modalRank = useModalLayer(open, onClose, 'بستن جست‌وجوی سریع');
   const [query, setQuery] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<'همه' | SearchResultGroup>('همه');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -1149,10 +1151,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIndex((prev) =>
           visibleResults.length > 0 ? (prev + 1) % visibleResults.length : 0
@@ -1182,7 +1181,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#1D3250]/35 backdrop-blur-[2px] p-0 sm:items-start sm:p-4 sm:pt-[8vh]"
+      className="fixed inset-0 flex items-end justify-center bg-[#1D3250]/35 backdrop-blur-[2px] p-0 sm:items-start sm:p-4 sm:pt-[8vh]"
+      style={{ zIndex: 55 + modalRank * 10 }}
       role="dialog"
       aria-modal="true"
       aria-label="جست‌وجوی جامع در کل سامانه"

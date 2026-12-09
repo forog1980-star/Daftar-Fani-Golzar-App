@@ -140,8 +140,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reportType, setReportType] = useState<ReportType>(initialReportType);
   const [displayMode, setDisplayMode] = useState<ReportDisplayMode>(initialDisplayMode);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const [reportPreviewOpen, setReportPreviewOpen] = useState(false);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [previewHighlightFormat, setPreviewHighlightFormat] = useState<'pdf' | 'all'>('all');
 
   const reportWorkspaceRef = useRef<HTMLDivElement | null>(null);
   const printIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -157,7 +157,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const handleSelectReportType = (next: ReportType, openSettings = false) => {
     setReportType(next);
     onReportTypeChange?.(next);
-    setReportPreviewOpen(false);
+    setPrintPreviewOpen(false);
     if (openSettings) {
       setSettingsModalOpen(true);
       return;
@@ -1024,24 +1024,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   };
 
+  const effectiveExportPayload = useMemo<ExportTablePayload>(
+    () => ({
+      ...reportPayload,
+      narrativeParagraphs:
+        displayMode === 'narrative'
+          ? reportPayload.narrativeParagraphs && reportPayload.narrativeParagraphs.length > 0
+            ? reportPayload.narrativeParagraphs
+            : narrativeParagraphs
+          : reportPayload.narrativeParagraphs,
+    }),
+    [displayMode, narrativeParagraphs, reportPayload]
+  );
+
   const handleExport = async (format: 'word' | 'excel' | 'pdf' | 'pdf-file' | 'json') => {
     const slug = `report-${reportType}-${todayJalaliFileStamp()}`;
     try {
       if (format === 'word') {
-        const outcome = await exportToWordDocx(reportPayload, slug);
+        const outcome = await exportToWordDocx(effectiveExportPayload, slug);
         reportOutcomeToNotice('Word', outcome);
       } else if (format === 'excel') {
-        const outcome = await exportToExcelXlsx(reportPayload, slug);
+        const outcome = await exportToExcelXlsx(effectiveExportPayload, slug);
         reportOutcomeToNotice('Excel', outcome);
       } else if (format === 'pdf-file') {
-        const outcome = await exportToPdfFile(reportPayload, slug);
+        const outcome = await exportToPdfFile(effectiveExportPayload, slug);
         reportOutcomeToNotice('PDF', outcome);
       } else if (format === 'pdf') {
-        setSettingsModalOpen(false);
-        setReportPreviewOpen(false);
+        setPreviewHighlightFormat('pdf');
         setPrintPreviewOpen(true);
       } else {
-        const outcome = await exportToJson(reportPayload, slug);
+        const outcome = await exportToJson(effectiveExportPayload, slug);
         reportOutcomeToNotice('JSON', outcome);
       }
     } catch (err) {
@@ -1054,19 +1066,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleLandscapePrint = async () => {
-    const landscapePayload: ExportTablePayload = {
-      ...reportPayload,
-      narrativeParagraphs:
-        displayMode === 'narrative'
-          ? reportPayload.narrativeParagraphs && reportPayload.narrativeParagraphs.length > 0
-            ? reportPayload.narrativeParagraphs
-            : narrativeParagraphs
-          : reportPayload.narrativeParagraphs,
-    };
-
     if (detectRuntimePlatform() === 'android') {
       const outcome = await downloadPrintableReportHtml(
-        landscapePayload,
+        effectiveExportPayload,
         `report-${reportType}-landscape-${todayJalaliFileStamp()}`,
         { orientation: 'landscape' }
       );
@@ -1074,13 +1076,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return;
     }
 
-    await exportToPdfPrint(landscapePayload, { orientation: 'landscape' });
+    await exportToPdfPrint(effectiveExportPayload, { orientation: 'landscape' });
   };
 
   const handleTriggerVisiblePrint = async () => {
     if (detectRuntimePlatform() === 'android') {
       const outcome = await downloadPrintableReportHtml(
-        reportPayload,
+        effectiveExportPayload,
         `report-${reportType}-${todayJalaliFileStamp()}`
       );
       reportOutcomeToNotice('نسخه قابل چاپ', outcome);
@@ -1096,8 +1098,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const printableHtml = useMemo(
-    () => (printPreviewOpen ? buildPrintableReportHtml(reportPayload) : ''),
-    [printPreviewOpen, reportPayload]
+    () => (printPreviewOpen ? buildPrintableReportHtml(effectiveExportPayload) : ''),
+    [printPreviewOpen, effectiveExportPayload]
   );
 
   const toggleSingleSection = (key: keyof SingleProjectReportSections) => {
@@ -1133,14 +1135,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const exportMenuItems: UnifiedExportMenuItem[] = [
     {
-      id: 'pdf-file',
-      label: 'خروجی PDF (.pdf)',
-      description: 'دانلود مستقیم فایل PDF رسمی با سربرگ و جدول',
-      icon: <FileDown className="h-3.5 w-3.5" />,
-      tone: 'primary',
-      onClick: () => void handleExport('pdf-file'),
-    },
-    {
       id: 'word',
       label: 'خروجی Word (.docx)',
       description: 'فایل قابل ویرایش (.docx) با سربرگ رسمی',
@@ -1157,10 +1151,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       onClick: () => void handleExport('excel'),
     },
     {
-      id: 'pdf-preview',
-      label: 'پیش‌نمایش چاپ (A4)',
-      description: 'مشاهده برگه رسمی A4 پیش از چاپ',
-      icon: <Eye className="h-3.5 w-3.5" />,
+      id: 'pdf-file',
+      label: 'خروجی PDF (.pdf)',
+      description: 'مشاهده پیش‌نمایش A4 و سپس ذخیره یا چاپ فایل PDF رسمی',
+      icon: <FileDown className="h-3.5 w-3.5" />,
+      tone: 'primary',
       onClick: () => void handleExport('pdf'),
     },
     {
@@ -1249,7 +1244,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </section>
 
-      {/* 2. Active Report Workspace */}
+      {/* 2. Active Report Workspace (Opens directly inline upon selecting any report) */}
       <div ref={reportWorkspaceRef} className="scroll-mt-20 space-y-4">
         {reportType === 'office-activity' ? (
           <OfficeActivityReportPanel
@@ -1258,16 +1253,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             reportNumber={reportNumber}
           />
         ) : (
-          <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 sm:p-6 space-y-5">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <section className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-4 sm:p-6 space-y-4">
+            {/* Compact Report Header & Inline Controls */}
+            <div className="flex flex-col gap-3 border-b border-[#EFECE4] pb-4 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex items-start gap-3 min-w-0">
-                <div className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E6E0D4] bg-[#FAF8F3] text-[#243B5A]">
+                <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#E6E0D4] bg-[#FAF8F3] text-[#243B5A]">
                   <ActiveCardIcon className="h-5 w-5" />
                 </div>
-                <div className="min-w-0 space-y-1">
+                <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-bold text-[#1D3250]">{activeCard.title}</h2>
-                    <span className="rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[#243B5A]">
+                    <h2 className="text-sm sm:text-base font-bold text-[#1D3250]">{activeCard.title}</h2>
+                    <span className="rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#243B5A]">
                       {cardCounts[reportType]}
                     </span>
                     {store.hasSampleData && (
@@ -1276,77 +1272,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </span>
                     )}
                   </div>
-
-                  <p className="text-xs text-[#5B6573] leading-6">
-                    {reportPayload.title}
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#667282] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#667282] tabular-nums">
                     <span>قالب نمایش: {activeDisplayModeLabel}</span>
                     <span>·</span>
                     <span>شماره گزارش: {reportNumber}</span>
                     <span>·</span>
-                    <span>
-                      امضاکنندگان: {toPersianDigits(signatures.length)} ردیف
-                    </span>
+                    <span>امضاکنندگان: {toPersianDigits(signatures.length)} ردیف</span>
                   </div>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setReportPreviewOpen(true)}
-                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 text-xs sm:text-sm font-medium text-[#FAF8F3] hover:bg-[#1D3250] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Eye className="h-4 w-4 shrink-0" />
-                  <span>مشاهده پیش‌نمایش گزارش</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSettingsModalOpen(true)}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3.5 text-xs sm:text-sm font-medium text-[#1D3250] hover:border-[#B99A62] hover:bg-[#FAF8F3] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Settings2 className="h-4 w-4 shrink-0" />
-                  <span>تنظیمات گزارش</span>
-                </button>
-
-                <UnifiedReportExportMenu
-                  label="خروجی گزارش"
-                  items={exportMenuItems}
-                  variant="secondary"
-                  align="left"
-                  menuTitle={`خروجی — ${activeCard.title}`}
-                />
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F3] px-4 py-3 text-xs leading-6 text-[#5B6573]">
-              محتوای کامل گزارش رسمی، سربرگ، جدول یا نمودار و بخش امضاکنندگان هنگام انتخاب{' '}
-              <strong className="text-[#1D3250]">«مشاهده پیش‌نمایش گزارش»</strong> نمایش داده
-              می‌شود. برای ویرایش سربرگ، تغییر حالت نمایش یا افزودن امضاکنندگان از بخش{' '}
-              <strong className="text-[#1D3250]">«تنظیمات گزارش»</strong> استفاده کنید.
-            </div>
-          </section>
-        )}
-      </div>
-
-      {/* 3. On-Demand Full Report Preview Modal */}
-      {reportPreviewOpen && reportType !== 'office-activity' && (
-        <FloatingWindow
-          title={`پیش‌نمایش گزارش — ${activeCard.title}`}
-          onClose={() => setReportPreviewOpen(false)}
-          width={980}
-        >
-          <div className="space-y-4">
-            {/* Preview Toolbar: Display Mode Switcher + Settings + Print/Export */}
-            <div className="flex flex-col gap-3 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-[#243B5A]">
-                  تنظیمات نمایش گزارش:
-                </span>
-                <div className="inline-flex items-center gap-1">
+                <div className="inline-flex items-center gap-1 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-1">
                   {displayModeOptions.map((mode) => {
                     const Icon = mode.icon;
                     return (
@@ -1356,8 +1293,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         onClick={() => handleSelectDisplayMode(mode.key)}
                         className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                           displayMode === mode.key
-                            ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
-                            : 'border border-[#D7D2C6] bg-[#FFFFFF] text-[#263448] hover:bg-[#E5EBF2]'
+                            ? 'bg-[#243B5A] text-[#FAF8F3]'
+                            : 'text-[#263448] hover:bg-[#E5EBF2]'
                         }`}
                       >
                         <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -1366,44 +1303,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     );
                   })}
                 </div>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    setReportPreviewOpen(false);
-                    setSettingsModalOpen(true);
-                  }}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
-                >
-                  <Settings2 className="h-3.5 w-3.5" />
-                  <span>تنظیمات گزارش</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReportPreviewOpen(false);
+                    setPreviewHighlightFormat('all');
                     setPrintPreviewOpen(true);
                   }}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>نسخه چاپی A4 / PDF</span>
+                  <Eye className="h-3.5 w-3.5 shrink-0" />
+                  <span>پیش‌نمایش</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSettingsModalOpen(true)}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#1D3250] hover:border-[#243B5A] hover:bg-[#FAF8F3] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Settings2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>تنظیمات گزارش</span>
+                </button>
+
                 <UnifiedReportExportMenu
                   label="خروجی گزارش"
                   items={exportMenuItems}
                   size="sm"
-                  variant="primary"
+                  variant="secondary"
                   align="left"
-                  menuTitle="دریافت فایل گزارش"
+                  menuTitle={`خروجی — ${activeCard.title}`}
                 />
               </div>
             </div>
 
-            {/* Official Report Sheet */}
-            <div className="rounded-xl border border-[#E2DDD2] bg-[#FFFFFF] p-5 sm:p-6 space-y-5">
+            {/* Official Report Sheet Displayed Directly Inline */}
+            <div className="rounded-xl border border-[#E8E5DE] bg-[#FFFFFF] p-4 sm:p-5 space-y-5">
               {(effectiveLetterhead.organizationName ||
                 effectiveLetterhead.unitName ||
                 effectiveLetterhead.showDateAndNumber) && (
@@ -1432,14 +1366,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-[#243B5A]">{reportPayload.title}</h3>
-                {store.hasSampleData && (
-                  <span className="rounded-md border border-[#E2DDD2] bg-[#FAF8F3] px-2.5 py-0.5 text-[11px] text-[#788290]">
-                    شامل داده‌های نمونه آزمایشی
-                  </span>
-                )}
               </div>
 
-              {/* Dedicated Project Image inside Single-Project Report Preview */}
+              {/* Dedicated Project Image inside Single-Project Report */}
               {reportType === 'single-project' &&
                 selectedProject &&
                 singleSections.includeImagesAndAttachments && (
@@ -1614,7 +1543,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               )}
 
-              {/* Signatories Collapsible Block inside Preview */}
+              {/* Signatories Collapsible Block */}
               {effectiveLetterhead.showSignaturesFooter && (
                 <CollapsibleSection
                   title="امضاکنندگان گزارش"
@@ -1632,9 +1561,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </CollapsibleSection>
               )}
             </div>
-          </div>
-        </FloatingWindow>
-      )}
+          </section>
+        )}
+      </div>
 
       {/* 4. Centralized Report Settings Modal (Display Mode, Sections, Letterhead, Signatories) */}
       {settingsModalOpen && (
@@ -1810,16 +1739,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EFECE4] pt-3">
               <div>
-                {reportType !== 'office-activity' && (
-                  <UnifiedReportExportMenu
-                    label="خروجی گزارش"
-                    items={exportMenuItems}
-                    variant="secondary"
-                    size="sm"
-                    align="right"
-                    direction="up"
-                    menuTitle="دریافت فایل گزارش"
-                  />
+                {reportType !== 'office-activity' && !printPreviewOpen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsModalOpen(false);
+                      setPreviewHighlightFormat('all');
+                      setPrintPreviewOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-3.5 py-2 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>پیش‌نمایش خروجی</span>
+                  </button>
                 )}
               </div>
 
@@ -1827,63 +1759,75 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSettingsModalOpen(false)}
-                  className="rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#5B6573] hover:bg-[#FAF8F3] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] cursor-pointer"
                 >
-                  بستن
+                  <span>{printPreviewOpen ? 'اعمال و بازگشت به پیش‌نمایش' : 'اعمال و بازگشت به گزارش'}</span>
                 </button>
-                {reportType !== 'office-activity' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsModalOpen(false);
-                      setReportPreviewOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] cursor-pointer"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>اعمال و مشاهده پیش‌نمایش گزارش</span>
-                  </button>
-                )}
               </div>
             </div>
           </div>
         </FloatingWindow>
       )}
 
-      {/* Real Visible Print / PDF Preview Modal (works reliably even inside iframes & mobile browsers) */}
-      {printPreviewOpen && (
+      {/* Unified Output Preview Modal (Preview before producing Word, Excel, PDF or Print) */}
+      {printPreviewOpen && reportType !== 'office-activity' && (
         <FloatingWindow
-          title={`پیش‌نمایش چاپ و ذخیره PDF — ${activeCard.title}`}
+          title={`پیش‌نمایش خروجی و چاپ — ${activeCard.title}`}
           onClose={() => setPrintPreviewOpen(false)}
-          width={860}
+          width={960}
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3">
-              <span className="text-xs text-[#5B6573]">
-                نسخه آماده چاپ A4 گزارش در زیر نمایش داده شده است.
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col gap-3 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-[#1D3250]">
+                  {previewHighlightFormat === 'pdf'
+                    ? 'پیش‌نمایش برگه رسمی A4 پیش از ذخیره PDF یا چاپ'
+                    : 'پیش‌نمایش نهایی گزارش پیش از تولید خروجی (Word / Excel / PDF / چاپ)'}
+                </div>
+                <div className="text-[11px] text-[#5B6573]">
+                  پس از بررسی متن، جدول و سربرگ زیر، فرمت دلخواه را برای تولید یا چاپ انتخاب کنید.
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => void handleTriggerVisiblePrint()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+                  onClick={() => void handleExport('pdf-file')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FAF8F3] hover:bg-[#1D3250] cursor-pointer whitespace-nowrap"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>چاپ / ذخیره PDF</span>
+                  <FileDown className="h-3.5 w-3.5" />
+                  <span>تولید PDF (.pdf)</span>
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    const outcome = await downloadPrintableReportHtml(
-                      reportPayload,
-                      `report-${reportType}-${todayJalaliFileStamp()}`
-                    );
-                    reportOutcomeToNotice('نسخه قابل چاپ', outcome);
-                  }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3.5 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+                  onClick={() => void handleExport('word')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#243B5A] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>دانلود نسخه قابل چاپ</span>
+                  <span>تولید Word (.docx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExport('excel')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#3D6B59] bg-[#FFFFFF] px-3 text-xs font-medium text-[#2D6A4F] hover:bg-[#E7ECE6] cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>تولید Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTriggerVisiblePrint()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#243B5A] hover:border-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>چاپ A4</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsModalOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#526071] hover:border-[#243B5A] hover:text-[#243B5A] cursor-pointer whitespace-nowrap"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span>تنظیمات</span>
                 </button>
               </div>
             </div>
@@ -1891,10 +1835,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="overflow-hidden rounded-xl border border-[#D7D2C6] bg-[#FFFFFF]">
               <iframe
                 ref={printIframeRef}
-                title="پیش‌نمایش چاپ گزارش"
+                title="پیش‌نمایش چاپ و خروجی گزارش"
                 srcDoc={printableHtml}
                 className="h-[62vh] w-full bg-[#FFFFFF]"
               />
+            </div>
+
+            <div className="flex items-center justify-end border-t border-[#EFECE4] pt-2.5">
+              <button
+                type="button"
+                onClick={() => setPrintPreviewOpen(false)}
+                className="rounded-xl border border-[#D7D2C6] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#243B5A] hover:bg-[#FAF8F3] cursor-pointer"
+              >
+                بازگشت به گزارش
+              </button>
             </div>
           </div>
         </FloatingWindow>

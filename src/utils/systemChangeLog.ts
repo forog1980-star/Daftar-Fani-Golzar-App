@@ -14,6 +14,16 @@ export interface SystemChangeLogEntry {
 
 export const SYSTEM_CHANGE_LOG_ENTRIES: SystemChangeLogEntry[] = [
   {
+    id: 'chg-14050918-reports-inline-back-stack',
+    dateJalali: '۱۴۰۵/۰۹/۱۸',
+    version: '1.4.2',
+    category: 'گزارش‌گیری، خلوت‌سازی فهرست‌ها و منطق بازگشت',
+    title: 'نمایش مستقیم گزارش‌ها با پیش‌نمایش یکپارچه، فهرست فشرده اسناد و اقدامات، و اصلاح پشته بازگشت در کل نرم‌افزار',
+    details:
+      'فهرست‌های اسناد و مکاتبات، اقدامات و پیگیری‌ها و تب‌های متناظر در پرونده پروژه به جدول‌های فشرده تک‌خطی با باز شدن جزئیات کامل هنگام کلیک خلوت شدند. در مرکز گزارش‌گیری، گزارش انتخاب‌شده بلافاصله به‌صورت درجا نمایش می‌یابد، دکمه تکراری نسخه چاپی A4/PDF حذف شد و دکمه فعال «پیش‌نمایش» برای تمامی گزارش‌ها همراه با تولید PDF، Word، Excel و چاپ A4 افزوده گردید. همچنین مدیر لایه‌ای بازگشت و پنجره‌ها (modalStack.ts) پیاده‌سازی و به سراسر بخش‌ها (App، FloatingWindow، ConfirmDialog، CommandPalette، SafeExitDialog، تنظیمات گزارش، اسناد، اقدامات، پرونده پروژه، فرم‌های بودجه و مرکز دانش) متصل شد تا هر بار دکمه بازگشت یا کلید Escape دقیقاً یک مرحله به عقب برگردد.',
+    reportRef: 'docs/reports/TECHNICAL-MANAGEMENT-REPORT-2026-12-09.md',
+  },
+  {
     id: 'chg-14050918-export-unification',
     dateJalali: '۱۴۰۵/۰۹/۱۸',
     version: '1.4.2',

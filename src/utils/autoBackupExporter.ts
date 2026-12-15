@@ -196,8 +196,9 @@ export function saveAutoBackupPreferences(
 }
 
 /**
- * Builds a clean Jalali-dated filename base, e.g.:
- * "بک‌آپ-دفتر-فنی-تاریخ-1405-09-09-ساعت-14-35"
+ * Builds a clean Jalali-dated filename base (strictly free of invisible ZWNJ/BiDi characters
+ * so Chromium's FileSystemDirectoryHandle.getFileHandle always accepts it), e.g.:
+ * "پشتیبان-دفتر-فنی-تاریخ-1405-09-09-ساعت-14-35"
  */
 export function buildJalaliBackupStamp(date: Date = new Date()): {
   baseName: string;
@@ -211,7 +212,7 @@ export function buildJalaliBackupStamp(date: Date = new Date()): {
   const mm = String(date.getMinutes()).padStart(2, '0');
 
   return {
-    baseName: `بک‌آپ-دفتر-فنی-تاریخ-${jy}-${jm}-${jd}-ساعت-${hh}-${mm}`,
+    baseName: `پشتیبان-دفتر-فنی-تاریخ-${jy}-${jm}-${jd}-ساعت-${hh}-${mm}`,
     jalaliDisplayStamp: toPersianDigits(`تاریخ ${jy}/${jm}/${jd} ساعت ${hh}:${mm}`),
   };
 }
@@ -346,8 +347,39 @@ function explainFileSystemWriteError(err: unknown, platform: RuntimePlatform): {
 
 interface FolderWriteResult {
   ok: boolean;
+  savedFileName?: string;
   error?: string;
   errorCode?: string;
+}
+
+/**
+ * Strips invisible/control/BiDi characters (especially U+200C ZWNJ) and forbidden path symbols
+ * that Chromium's FileSystemDirectoryHandle.getFileHandle() strictly rejects with
+ * "TypeError: Name is not allowed".
+ */
+export function sanitizeFileSystemAccessFilename(filename: string): string {
+  const cleaned = String(filename || '')
+    .normalize('NFC')
+    // Remove control chars, ZWNJ/ZWJ/ZWSP/LRM/RLM, BiDi overrides, BOM
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    // Replace OS-illegal filename characters
+    .replace(/[<>:"/\\|?*]+/g, '-')
+    // Collapse whitespace & repeated dashes
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    // Avoid leading/trailing dots or dashes
+    .replace(/^[.\-\s]+|[.\-\s]+$/g, '');
+
+  return cleaned || `daftar-fani-backup-${Date.now()}.bin`;
+}
+
+function buildAsciiFallbackFilename(filename: string): string {
+  const dotIdx = filename.lastIndexOf('.');
+  const ext = dotIdx > 0 ? filename.slice(dotIdx).replace(/[^a-zA-Z0-9.]/g, '') : '';
+  const digits = filename.match(/\d+/g);
+  const stamp =
+    digits && digits.length >= 3 ? digits.slice(0, 5).join('-') : String(Date.now());
+  return `daftar-fani-backup-${stamp}${ext || '.dat'}`;
 }
 
 async function writeBlobToConnectedFolder(
@@ -357,7 +389,23 @@ async function writeBlobToConnectedFolder(
   platform: RuntimePlatform = detectRuntimePlatform()
 ): Promise<FolderWriteResult> {
   try {
-    const fileHandle = await handle.getFileHandle(filename, { create: true });
+    const safeName = sanitizeFileSystemAccessFilename(filename);
+    let actualFileName = safeName;
+    let fileHandle: DirectoryFileHandleLike;
+    try {
+      fileHandle = await handle.getFileHandle(safeName, { create: true });
+    } catch (nameErr) {
+      const isNameRejected =
+        nameErr instanceof TypeError ||
+        (nameErr instanceof Error && /name is not allowed/i.test(nameErr.message));
+      if (!isNameRejected) {
+        throw nameErr;
+      }
+      // Ultimate portable fallback if any Chromium/OS locale rejects non-ASCII characters
+      actualFileName = buildAsciiFallbackFilename(safeName);
+      fileHandle = await handle.getFileHandle(actualFileName, { create: true });
+    }
+
     const writable = await fileHandle.createWritable({ keepExistingData: false });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     try {
@@ -378,7 +426,7 @@ async function writeBlobToConnectedFolder(
         };
       }
     }
-    return { ok: true };
+    return { ok: true, savedFileName: actualFileName };
   } catch (err) {
     const diag = explainFileSystemWriteError(err, platform);
     return { ok: false, error: diag.message, errorCode: diag.errorCode };
@@ -389,18 +437,18 @@ async function probeDirectoryHandleWritable(
   handle: DirectoryPickerHandle,
   platform: RuntimePlatform = detectRuntimePlatform()
 ): Promise<FolderWriteResult> {
-  const probeName = `.daftar-fani-test-${Date.now()}.tmp`;
+  const probeName = `پشتیبان-آزمایش-دفتر-فنی-${Date.now()}.txt`;
   const payload = new Blob(['daftar-fani-write-ok'], { type: 'text/plain;charset=utf-8' });
   const writeRes = await writeBlobToConnectedFolder(handle, probeName, payload, platform);
   if (!writeRes.ok) {
     return writeRes;
   }
   try {
-    await handle.removeEntry?.(probeName);
+    await handle.removeEntry?.(writeRes.savedFileName || probeName);
   } catch {
     // Cleanup is best-effort; write+readback already passed
   }
-  return { ok: true };
+  return { ok: true, savedFileName: writeRes.savedFileName };
 }
 
 async function getChromeSlotStatus(

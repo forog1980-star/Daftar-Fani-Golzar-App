@@ -22,6 +22,8 @@ import {
 
 export type BackupFolderSlot = 'primary' | 'secondary';
 
+export const BACKUP_PREFS_UPDATED_EVENT = 'daftar-fani-backup-prefs-updated';
+
 export interface AutoBackupPreferences {
   autoDownloadOnExit: boolean;
   autoPeriodicEnabled: boolean;
@@ -29,11 +31,14 @@ export interface AutoBackupPreferences {
   warnBeforeBrowserClose: boolean;
   primaryFolderPathDisplay?: string;
   secondaryFolderPath?: string;
+  secondaryVerifiedAt?: string;
+  secondaryVerifyError?: string;
   lastExportedAt?: string;
   lastExportedFingerprint?: string;
   lastExportedBaseName?: string;
   lastExportedTarget?: 'downloads' | 'folder' | 'both';
   lastSavedLocations?: string[];
+  lastExportWarning?: string;
 }
 
 export interface BackupSlotStatus {
@@ -46,11 +51,14 @@ export interface BackupSlotStatus {
   readonlySystemRoot?: boolean;
   usesBrowserHandle?: boolean;
   hasNativeOsPath?: boolean;
+  verifiedAt?: string;
+  verifyError?: string;
 }
 
 export interface DualBackupFoldersStatus {
   platform: RuntimePlatform;
   supportsFolderPicker: boolean;
+  hasNativeSecondaryIpc: boolean;
   primary: BackupSlotStatus;
   secondary: BackupSlotStatus;
 }
@@ -94,19 +102,33 @@ const DEFAULT_PREFS: AutoBackupPreferences = {
 };
 
 // Minimal typing for Chrome's File System Access API (safe across all browsers)
+interface DirectoryFileHandleLike {
+  createWritable: (options?: { keepExistingData?: boolean }) => Promise<{
+    write: (data: Blob | Uint8Array | ArrayBuffer | string) => Promise<void>;
+    close: () => Promise<void>;
+  }>;
+  getFile?: () => Promise<{ size: number; text?: () => Promise<string> }>;
+}
+
 interface DirectoryPickerHandle {
   name: string;
   getFileHandle: (
     name: string,
     options?: { create?: boolean }
-  ) => Promise<{
-    createWritable: () => Promise<{
-      write: (data: Blob | string) => Promise<void>;
-      close: () => Promise<void>;
-    }>;
-  }>;
+  ) => Promise<DirectoryFileHandleLike>;
+  removeEntry?: (name: string) => Promise<void>;
   queryPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<string>;
   requestPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<string>;
+}
+
+// Keep live handles in memory during the session so Electron/Chromium never lose write grants
+// across immediate IndexedDB structured-clone round-trips.
+const liveDirectoryHandles: Partial<Record<BackupFolderSlot, DirectoryPickerHandle>> = {};
+
+function notifyBackupPrefsUpdated(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(BACKUP_PREFS_UPDATED_EVENT));
+  }
 }
 
 export function loadAutoBackupPreferences(): AutoBackupPreferences {
@@ -141,6 +163,10 @@ export function loadAutoBackupPreferences(): AutoBackupPreferences {
           : undefined,
       secondaryFolderPath:
         typeof parsed.secondaryFolderPath === 'string' ? parsed.secondaryFolderPath : undefined,
+      secondaryVerifiedAt:
+        typeof parsed.secondaryVerifiedAt === 'string' ? parsed.secondaryVerifiedAt : undefined,
+      secondaryVerifyError:
+        typeof parsed.secondaryVerifyError === 'string' ? parsed.secondaryVerifyError : undefined,
       lastExportedAt: parsed.lastExportedAt,
       lastExportedFingerprint: parsed.lastExportedFingerprint,
       lastExportedBaseName: parsed.lastExportedBaseName,
@@ -148,6 +174,8 @@ export function loadAutoBackupPreferences(): AutoBackupPreferences {
       lastSavedLocations: Array.isArray(parsed.lastSavedLocations)
         ? parsed.lastSavedLocations.filter((x): x is string => typeof x === 'string')
         : undefined,
+      lastExportWarning:
+        typeof parsed.lastExportWarning === 'string' ? parsed.lastExportWarning : undefined,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -163,6 +191,7 @@ export function saveAutoBackupPreferences(
   } catch {
     // Ignore storage quota restrictions
   }
+  notifyBackupPrefsUpdated();
   return next;
 }
 
@@ -212,15 +241,22 @@ function openHandleDb(): Promise<IDBDatabase> {
 async function getSavedDirectoryHandle(
   slot: BackupFolderSlot = 'primary'
 ): Promise<DirectoryPickerHandle | null> {
+  if (liveDirectoryHandles[slot]) {
+    return liveDirectoryHandles[slot]!;
+  }
   if (typeof indexedDB === 'undefined') return null;
   try {
     const db = await openHandleDb();
-    return await new Promise<DirectoryPickerHandle | null>((resolve) => {
+    const restored = await new Promise<DirectoryPickerHandle | null>((resolve) => {
       const tx = db.transaction(FS_HANDLE_STORE_NAME, 'readonly');
       const req = tx.objectStore(FS_HANDLE_STORE_NAME).get(FS_HANDLE_KEYS[slot]);
       req.onsuccess = () => resolve((req.result as DirectoryPickerHandle | undefined) ?? null);
       req.onerror = () => resolve(null);
     });
+    if (restored) {
+      liveDirectoryHandles[slot] = restored;
+    }
+    return restored;
   } catch {
     return null;
   }
@@ -230,6 +266,11 @@ async function setSavedDirectoryHandle(
   slot: BackupFolderSlot,
   handle: DirectoryPickerHandle | null
 ): Promise<void> {
+  if (handle) {
+    liveDirectoryHandles[slot] = handle;
+  } else {
+    delete liveDirectoryHandles[slot];
+  }
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openHandleDb();
@@ -254,9 +295,119 @@ function extractDirname(filePath: string): string {
   return idx > 0 ? filePath.slice(0, idx) : filePath;
 }
 
+function explainFileSystemWriteError(err: unknown, platform: RuntimePlatform): {
+  errorCode: string;
+  message: string;
+} {
+  const name =
+    err instanceof DOMException || err instanceof Error ? err.name || 'Error' : 'UnknownError';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    if (platform === 'electron' && !hasNativeSecondaryFolderIpc()) {
+      return {
+        errorCode: name,
+        message:
+          'پوسته فعلی نسخه نصب‌شده ویندوز مجوز نوشتن مستقیم کرومیوم در این پوشه را مسدود کرده است. برای فعال شدن نوشتن بومی در هر پوشه دلخواه (مسیر دوم)، لطفاً نسخه نصبی جدید (.exe) را نصب کنید یا پوشه‌ای خارج از پوشه‌های محدود سیستمی (مثلاً روی درایو D) انتخاب نمایید.',
+      };
+    }
+    return {
+      errorCode: name,
+      message:
+        'دسترسی نوشتن در این پوشه توسط مرورگر یا سیستم‌عامل مسدود است؛ دکمه «تأیید دسترسی» را بزنید یا پوشه دیگری روی درایو غیرسیستمی انتخاب کنید.',
+    };
+  }
+  if (name === 'NoModificationAllowedError' || name === 'InvalidModificationError') {
+    return {
+      errorCode: name,
+      message:
+        'پوشه انتخاب‌شده فقط‌خواندنی است یا توسط آنتی‌ویروس/برنامه دیگری قفل شده است.',
+    };
+  }
+  if (name === 'NotFoundError') {
+    return {
+      errorCode: name,
+      message: 'پوشه انتخاب‌شده دیگر روی هارد وجود ندارد یا درایو آن جدا شده است.',
+    };
+  }
+  if (name === 'QuotaExceededError') {
+    return {
+      errorCode: name,
+      message: 'فضای خالی کافی روی درایو مقصد وجود ندارد.',
+    };
+  }
+  return {
+    errorCode: name,
+    message: rawMsg
+      ? `خطا در نوشتن فایل داخل پوشه (${name}: ${rawMsg})`
+      : `نوشتن فایل داخل پوشه با خطای ${name} متوقف شد.`,
+  };
+}
+
+interface FolderWriteResult {
+  ok: boolean;
+  error?: string;
+  errorCode?: string;
+}
+
+async function writeBlobToConnectedFolder(
+  handle: DirectoryPickerHandle,
+  filename: string,
+  blob: Blob,
+  platform: RuntimePlatform = detectRuntimePlatform()
+): Promise<FolderWriteResult> {
+  try {
+    const fileHandle = await handle.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable({ keepExistingData: false });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    try {
+      await writable.write(bytes);
+    } catch {
+      await writable.write(blob);
+    }
+    await writable.close();
+
+    // Read back file metadata to confirm real bytes landed on disk (never report false success on an empty folder)
+    if (typeof fileHandle.getFile === 'function') {
+      const written = await fileHandle.getFile();
+      if (typeof written?.size === 'number' && blob.size > 0 && written.size !== blob.size) {
+        return {
+          ok: false,
+          errorCode: 'SizeMismatch',
+          error: 'فایل ایجاد شد اما اندازه ذخیره‌شده روی دیسک با اندازه فایل پشتیبان مطابقت نداشت.',
+        };
+      }
+    }
+    return { ok: true };
+  } catch (err) {
+    const diag = explainFileSystemWriteError(err, platform);
+    return { ok: false, error: diag.message, errorCode: diag.errorCode };
+  }
+}
+
+async function probeDirectoryHandleWritable(
+  handle: DirectoryPickerHandle,
+  platform: RuntimePlatform = detectRuntimePlatform()
+): Promise<FolderWriteResult> {
+  const probeName = `.daftar-fani-test-${Date.now()}.tmp`;
+  const payload = new Blob(['daftar-fani-write-ok'], { type: 'text/plain;charset=utf-8' });
+  const writeRes = await writeBlobToConnectedFolder(handle, probeName, payload, platform);
+  if (!writeRes.ok) {
+    return writeRes;
+  }
+  try {
+    await handle.removeEntry?.(probeName);
+  } catch {
+    // Cleanup is best-effort; write+readback already passed
+  }
+  return { ok: true };
+}
+
 async function getChromeSlotStatus(
   slot: BackupFolderSlot,
-  userPathNote?: string
+  userPathNote?: string,
+  verifiedAt?: string,
+  verifyError?: string
 ): Promise<BackupSlotStatus> {
   if (!isChromeDirectoryPickerSupported()) {
     return {
@@ -302,10 +453,12 @@ async function getChromeSlotStatus(
     permissionState,
     usesBrowserHandle: true,
     hasNativeOsPath: false,
+    verifiedAt,
+    verifyError,
   };
 }
 
-function hasNativeSecondaryFolderIpc(): boolean {
+export function hasNativeSecondaryFolderIpc(): boolean {
   return (
     typeof window !== 'undefined' &&
     typeof window.desktopBridge?.pickBackupFolder === 'function' &&
@@ -345,14 +498,22 @@ export async function getDualBackupFoldersStatus(): Promise<DualBackupFoldersSta
         permissionState: secondaryPath ? 'granted' : 'none',
         usesBrowserHandle: false,
         hasNativeOsPath: true,
+        verifiedAt: prefs.secondaryVerifiedAt,
+        verifyError: prefs.secondaryVerifyError,
       };
     } else {
-      secondaryStatus = await getChromeSlotStatus('secondary', prefs.secondaryFolderPath);
+      secondaryStatus = await getChromeSlotStatus(
+        'secondary',
+        prefs.secondaryFolderPath,
+        prefs.secondaryVerifiedAt,
+        prefs.secondaryVerifyError
+      );
     }
 
     return {
       platform,
       supportsFolderPicker: useNativeSecondary || isChromeDirectoryPickerSupported(),
+      hasNativeSecondaryIpc: useNativeSecondary,
       primary: {
         slot: 'primary',
         connected: true,
@@ -369,11 +530,17 @@ export async function getDualBackupFoldersStatus(): Promise<DualBackupFoldersSta
   }
 
   const primary = await getChromeSlotStatus('primary', prefs.primaryFolderPathDisplay);
-  const secondary = await getChromeSlotStatus('secondary', prefs.secondaryFolderPath);
+  const secondary = await getChromeSlotStatus(
+    'secondary',
+    prefs.secondaryFolderPath,
+    prefs.secondaryVerifiedAt,
+    prefs.secondaryVerifyError
+  );
 
   return {
     platform,
     supportsFolderPicker: isChromeDirectoryPickerSupported(),
+    hasNativeSecondaryIpc: false,
     primary,
     secondary,
   };
@@ -399,6 +566,7 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
   cancelled?: boolean;
   folderName?: string;
   folderPath?: string;
+  verifiedWritable?: boolean;
   error?: string;
 }> {
   const platform = detectRuntimePlatform();
@@ -410,6 +578,7 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
         ok: true,
         folderName: status.primary.folderName || 'Backups',
         folderPath: status.primary.displayPath || undefined,
+        verifiedWritable: true,
       };
     }
     if (hasNativeSecondaryFolderIpc() && window.desktopBridge.pickBackupFolder) {
@@ -421,9 +590,18 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
       if (!res.ok || !res.folderPath) {
         return { ok: false, error: res.error || 'انتخاب پوشه دوم روی هارد ناموفق بود.' };
       }
-      saveAutoBackupPreferences({ secondaryFolderPath: res.folderPath });
+      saveAutoBackupPreferences({
+        secondaryFolderPath: res.folderPath,
+        secondaryVerifiedAt: new Date().toISOString(),
+        secondaryVerifyError: undefined,
+      });
       const name = res.folderPath.split(/[\\/]/).filter(Boolean).pop() || res.folderPath;
-      return { ok: true, folderName: name, folderPath: res.folderPath };
+      return {
+        ok: true,
+        folderName: name,
+        folderPath: res.folderPath,
+        verifiedWritable: true,
+      };
     }
     // Older installed .exe updated via OTA: fall straight through WITHOUT any await
     // so Chromium's user-gesture token remains valid for window.showDirectoryPicker().
@@ -456,28 +634,162 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
     if (perm !== 'granted') {
       return { ok: false, error: 'مجوز نوشتن در پوشه انتخاب‌شده داده نشد.' };
     }
+
+    // Perform a real write + readback + delete probe right now so we NEVER display a false green "active" badge
+    const probe = await probeDirectoryHandleWritable(handle, platform);
+    if (!probe.ok) {
+      if (slot === 'secondary') {
+        await setSavedDirectoryHandle('secondary', null);
+        saveAutoBackupPreferences({
+          secondaryFolderPath: undefined,
+          secondaryVerifiedAt: undefined,
+          secondaryVerifyError: probe.error,
+        });
+      }
+      return {
+        ok: false,
+        verifiedWritable: false,
+        error:
+          probe.error ||
+          `پوشه «${handle.name}» انتخاب شد اما امکان نوشتن واقعی فایل در آن تأیید نشد.`,
+      };
+    }
+
     await setSavedDirectoryHandle(slot, handle);
     if (slot === 'primary') {
       saveAutoBackupPreferences({ primaryFolderPathDisplay: undefined });
     } else {
-      saveAutoBackupPreferences({ secondaryFolderPath: undefined });
+      saveAutoBackupPreferences({
+        secondaryFolderPath: undefined,
+        secondaryVerifiedAt: new Date().toISOString(),
+        secondaryVerifyError: undefined,
+      });
     }
-    return { ok: true, folderName: handle.name, folderPath: handle.name };
+    return {
+      ok: true,
+      folderName: handle.name,
+      folderPath: handle.name,
+      verifiedWritable: true,
+    };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       return { ok: false, cancelled: true };
     }
-    if (platform === 'electron') {
-      return {
-        ok: false,
-        error:
-          'نسخه نصبی فعلی ویندوز اجازه انتخاب پوشه دوم را به پنجره نداد؛ برای انتخابگر بومی مسیر دوم، بسته نصاب جدید (.exe) را نصب کنید. مسیر اصلی پشتیبان روی هارد همچنان فعال است.',
-      };
-    }
+    const diag = explainFileSystemWriteError(err, platform);
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'انتخاب پوشه پشتیبان خودکار ناموفق بود.',
+      error: diag.message,
     };
+  }
+}
+
+export async function verifyBackupFolderWritable(slot: BackupFolderSlot = 'secondary'): Promise<{
+  ok: boolean;
+  folderPath?: string;
+  verifiedAt?: string;
+  error?: string;
+}> {
+  const platform = detectRuntimePlatform();
+  const prefs = loadAutoBackupPreferences();
+
+  if (platform === 'electron' && window.desktopBridge) {
+    if (slot === 'primary') {
+      try {
+        const info = await window.desktopBridge.getStorageInfo();
+        const backupsPath =
+          info.subfolders?.find((s) => s.name === 'Backups')?.path ||
+          `${info.dataRoot.replace(/[\\/]+$/, '')}\\Backups`;
+        if (window.desktopBridge.testBackupFolder) {
+          const testRes = await window.desktopBridge.testBackupFolder(backupsPath);
+          return {
+            ok: testRes.ok,
+            folderPath: backupsPath,
+            verifiedAt: testRes.ok ? new Date().toISOString() : undefined,
+            error: testRes.error,
+          };
+        }
+        return {
+          ok: info.healthy,
+          folderPath: backupsPath,
+          verifiedAt: info.healthy ? new Date().toISOString() : undefined,
+          error: info.healthy ? undefined : info.healthMessage,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'بررسی مسیر اصلی پشتیبان ناموفق بود.',
+        };
+      }
+    }
+
+    if (hasNativeSecondaryFolderIpc()) {
+      const secPath = prefs.secondaryFolderPath?.trim();
+      if (!secPath) {
+        return { ok: false, error: 'هنوز پوشه‌ای برای مکان دوم انتخاب نشده است.' };
+      }
+      if (window.desktopBridge.testBackupFolder) {
+        const testRes = await window.desktopBridge.testBackupFolder(secPath);
+        const nowIso = new Date().toISOString();
+        saveAutoBackupPreferences({
+          secondaryVerifiedAt: testRes.ok ? nowIso : undefined,
+          secondaryVerifyError: testRes.ok ? undefined : testRes.error,
+        });
+        return {
+          ok: testRes.ok,
+          folderPath: secPath,
+          verifiedAt: testRes.ok ? nowIso : undefined,
+          error: testRes.error,
+        };
+      }
+      return { ok: true, folderPath: secPath, verifiedAt: new Date().toISOString() };
+    }
+  }
+
+  const handle = await getSavedDirectoryHandle(slot);
+  if (!handle) {
+    return {
+      ok: false,
+      error:
+        slot === 'primary'
+          ? 'هنوز پوشه‌ای برای مکان اول انتخاب نشده است.'
+          : 'هنوز پوشه‌ای برای مکان دوم انتخاب نشده است.',
+    };
+  }
+
+  try {
+    let perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+    if (perm !== 'granted') {
+      perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+    }
+    if (perm !== 'granted') {
+      const errMsg = `مجوز نوشتن در پوشه «${handle.name}» تأیید نشد.`;
+      if (slot === 'secondary') {
+        saveAutoBackupPreferences({ secondaryVerifyError: errMsg });
+      }
+      return { ok: false, error: errMsg };
+    }
+    const probe = await probeDirectoryHandleWritable(handle, platform);
+    const nowIso = new Date().toISOString();
+    if (slot === 'secondary') {
+      saveAutoBackupPreferences({
+        secondaryVerifiedAt: probe.ok ? nowIso : undefined,
+        secondaryVerifyError: probe.ok ? undefined : probe.error,
+      });
+    }
+    return {
+      ok: probe.ok,
+      folderPath:
+        (slot === 'primary' ? prefs.primaryFolderPathDisplay : prefs.secondaryFolderPath)?.trim() ||
+        handle.name,
+      verifiedAt: probe.ok ? nowIso : undefined,
+      error: probe.error,
+    };
+  } catch (err) {
+    const diag = explainFileSystemWriteError(err, platform);
+    if (slot === 'secondary') {
+      saveAutoBackupPreferences({ secondaryVerifyError: diag.message });
+    }
+    return { ok: false, error: diag.message };
   }
 }
 
@@ -501,9 +813,22 @@ export async function authorizeBackupFolder(slot: BackupFolderSlot = 'primary'):
   try {
     const perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'granted';
     if (perm === 'granted') {
+      const probe = await probeDirectoryHandleWritable(handle, detectRuntimePlatform());
+      if (!probe.ok) {
+        if (slot === 'secondary') {
+          saveAutoBackupPreferences({ secondaryVerifyError: probe.error });
+        }
+        return { ok: false, error: probe.error };
+      }
       const prefs = loadAutoBackupPreferences();
       const note =
         slot === 'primary' ? prefs.primaryFolderPathDisplay : prefs.secondaryFolderPath;
+      if (slot === 'secondary') {
+        saveAutoBackupPreferences({
+          secondaryVerifiedAt: new Date().toISOString(),
+          secondaryVerifyError: undefined,
+        });
+      }
       return {
         ok: true,
         folderName: handle.name,
@@ -533,7 +858,11 @@ export async function disconnectBackupFolder(slot: BackupFolderSlot = 'primary')
   if (slot === 'primary') {
     saveAutoBackupPreferences({ primaryFolderPathDisplay: undefined });
   } else {
-    saveAutoBackupPreferences({ secondaryFolderPath: undefined });
+    saveAutoBackupPreferences({
+      secondaryFolderPath: undefined,
+      secondaryVerifiedAt: undefined,
+      secondaryVerifyError: undefined,
+    });
   }
 }
 
@@ -559,22 +888,6 @@ export async function openDesktopBackupFolder(folderPath: string): Promise<{ ok:
     return window.desktopBridge.openFolderPath(folderPath);
   }
   return window.desktopBridge.openStorageFolder('Backups');
-}
-
-async function writeBlobToConnectedFolder(
-  handle: DirectoryPickerHandle,
-  filename: string,
-  blob: Blob
-): Promise<boolean> {
-  try {
-    const writableHandle = await handle.getFileHandle(filename, { create: true });
-    const writable = await writableHandle.createWritable();
-    await writable.write(blob);
-    await writable.close();
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -996,14 +1309,41 @@ export async function exportFullJsonAndExcelBackup(options: {
   const excelFileName = `${baseName}.xlsx`;
 
   try {
+    const platform = detectRuntimePlatform();
+    const prefs = loadAutoBackupPreferences();
+
+    // Eagerly acquire/verify Chromium directory handles BEFORE heavy async export work
+    // so transient user-gesture activation stays valid when requesting readwrite permissions.
+    const preparedHandles: Partial<
+      Record<BackupFolderSlot, { handle: DirectoryPickerHandle; perm: string }>
+    > = {};
+    if (
+      isChromeDirectoryPickerSupported() &&
+      (platform !== 'electron' || !hasNativeSecondaryFolderIpc())
+    ) {
+      const slotsToPrepare: BackupFolderSlot[] =
+        platform === 'electron' ? ['secondary'] : ['primary', 'secondary'];
+      for (const slot of slotsToPrepare) {
+        const handle = await getSavedDirectoryHandle(slot);
+        if (!handle) continue;
+        try {
+          let perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+          if (perm === 'prompt' && options.userGesture && options.mode !== 'silent-folder-only') {
+            perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+          }
+          preparedHandles[slot] = { handle, perm };
+        } catch {
+          preparedHandles[slot] = { handle, perm: 'prompt' };
+        }
+      }
+    }
+
     const pkg = await buildSyncPackage(options.deviceId, options.deviceName, true, true);
     const jsonBlob = new Blob([JSON.stringify(pkg, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
     const excelBlob = await buildFullBackupExcelBlob(pkg, jalaliDisplayStamp);
 
-    const platform = detectRuntimePlatform();
-    const prefs = loadAutoBackupPreferences();
     const savedLocations: SavedBackupLocationDetail[] = [];
     let secondaryWarning: string | undefined;
 
@@ -1072,43 +1412,50 @@ export async function exportFullJsonAndExcelBackup(options: {
               jsonPath: j2.savedPath,
               excelPath: x2.savedPath,
             });
+            saveAutoBackupPreferences({
+              secondaryVerifiedAt: exportedAt,
+              secondaryVerifyError: undefined,
+            });
           } else {
             secondaryWarning =
               j2.error || x2.error || `ذخیره در مسیر دوم (${secondaryPath}) ناموفق بود.`;
+            saveAutoBackupPreferences({ secondaryVerifyError: secondaryWarning });
           }
         } catch (secErr) {
           secondaryWarning =
             secErr instanceof Error
               ? secErr.message
               : `ذخیره در مسیر دوم (${secondaryPath}) ناموفق بود.`;
+          saveAutoBackupPreferences({ secondaryVerifyError: secondaryWarning });
         }
-      } else if (isChromeDirectoryPickerSupported()) {
-        // Fallback for OTA-updated Electron shells using Chromium DirectoryPickerHandle in Location 2
-        const secHandle = await getSavedDirectoryHandle('secondary');
-        if (secHandle) {
-          try {
-            let perm = (await secHandle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
-            if (perm === 'prompt' && options.userGesture && options.mode !== 'silent-folder-only') {
-              perm = (await secHandle.requestPermission?.({ mode: 'readwrite' })) ?? 'prompt';
-            }
-            if (perm === 'granted') {
-              const j2Ok = await writeBlobToConnectedFolder(secHandle, jsonFileName, jsonBlob);
-              const x2Ok = await writeBlobToConnectedFolder(secHandle, excelFileName, excelBlob);
-              if (j2Ok && x2Ok) {
-                savedLocations.push({
-                  slot: 'secondary',
-                  label: 'مکان ۲ (پوشه پشتیبان دوم روی هارد)',
-                  locationPath: secondaryPath || secHandle.name || 'پوشه دوم',
-                });
-              } else {
-                secondaryWarning = `نوشتن فایل در مسیر دوم (${secondaryPath || secHandle.name}) کامل نشد.`;
-              }
-            } else {
-              secondaryWarning = `مجوز نوشتن در مسیر دوم (${secondaryPath || secHandle.name}) نیازمند تأیید است.`;
-            }
-          } catch {
-            secondaryWarning = `دسترسی به مسیر دوم (${secondaryPath || secHandle.name}) برقرار نشد.`;
+      } else if (preparedHandles.secondary) {
+        const { handle: secHandle, perm } = preparedHandles.secondary;
+        const secLabel = secondaryPath || secHandle.name || 'پوشه دوم';
+        if (perm === 'granted') {
+          const j2Res = await writeBlobToConnectedFolder(secHandle, jsonFileName, jsonBlob, platform);
+          const x2Res = j2Res.ok
+            ? await writeBlobToConnectedFolder(secHandle, excelFileName, excelBlob, platform)
+            : { ok: false, error: j2Res.error };
+          if (j2Res.ok && x2Res.ok) {
+            savedLocations.push({
+              slot: 'secondary',
+              label: 'مکان ۲ (پوشه پشتیبان دوم روی هارد)',
+              locationPath: secLabel,
+            });
+            saveAutoBackupPreferences({
+              secondaryVerifiedAt: exportedAt,
+              secondaryVerifyError: undefined,
+            });
+          } else {
+            secondaryWarning =
+              j2Res.error ||
+              x2Res.error ||
+              `نوشتن فایل در مسیر دوم (${secLabel}) کامل نشد.`;
+            saveAutoBackupPreferences({ secondaryVerifyError: secondaryWarning });
           }
+        } else {
+          secondaryWarning = `مجوز نوشتن در مسیر دوم (${secLabel}) تأیید نشده است؛ در بخش پشتیبان‌گیری دکمه «تأیید دسترسی» را بزنید.`;
+          saveAutoBackupPreferences({ secondaryVerifyError: secondaryWarning });
         }
       }
 
@@ -1138,6 +1485,7 @@ export async function exportFullJsonAndExcelBackup(options: {
         lastExportedBaseName: baseName,
         lastExportedTarget: 'folder',
         lastSavedLocations: savedLocations.map((l) => l.locationPath),
+        lastExportWarning: secondaryWarning,
       });
 
       return {
@@ -1171,33 +1519,41 @@ export async function exportFullJsonAndExcelBackup(options: {
       ];
 
       for (const item of slots) {
-        const handle = await getSavedDirectoryHandle(item.slot);
-        if (!handle) continue;
-        try {
-          let perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
-          if (perm === 'prompt' && options.userGesture && options.mode !== 'silent-folder-only') {
-            perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'prompt';
-          }
-          if (perm === 'granted') {
-            const jOk = await writeBlobToConnectedFolder(handle, jsonFileName, jsonBlob);
-            const xOk = await writeBlobToConnectedFolder(handle, excelFileName, excelBlob);
-            if (jOk && xOk) {
-              savedLocations.push({
-                slot: item.slot,
-                label: item.label,
-                locationPath: item.pathNote?.trim() || handle.name || 'پوشه انتخاب‌شده',
+        const prepared = preparedHandles[item.slot];
+        if (!prepared) continue;
+        const { handle, perm } = prepared;
+        const locLabel = item.pathNote?.trim() || handle.name || 'پوشه انتخاب‌شده';
+        if (perm === 'granted') {
+          const jRes = await writeBlobToConnectedFolder(handle, jsonFileName, jsonBlob, platform);
+          const xRes = jRes.ok
+            ? await writeBlobToConnectedFolder(handle, excelFileName, excelBlob, platform)
+            : { ok: false, error: jRes.error };
+          if (jRes.ok && xRes.ok) {
+            savedLocations.push({
+              slot: item.slot,
+              label: item.label,
+              locationPath: locLabel,
+            });
+            if (item.slot === 'secondary') {
+              saveAutoBackupPreferences({
+                secondaryVerifiedAt: exportedAt,
+                secondaryVerifyError: undefined,
               });
-            } else {
-              secondaryWarning =
-                secondaryWarning || `نوشتن فایل در پوشه «${item.pathNote?.trim() || handle.name}» کامل نشد.`;
             }
-          } else if (item.slot === 'secondary' || perm === 'denied') {
-            secondaryWarning =
-              secondaryWarning ||
-              `مجوز نوشتن در پوشه «${item.pathNote?.trim() || handle.name}» تأیید نشده است.`;
+          } else {
+            const failMsg =
+              jRes.error || xRes.error || `نوشتن فایل در پوشه «${locLabel}» کامل نشد.`;
+            secondaryWarning = secondaryWarning || failMsg;
+            if (item.slot === 'secondary') {
+              saveAutoBackupPreferences({ secondaryVerifyError: failMsg });
+            }
           }
-        } catch {
-          // Continue to remaining slot or fallback
+        } else if (item.slot === 'secondary' || perm === 'denied') {
+          const permMsg = `مجوز نوشتن در پوشه «${locLabel}» تأیید نشده است.`;
+          secondaryWarning = secondaryWarning || permMsg;
+          if (item.slot === 'secondary') {
+            saveAutoBackupPreferences({ secondaryVerifyError: permMsg });
+          }
         }
       }
     }

@@ -73,6 +73,7 @@ import { AppUpdatePanel } from './AppUpdatePanel';
 import { NativeInstallerActions } from './NativeInstallerActions';
 import { StorageLocationPanel } from './StorageLocationPanel';
 import { DataCleanupPanel } from './DataCleanupPanel';
+import { DualBackupFolderManager } from './DualBackupFolderManager';
 import { CollapsibleSection } from '../common/CollapsibleSection';
 import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 
@@ -1305,6 +1306,21 @@ export const SupportView: React.FC<SupportViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Advanced Dual Local Hard-Drive Backup Folders Manager */}
+          <DualBackupFolderManager
+            deviceId={store.settings.deviceId}
+            deviceName={store.settings.deviceName}
+            onBackupVerified={(exportedAt) => store.markBackupVerified(exportedAt)}
+            onNotice={(msg) => {
+              setError('');
+              setNotice(msg);
+            }}
+            onError={(msg) => {
+              setNotice('');
+              setError(msg);
+            }}
+          />
 
           {/* Rollback Snapshots (Collapsible when empty to reduce clutter) */}
           <CollapsibleSection

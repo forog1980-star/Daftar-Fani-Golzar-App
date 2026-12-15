@@ -591,6 +591,35 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.handle('desktop:test-backup-folder', async (_event, folderPath) => {
+    try {
+      const dirPath = String(folderPath || '').trim();
+      if (!dirPath) {
+        return { ok: false, error: 'مسیر پوشه برای آزمایش مشخص نشده است.' };
+      }
+      if (!fs.existsSync(dirPath)) {
+        return { ok: false, error: `پوشه موردنظر روی سیستم یافت نشد: ${dirPath}` };
+      }
+      const stat = fs.statSync(dirPath);
+      if (!stat.isDirectory()) {
+        return { ok: false, error: `مسیر واردشده یک پوشه معتبر نیست: ${dirPath}` };
+      }
+      const probePath = path.join(dirPath, `.daftar-fani-write-probe-${Date.now()}.tmp`);
+      fs.writeFileSync(probePath, 'daftar-fani-ok', 'utf-8');
+      const readBack = fs.readFileSync(probePath, 'utf-8');
+      fs.unlinkSync(probePath);
+      if (readBack !== 'daftar-fani-ok') {
+        return { ok: false, error: 'راستی‌آزمایی نوشتن و خواندن در پوشه انتخاب‌شده ناموفق بود.' };
+      }
+      return { ok: true, folderPath: dirPath };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `نوشتن آزمایشی در پوشه با خطا مواجه شد: ${err?.message || 'دسترسی رد شد'}`,
+      };
+    }
+  });
+
   ipcMain.handle('desktop:save-file', async (_event, payload) => {
     try {
       const { subName, targetDir, targetPath } = resolveSaveTargetPath(
@@ -1681,6 +1710,32 @@ if (!gotSingleInstanceLock) {
       app.relaunch();
       app.exit(0);
       return;
+    }
+
+    if (session?.defaultSession) {
+      if (typeof session.defaultSession.on === 'function') {
+        session.defaultSession.on('file-system-access-restricted', (_event, details, callback) => {
+          const origin = String(details?.origin || '');
+          if (origin.startsWith(`${CUSTOM_SCHEME}://`)) {
+            callback('allow');
+          } else {
+            callback('deny');
+          }
+        });
+      }
+      if (typeof session.defaultSession.setPermissionRequestHandler === 'function') {
+        session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+          const url = String(webContents?.getURL?.() || '');
+          if (
+            url.startsWith(`${CUSTOM_SCHEME}://`) &&
+            (permission === 'fileSystem' || permission === 'clipboard-sanitized-write')
+          ) {
+            callback(true);
+            return;
+          }
+          callback(false);
+        });
+      }
     }
 
     registerStaticDistProtocol();

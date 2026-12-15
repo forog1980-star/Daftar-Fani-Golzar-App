@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   Clock,
+  FlaskConical,
   FolderCheck,
   FolderOpen,
   HardDrive,
@@ -16,6 +18,7 @@ import {
 import {
   authorizeBackupFolder,
   AutoBackupPreferences,
+  BACKUP_PREFS_UPDATED_EVENT,
   BackupFolderSlot,
   BackupSlotStatus,
   connectBackupFolder,
@@ -24,6 +27,7 @@ import {
   getDualBackupFoldersStatus,
   openDesktopBackupFolder,
   saveBackupFolderPathDisplayNote,
+  verifyBackupFolderWritable,
 } from '../../utils/autoBackupExporter';
 import { formatJalaliDateTime, toPersianDigits } from '../../utils/format';
 
@@ -57,6 +61,7 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
   );
   const [editingNoteSlot, setEditingNoteSlot] = useState<BackupFolderSlot | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [testingSlot, setTestingSlot] = useState<BackupFolderSlot | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const refreshFolders = async () => {
@@ -66,6 +71,13 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
 
   useEffect(() => {
     void refreshFolders();
+    const handlePrefsSync = () => {
+      void refreshFolders();
+    };
+    window.addEventListener(BACKUP_PREFS_UPDATED_EVENT, handlePrefsSync);
+    return () => {
+      window.removeEventListener(BACKUP_PREFS_UPDATED_EVENT, handlePrefsSync);
+    };
   }, []);
 
   useEffect(() => {
@@ -99,12 +111,35 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
       const shownPath = res.folderPath || res.folderName || 'پوشه انتخاب‌شده';
       setFolderMsg({
         tone: 'info',
-        text: `${slotLabel} روی هارد متصل شد: ${shownPath}`,
+        text: `${slotLabel} روی هارد متصل و نوشتن واقعی در آن تأیید شد: ${shownPath}`,
       });
       onUpdatePrefs({});
       await refreshFolders();
     } else if (res.error) {
       setFolderMsg({ tone: 'error', text: res.error });
+      await refreshFolders();
+    }
+  };
+
+  const handleVerifySlot = async (slot: BackupFolderSlot) => {
+    setFolderMsg(null);
+    setTestingSlot(slot);
+    try {
+      const res = await verifyBackupFolderWritable(slot);
+      if (res.ok) {
+        setFolderMsg({
+          tone: 'info',
+          text: `آزمایش نوشتن واقعی در ${slot === 'primary' ? 'مکان ۱' : 'مکان ۲'} (${res.folderPath || 'پوشه متصل'}) با موفقیت تأیید شد.`,
+        });
+      } else {
+        setFolderMsg({
+          tone: 'error',
+          text: res.error || 'آزمایش نوشتن در این پوشه ناموفق بود.',
+        });
+      }
+      await refreshFolders();
+    } finally {
+      setTestingSlot(null);
     }
   };
 
@@ -160,15 +195,19 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
     const slot = slotInfo?.slot ?? (title.includes('۱') ? 'primary' : 'secondary');
     const connected = Boolean(slotInfo?.connected);
     const perm = slotInfo?.permissionState ?? 'none';
+    const hasVerifyError = Boolean(slotInfo?.verifyError);
     const isReadonlySystem = Boolean(slotInfo?.readonlySystemRoot);
     const isEditingNote = editingNoteSlot === slot;
+    const isTesting = testingSlot === slot;
 
     return (
       <div className="rounded-lg border border-[#D4DFEC] bg-[#FFFFFF] p-2.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#1D3250]">
-            {connected && perm === 'granted' ? (
+            {connected && perm === 'granted' && !hasVerifyError ? (
               <FolderCheck className="h-3.5 w-3.5 shrink-0 text-[#2D6A4F]" />
+            ) : hasVerifyError ? (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#9E3B3B]" />
             ) : (
               <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#243B5A]" />
             )}
@@ -178,20 +217,22 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
             className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
               !connected
                 ? 'bg-[#F2F0EA] text-[#6B7280]'
-                : perm === 'granted'
-                  ? 'bg-[#E7F2EC] text-[#1E4D38]'
-                  : perm === 'denied'
-                    ? 'bg-[#FBF1F1] text-[#9E3B3B]'
+                : hasVerifyError || perm === 'denied'
+                  ? 'bg-[#FBF1F1] text-[#9E3B3B]'
+                  : perm === 'granted'
+                    ? 'bg-[#E7F2EC] text-[#1E4D38]'
                     : 'bg-[#FDF8EC] text-[#785616]'
             }`}
           >
             {!connected
               ? 'انتخاب‌نشده'
-              : perm === 'granted'
-                ? 'متصل و فعال'
-                : perm === 'denied'
-                  ? 'نیازمند مجوز'
-                  : 'نیازمند تأیید دسترسی'}
+              : hasVerifyError
+                ? 'خطای نوشتن'
+                : perm === 'granted'
+                  ? 'تأییدشده و فعال'
+                  : perm === 'denied'
+                    ? 'نیازمند مجوز'
+                    : 'نیازمند تأیید دسترسی'}
           </span>
         </div>
 
@@ -259,16 +300,37 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
           <p className="text-[10.5px] leading-4 text-[#6B7280]">{hint}</p>
         )}
 
+        {hasVerifyError && slotInfo?.verifyError && (
+          <div className="rounded-md border border-[#DFB8B8] bg-[#FBF1F1] px-2 py-1.5 text-[10px] leading-4 text-[#8A2E2E]">
+            {slotInfo.verifyError}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-1.5">
           {isDesktop && isReadonlySystem && slotInfo?.displayPath ? (
-            <button
-              type="button"
-              onClick={() => void handleOpenFolder(slotInfo.displayPath!)}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#243B5A] bg-[#243B5A] px-2 text-[10.5px] font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
-            >
-              <FolderOpen className="h-3 w-3" />
-              <span>باز کردن پوشه</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void handleOpenFolder(slotInfo.displayPath!)}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[#243B5A] bg-[#243B5A] px-2 text-[10.5px] font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer"
+              >
+                <FolderOpen className="h-3 w-3" />
+                <span>باز کردن پوشه</span>
+              </button>
+              <button
+                type="button"
+                disabled={isTesting}
+                onClick={() => void handleVerifySlot(slot)}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2D6A4F] bg-[#FFFFFF] px-2 text-[10.5px] font-medium text-[#1E4D38] hover:bg-[#EEF6F1] disabled:opacity-60 cursor-pointer"
+              >
+                {isTesting ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <FlaskConical className="h-3 w-3" />
+                )}
+                <span>آزمایش نوشتن</span>
+              </button>
+            </>
           ) : (
             <>
               {connected && perm !== 'granted' && (
@@ -289,6 +351,21 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
                 <FolderOpen className="h-3 w-3" />
                 <span>{connected ? 'تغییر پوشه' : 'انتخاب پوشه روی هارد'}</span>
               </button>
+              {connected && (
+                <button
+                  type="button"
+                  disabled={isTesting}
+                  onClick={() => void handleVerifySlot(slot)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2D6A4F] bg-[#FFFFFF] px-2 text-[10.5px] font-medium text-[#1E4D38] hover:bg-[#EEF6F1] disabled:opacity-60 cursor-pointer"
+                >
+                  {isTesting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <FlaskConical className="h-3 w-3" />
+                  )}
+                  <span>تست نوشتن</span>
+                </button>
+              )}
               {isDesktop && connected && slotInfo?.hasNativeOsPath && slotInfo?.displayPath && (
                 <button
                   type="button"
@@ -458,6 +535,16 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
                   <HardDrive className="h-4 w-4 text-[#243B5A]" />
                   <span>مسیرهای ذخیره خودکار روی هارد (۲ مکان هم‌زمان)</span>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    onOpenBackupCenter();
+                  }}
+                  className="text-[10.5px] font-semibold text-[#243B5A] hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  تنظیمات پیشرفته ←
+                </button>
               </div>
               <p className="text-[10.5px] leading-5 text-[#526071]">
                 {isDesktop

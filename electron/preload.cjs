@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   openStorageFolder: (subfolder) => ipcRenderer.invoke('desktop:open-folder', subfolder),
   openFolderPath: (folderPath) => ipcRenderer.invoke('desktop:open-folder-path', folderPath),
   pickBackupFolder: (defaultPath) => ipcRenderer.invoke('desktop:pick-backup-folder', { defaultPath }),
+  testBackupFolder: (folderPath) => ipcRenderer.invoke('desktop:test-backup-folder', folderPath),
   saveFile: (payload) => ipcRenderer.invoke('desktop:save-file', payload),
   saveFileToFolder: (payload) => ipcRenderer.invoke('desktop:save-file-to-folder', payload),
   relocateStorage: (payload) => ipcRenderer.invoke('desktop:relocate-storage', payload),

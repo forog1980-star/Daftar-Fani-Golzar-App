@@ -37,6 +37,7 @@ import {
 import {
   AutoBackupExportResult,
   AutoBackupPreferences,
+  BACKUP_PREFS_UPDATED_EVENT,
   exportFullJsonAndExcelBackup,
   loadAutoBackupPreferences,
   requestPersistentBrowserStorage,
@@ -548,6 +549,17 @@ export default function App() {
     void requestPersistentBrowserStorage().then((persisted) => {
       setStoragePersisted(persisted);
     });
+  }, []);
+
+  // Keep header QuickBackupControl and periodic timer synchronized with Backup Settings tab
+  useEffect(() => {
+    const syncPrefs = () => {
+      setAutoBackupPrefs(loadAutoBackupPreferences());
+    };
+    window.addEventListener(BACKUP_PREFS_UPDATED_EVENT, syncPrefs);
+    return () => {
+      window.removeEventListener(BACKUP_PREFS_UPDATED_EVENT, syncPrefs);
+    };
   }, []);
 
   // Periodic automatic JSON + Excel backup whenever data changed

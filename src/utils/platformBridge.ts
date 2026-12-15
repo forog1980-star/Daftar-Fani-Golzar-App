@@ -98,6 +98,11 @@ export interface DesktopBridgeAPI {
     folderPath?: string;
     error?: string;
   }>;
+  testBackupFolder?: (folderPath: string) => Promise<{
+    ok: boolean;
+    folderPath?: string;
+    error?: string;
+  }>;
   saveFile: (payload: {
     filename: string;
     category: 'exports' | 'backups' | 'attachments';

@@ -204,7 +204,7 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
               >
                 {slotInfo.displayPath}
               </code>
-              {!isDesktop && (
+              {slotInfo.usesBrowserHandle && (
                 <button
                   type="button"
                   onClick={() =>
@@ -220,15 +220,15 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
                 </button>
               )}
             </div>
-            {!isDesktop && slotInfo.hasUserPathNote && slotInfo.folderName && (
+            {slotInfo.usesBrowserHandle && slotInfo.hasUserPathNote && slotInfo.folderName && (
               <div className="text-[10px] text-[#5B6573]">
-                نام پوشه تأییدشده در مرورگر:{' '}
+                نام پوشه تأییدشده:{' '}
                 <span dir="ltr" className="font-mono font-semibold">
                   {slotInfo.folderName}
                 </span>
               </div>
             )}
-            {isEditingNote && !isDesktop && (
+            {isEditingNote && slotInfo.usesBrowserHandle && (
               <div className="flex items-center gap-1.5 pt-0.5">
                 <input
                   type="text"
@@ -289,7 +289,7 @@ export const QuickBackupControl: React.FC<QuickBackupControlProps> = ({
                 <FolderOpen className="h-3 w-3" />
                 <span>{connected ? 'تغییر پوشه' : 'انتخاب پوشه روی هارد'}</span>
               </button>
-              {isDesktop && connected && slotInfo?.displayPath && (
+              {isDesktop && connected && slotInfo?.hasNativeOsPath && slotInfo?.displayPath && (
                 <button
                   type="button"
                   onClick={() => void handleOpenFolder(slotInfo.displayPath!)}

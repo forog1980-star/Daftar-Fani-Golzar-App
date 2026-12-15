@@ -44,6 +44,8 @@ export interface BackupSlotStatus {
   hasUserPathNote: boolean;
   permissionState: 'granted' | 'prompt' | 'denied' | 'none';
   readonlySystemRoot?: boolean;
+  usesBrowserHandle?: boolean;
+  hasNativeOsPath?: boolean;
 }
 
 export interface DualBackupFoldersStatus {
@@ -264,6 +266,8 @@ async function getChromeSlotStatus(
       displayPath: null,
       hasUserPathNote: false,
       permissionState: 'none',
+      usesBrowserHandle: true,
+      hasNativeOsPath: false,
     };
   }
   const handle = await getSavedDirectoryHandle(slot);
@@ -275,6 +279,8 @@ async function getChromeSlotStatus(
       displayPath: null,
       hasUserPathNote: false,
       permissionState: 'none',
+      usesBrowserHandle: true,
+      hasNativeOsPath: false,
     };
   }
   const folderName = handle.name || 'پوشه انتخاب‌شده';
@@ -294,7 +300,17 @@ async function getChromeSlotStatus(
     displayPath,
     hasUserPathNote: Boolean(trimmedNote),
     permissionState,
+    usesBrowserHandle: true,
+    hasNativeOsPath: false,
   };
+}
+
+function hasNativeSecondaryFolderIpc(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.desktopBridge?.pickBackupFolder === 'function' &&
+    typeof window.desktopBridge?.saveFileToFolder === 'function'
+  );
 }
 
 export async function getDualBackupFoldersStatus(): Promise<DualBackupFoldersStatus> {
@@ -313,14 +329,30 @@ export async function getDualBackupFoldersStatus(): Promise<DualBackupFoldersSta
       // Keep descriptive fallback if storage info call is momentarily unavailable
     }
 
-    const secondaryPath = prefs.secondaryFolderPath?.trim() || null;
-    const secondaryName = secondaryPath
-      ? secondaryPath.split(/[\\/]/).filter(Boolean).pop() || secondaryPath
-      : null;
+    const useNativeSecondary = hasNativeSecondaryFolderIpc();
+    let secondaryStatus: BackupSlotStatus;
+    if (useNativeSecondary) {
+      const secondaryPath = prefs.secondaryFolderPath?.trim() || null;
+      const secondaryName = secondaryPath
+        ? secondaryPath.split(/[\\/]/).filter(Boolean).pop() || secondaryPath
+        : null;
+      secondaryStatus = {
+        slot: 'secondary',
+        connected: Boolean(secondaryPath),
+        folderName: secondaryName,
+        displayPath: secondaryPath,
+        hasUserPathNote: false,
+        permissionState: secondaryPath ? 'granted' : 'none',
+        usesBrowserHandle: false,
+        hasNativeOsPath: true,
+      };
+    } else {
+      secondaryStatus = await getChromeSlotStatus('secondary', prefs.secondaryFolderPath);
+    }
 
     return {
       platform,
-      supportsFolderPicker: true,
+      supportsFolderPicker: useNativeSecondary || isChromeDirectoryPickerSupported(),
       primary: {
         slot: 'primary',
         connected: true,
@@ -329,15 +361,10 @@ export async function getDualBackupFoldersStatus(): Promise<DualBackupFoldersSta
         hasUserPathNote: false,
         permissionState: 'granted',
         readonlySystemRoot: true,
+        usesBrowserHandle: false,
+        hasNativeOsPath: true,
       },
-      secondary: {
-        slot: 'secondary',
-        connected: Boolean(secondaryPath),
-        folderName: secondaryName,
-        displayPath: secondaryPath,
-        hasUserPathNote: false,
-        permissionState: secondaryPath ? 'granted' : 'none',
-      },
+      secondary: secondaryStatus,
     };
   }
 
@@ -385,27 +412,30 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
         folderPath: status.primary.displayPath || undefined,
       };
     }
-    if (!window.desktopBridge.pickBackupFolder) {
-      return { ok: false, error: 'انتخابگر پوشه نسخه ویندوز در دسترس نیست.' };
+    if (hasNativeSecondaryFolderIpc() && window.desktopBridge.pickBackupFolder) {
+      const prefs = loadAutoBackupPreferences();
+      const res = await window.desktopBridge.pickBackupFolder(prefs.secondaryFolderPath);
+      if (res.cancelled) {
+        return { ok: false, cancelled: true };
+      }
+      if (!res.ok || !res.folderPath) {
+        return { ok: false, error: res.error || 'انتخاب پوشه دوم روی هارد ناموفق بود.' };
+      }
+      saveAutoBackupPreferences({ secondaryFolderPath: res.folderPath });
+      const name = res.folderPath.split(/[\\/]/).filter(Boolean).pop() || res.folderPath;
+      return { ok: true, folderName: name, folderPath: res.folderPath };
     }
-    const prefs = loadAutoBackupPreferences();
-    const res = await window.desktopBridge.pickBackupFolder(prefs.secondaryFolderPath);
-    if (res.cancelled) {
-      return { ok: false, cancelled: true };
-    }
-    if (!res.ok || !res.folderPath) {
-      return { ok: false, error: res.error || 'انتخاب پوشه دوم روی هارد ناموفق بود.' };
-    }
-    saveAutoBackupPreferences({ secondaryFolderPath: res.folderPath });
-    const name = res.folderPath.split(/[\\/]/).filter(Boolean).pop() || res.folderPath;
-    return { ok: true, folderName: name, folderPath: res.folderPath };
+    // Older installed .exe updated via OTA: fall straight through WITHOUT any await
+    // so Chromium's user-gesture token remains valid for window.showDirectoryPicker().
   }
 
   if (!isChromeDirectoryPickerSupported()) {
     return {
       ok: false,
       error:
-        'این مرورگر از انتخاب مستقیم پوشه روی هارد پشتیبانی نمی‌کند؛ فایل‌ها از مسیر پیش‌فرض دانلود سیستم ذخیره می‌شوند.',
+        platform === 'electron'
+          ? 'برای انتخاب پوشه دوم در این نسخه ویندوز، فایل نصاب جدید (.exe) را نصب کنید؛ در حال حاضر ذخیره خودکار در مسیر اصلی هارد فعال است.'
+          : 'این مرورگر از انتخاب مستقیم پوشه روی هارد پشتیبانی نمی‌کند؛ فایل‌ها از مسیر پیش‌فرض دانلود سیستم ذخیره می‌شوند.',
     };
   }
   try {
@@ -419,7 +449,10 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
       mode: 'readwrite',
       startIn: 'documents',
     });
-    const perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'granted';
+    let perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'granted';
+    if (perm !== 'granted') {
+      perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'granted';
+    }
     if (perm !== 'granted') {
       return { ok: false, error: 'مجوز نوشتن در پوشه انتخاب‌شده داده نشد.' };
     }
@@ -433,6 +466,13 @@ export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): P
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       return { ok: false, cancelled: true };
+    }
+    if (platform === 'electron') {
+      return {
+        ok: false,
+        error:
+          'نسخه نصبی فعلی ویندوز اجازه انتخاب پوشه دوم را به پنجره نداد؛ برای انتخابگر بومی مسیر دوم، بسته نصاب جدید (.exe) را نصب کنید. مسیر اصلی پشتیبان روی هارد همچنان فعال است.',
+      };
     }
     return {
       ok: false,
@@ -448,7 +488,10 @@ export async function authorizeBackupFolder(slot: BackupFolderSlot = 'primary'):
   folderPath?: string;
   error?: string;
 }> {
-  if (detectRuntimePlatform() === 'electron') {
+  if (
+    detectRuntimePlatform() === 'electron' &&
+    (slot === 'primary' || hasNativeSecondaryFolderIpc())
+  ) {
     return connectBackupFolder(slot);
   }
   const handle = await getSavedDirectoryHandle(slot);
@@ -483,10 +526,7 @@ export async function connectChromeBackupFolder(): Promise<{
 }
 
 export async function disconnectBackupFolder(slot: BackupFolderSlot = 'primary'): Promise<void> {
-  if (detectRuntimePlatform() === 'electron') {
-    if (slot === 'secondary') {
-      saveAutoBackupPreferences({ secondaryFolderPath: undefined });
-    }
+  if (detectRuntimePlatform() === 'electron' && slot === 'primary') {
     return;
   }
   await setSavedDirectoryHandle(slot, null);
@@ -1041,6 +1081,34 @@ export async function exportFullJsonAndExcelBackup(options: {
             secErr instanceof Error
               ? secErr.message
               : `ذخیره در مسیر دوم (${secondaryPath}) ناموفق بود.`;
+        }
+      } else if (isChromeDirectoryPickerSupported()) {
+        // Fallback for OTA-updated Electron shells using Chromium DirectoryPickerHandle in Location 2
+        const secHandle = await getSavedDirectoryHandle('secondary');
+        if (secHandle) {
+          try {
+            let perm = (await secHandle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+            if (perm === 'prompt' && options.userGesture && options.mode !== 'silent-folder-only') {
+              perm = (await secHandle.requestPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+            }
+            if (perm === 'granted') {
+              const j2Ok = await writeBlobToConnectedFolder(secHandle, jsonFileName, jsonBlob);
+              const x2Ok = await writeBlobToConnectedFolder(secHandle, excelFileName, excelBlob);
+              if (j2Ok && x2Ok) {
+                savedLocations.push({
+                  slot: 'secondary',
+                  label: 'مکان ۲ (پوشه پشتیبان دوم روی هارد)',
+                  locationPath: secondaryPath || secHandle.name || 'پوشه دوم',
+                });
+              } else {
+                secondaryWarning = `نوشتن فایل در مسیر دوم (${secondaryPath || secHandle.name}) کامل نشد.`;
+              }
+            } else {
+              secondaryWarning = `مجوز نوشتن در مسیر دوم (${secondaryPath || secHandle.name}) نیازمند تأیید است.`;
+            }
+          } catch {
+            secondaryWarning = `دسترسی به مسیر دوم (${secondaryPath || secHandle.name}) برقرار نشد.`;
+          }
         }
       }
 

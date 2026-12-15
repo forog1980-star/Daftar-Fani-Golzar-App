@@ -495,6 +495,7 @@ export default function App() {
             deviceName: store.settings.deviceName,
             fingerprint: liveDataFingerprint,
             mode: 'silent-folder-only',
+            userGesture: false,
           });
           res = silentTry.ok
             ? silentTry
@@ -503,6 +504,7 @@ export default function App() {
                 deviceName: store.settings.deviceName,
                 fingerprint: liveDataFingerprint,
                 mode: 'downloads-and-folder',
+                userGesture: false,
               });
         } else {
           res = await exportFullJsonAndExcelBackup({
@@ -510,21 +512,16 @@ export default function App() {
             deviceName: store.settings.deviceName,
             fingerprint: liveDataFingerprint,
             mode: 'downloads-and-folder',
+            userGesture: true,
           });
         }
 
         if (res.ok) {
           setAutoBackupPrefs(loadAutoBackupPreferences());
           store.markBackupVerified(res.exportedAt);
-          const whereLabel =
-            res.target === 'folder' && res.folderName
-              ? `در پوشه «${res.folderName}»`
-              : res.target === 'both' && res.folderName
-                ? `در پوشه دانلود و پوشه «${res.folderName}»`
-                : 'در پوشه دانلود مرورگر';
           setInstantBackupFeedback({
             tone: 'success',
-            message: `${trigger === 'periodic' ? 'پشتیبان خودکار' : 'پشتیبان فوری'} JSON و اکسل (${res.jalaliDisplayStamp}) ${whereLabel} ذخیره شد.`,
+            message: `${trigger === 'periodic' ? 'پشتیبان خودکار' : 'پشتیبان فوری'} JSON و اکسل (${res.jalaliDisplayStamp}) با موفقیت ذخیره شد.\n${res.whereSummaryText}`,
           });
         } else {
           setInstantBackupFeedback({
@@ -539,10 +536,10 @@ export default function App() {
     [instantBackupBusy, liveDataFingerprint, store]
   );
 
-  // Auto-dismiss header backup feedback banner after 7 seconds
+  // Auto-dismiss header backup feedback banner after 9 seconds
   useEffect(() => {
     if (!instantBackupFeedback) return;
-    const t = window.setTimeout(() => setInstantBackupFeedback(null), 7000);
+    const t = window.setTimeout(() => setInstantBackupFeedback(null), 9000);
     return () => window.clearTimeout(t);
   }, [instantBackupFeedback]);
 
@@ -719,6 +716,7 @@ export default function App() {
         deviceName: store.settings.deviceName,
         fingerprint: liveDataFingerprint,
         mode: 'downloads-and-folder',
+        userGesture: true,
       });
       setSafeExitExportResult(exportRes);
       if (exportRes.ok) {
@@ -1666,7 +1664,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`app-overlay-elevation fixed bottom-[136px] left-4 z-40 flex max-w-sm items-start gap-2.5 rounded-[var(--app-radius-inner)] border px-4 py-3 text-xs ${
+          className={`app-overlay-elevation fixed bottom-[136px] left-4 z-40 flex max-w-md items-start gap-2.5 rounded-[var(--app-radius-inner)] border px-4 py-3 text-xs ${
             instantBackupFeedback.tone === 'success'
               ? 'border-[#B9CBBF] bg-[#F2F7F4] text-[#1E4D38]'
               : 'border-[#D8B4B4] bg-[#FBF1F1] text-[#9E3B3B]'
@@ -1677,7 +1675,7 @@ export default function App() {
           ) : (
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#9E3B3B]" />
           )}
-          <div className="min-w-0 flex-1 font-medium leading-5">
+          <div className="min-w-0 flex-1 whitespace-pre-line break-words font-medium leading-5">
             {instantBackupFeedback.message}
           </div>
           <button

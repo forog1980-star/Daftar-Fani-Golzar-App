@@ -505,6 +505,92 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.handle('desktop:open-folder-path', async (_event, folderPath) => {
+    try {
+      const target = String(folderPath || '').trim();
+      if (!target || !fs.existsSync(target)) {
+        return { ok: false, error: 'پوشه موردنظر در سیستم یافت نشد.' };
+      }
+      const errMsg = await shell.openPath(target);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('desktop:pick-backup-folder', async (_event, payload) => {
+    try {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: 'پنجره اصلی نرم‌افزار در دسترس نیست.' };
+      }
+      const requestedDefault = String(payload?.defaultPath || '').trim();
+      const defaultPath =
+        requestedDefault && fs.existsSync(requestedDefault) ? requestedDefault : activeDataRoot;
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: 'انتخاب پوشه پشتیبان روی هارد — دفتر فنی اداره گلزار شهدا',
+        defaultPath,
+        buttonLabel: 'انتخاب این پوشه',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (picked.canceled || !picked.filePaths || picked.filePaths.length === 0) {
+        return { ok: false, cancelled: true };
+      }
+      const folderPath = String(picked.filePaths[0] || '').trim();
+      if (!folderPath) {
+        return { ok: false, cancelled: true };
+      }
+
+      // Verify genuine write permission on the chosen directory
+      fs.mkdirSync(folderPath, { recursive: true });
+      const probePath = path.join(folderPath, `.daftar-fani-write-test-${Date.now()}.tmp`);
+      try {
+        fs.writeFileSync(probePath, 'ok', 'utf-8');
+        fs.unlinkSync(probePath);
+      } catch (writeErr) {
+        return {
+          ok: false,
+          error: `امکان نوشتن فایل در پوشه انتخاب‌شده وجود ندارد: ${writeErr?.message || 'دسترسی رد شد'}`,
+        };
+      }
+
+      appendLogLine(activeDataRoot, 'info', `Selected secondary quick-backup folder: ${folderPath}`);
+      return { ok: true, folderPath };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('desktop:save-file-to-folder', async (_event, payload) => {
+    try {
+      const dirPath = String(payload?.dirPath || '').trim();
+      if (!dirPath) {
+        return { ok: false, error: 'مسیر پوشه مقصد مشخص نشده است.' };
+      }
+      if (!fs.existsSync(dirPath)) {
+        return { ok: false, error: `پوشه مقصد در سیستم یافت نشد: ${dirPath}` };
+      }
+      const stat = fs.statSync(dirPath);
+      if (!stat.isDirectory()) {
+        return { ok: false, error: `مسیر مشخص‌شده یک پوشه معتبر نیست: ${dirPath}` };
+      }
+
+      const rawName = path.basename(String(payload?.filename || 'backup.bin').trim());
+      const safeName = rawName.replace(/[/\\:*?"<>|]/g, '_') || 'backup.bin';
+      const buffer = Buffer.from(String(payload?.base64Data || ''), 'base64');
+      if (buffer.length === 0) {
+        return { ok: false, error: 'فایل پشتیبان خالی است و قابل ذخیره نیست.' };
+      }
+
+      const targetPath = path.join(dirPath, safeName);
+      fs.writeFileSync(targetPath, buffer);
+      appendLogLine(activeDataRoot, 'info', `Saved backup file to custom folder: ${targetPath} (${buffer.length} bytes)`);
+      return { ok: true, savedPath: targetPath };
+    } catch (err) {
+      appendLogLine(activeDataRoot, 'error', `Save file to folder failed: ${err.message}`);
+      return { ok: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('desktop:save-file', async (_event, payload) => {
     try {
       const { subName, targetDir, targetPath } = resolveSaveTargetPath(

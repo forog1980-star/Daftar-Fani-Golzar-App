@@ -124,10 +124,10 @@ export const SafeExitDialog: React.FC<SafeExitDialogProps> = ({
             />
             <span className="leading-5">
               <strong className="font-semibold">
-                ذخیره خودکار نسخه پشتیبان کامل (JSON و Excel) با تاریخ و ساعت شمسی در پوشه دانلود
+                ذخیره خودکار نسخه پشتیبان کامل (JSON و Excel) با تاریخ و ساعت شمسی روی هارد
               </strong>
               <span className="block text-[11px] text-[#3B6251]">
-                پیش از خروج، هر دو فایل JSON (قابل بازیابی) و اکسل تمام اطلاعات به‌صورت خودکار روی سیستم شما ذخیره می‌شوند.
+                پیش از خروج، هر دو فایل JSON (قابل بازیابی) و اکسل تمام اطلاعات به‌صورت خودکار در مسیرهای تعیین‌شده روی هارد ذخیره می‌شوند.
               </span>
             </span>
           </label>
@@ -181,16 +181,22 @@ export const SafeExitDialog: React.FC<SafeExitDialogProps> = ({
               </div>
             )}
             {exportedFiles?.ok && (
-              <div className="space-y-1 border-t border-[#C6D5C4]/70 pt-2 text-[11px] text-[#1E4D38]">
+              <div className="space-y-1.5 border-t border-[#C6D5C4]/70 pt-2 text-[11px] text-[#1E4D38]">
                 <div className="font-semibold">
-                  فایل‌های پشتیبان JSON و اکسل با موفقیت{' '}
-                  {exportedFiles.target === 'folder' && exportedFiles.folderName
-                    ? `در پوشه «${exportedFiles.folderName}»`
-                    : exportedFiles.target === 'both' && exportedFiles.folderName
-                      ? `در پوشه دانلود و پوشه «${exportedFiles.folderName}»`
-                      : 'در پوشه دانلود مرورگر'}{' '}
+                  فایل‌های پشتیبان JSON و اکسل با موفقیت در{' '}
+                  {exportedFiles.savedLocations.length >= 2
+                    ? `${exportedFiles.savedLocations.length} مسیر روی هارد`
+                    : 'مسیر زیر روی هارد'}{' '}
                   ذخیره شدند:
                 </div>
+                {exportedFiles.savedLocations.map((loc, idx) => (
+                  <div key={idx} className="rounded-md bg-[#FFFFFF]/70 px-2 py-1 text-[10.5px] text-[#1D3250]">
+                    <span className="font-semibold">{loc.label}: </span>
+                    <span dir="ltr" className="break-all font-mono">
+                      {loc.locationPath}
+                    </span>
+                  </div>
+                ))}
                 <div className="break-all text-[10.5px] text-[#263448]">
                   • {exportedFiles.jsonFileName}
                 </div>

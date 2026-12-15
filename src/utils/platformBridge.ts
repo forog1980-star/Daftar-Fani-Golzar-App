@@ -91,12 +91,24 @@ export interface DesktopBridgeAPI {
   appVersion?: string;
   getStorageInfo: () => Promise<DesktopStorageInfo>;
   openStorageFolder: (subfolder?: string) => Promise<{ ok: boolean; error?: string }>;
+  openFolderPath?: (folderPath: string) => Promise<{ ok: boolean; error?: string }>;
+  pickBackupFolder?: (defaultPath?: string) => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    folderPath?: string;
+    error?: string;
+  }>;
   saveFile: (payload: {
     filename: string;
     category: 'exports' | 'backups' | 'attachments';
     base64Data: string;
     mimeType?: string;
     interactive?: boolean;
+  }) => Promise<DesktopSaveFileResult>;
+  saveFileToFolder?: (payload: {
+    dirPath: string;
+    filename: string;
+    base64Data: string;
   }) => Promise<DesktopSaveFileResult>;
   relocateStorage: (payload: {
     backupBase64: string;

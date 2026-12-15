@@ -13,17 +13,52 @@ import {
 import { buildSyncPackage } from './backupSync';
 import { formatAmount, formatJalaliDate, toPersianDigits } from './format';
 import { gregorianToJalali } from './jalali';
-import { saveBinaryFile } from './platformBridge';
+import {
+  blobToBase64Raw,
+  detectRuntimePlatform,
+  RuntimePlatform,
+  saveBinaryFile,
+} from './platformBridge';
+
+export type BackupFolderSlot = 'primary' | 'secondary';
 
 export interface AutoBackupPreferences {
   autoDownloadOnExit: boolean;
   autoPeriodicEnabled: boolean;
   intervalMinutes: 10 | 15 | 30 | 60;
   warnBeforeBrowserClose: boolean;
+  primaryFolderPathDisplay?: string;
+  secondaryFolderPath?: string;
   lastExportedAt?: string;
   lastExportedFingerprint?: string;
   lastExportedBaseName?: string;
   lastExportedTarget?: 'downloads' | 'folder' | 'both';
+  lastSavedLocations?: string[];
+}
+
+export interface BackupSlotStatus {
+  slot: BackupFolderSlot;
+  connected: boolean;
+  folderName: string | null;
+  displayPath: string | null;
+  hasUserPathNote: boolean;
+  permissionState: 'granted' | 'prompt' | 'denied' | 'none';
+  readonlySystemRoot?: boolean;
+}
+
+export interface DualBackupFoldersStatus {
+  platform: RuntimePlatform;
+  supportsFolderPicker: boolean;
+  primary: BackupSlotStatus;
+  secondary: BackupSlotStatus;
+}
+
+export interface SavedBackupLocationDetail {
+  slot: BackupFolderSlot | 'system-downloads';
+  label: string;
+  locationPath: string;
+  jsonPath?: string;
+  excelPath?: string;
 }
 
 export interface AutoBackupExportResult {
@@ -35,13 +70,19 @@ export interface AutoBackupExportResult {
   exportedAt: string;
   target: 'downloads' | 'folder' | 'both';
   folderName?: string;
+  savedLocations: SavedBackupLocationDetail[];
+  whereSummaryText: string;
+  warning?: string;
   error?: string;
 }
 
 const PREFS_STORAGE_KEY = 'daftar_fani_auto_backup_prefs_v1';
 const FS_HANDLE_DB_NAME = 'daftar-fani-fs-handles';
 const FS_HANDLE_STORE_NAME = 'handles';
-const FS_HANDLE_KEY = 'chrome-auto-backup-dir';
+const FS_HANDLE_KEYS: Record<BackupFolderSlot, string> = {
+  primary: 'chrome-auto-backup-dir',
+  secondary: 'chrome-auto-backup-dir-secondary',
+};
 
 const DEFAULT_PREFS: AutoBackupPreferences = {
   autoDownloadOnExit: true,
@@ -92,10 +133,19 @@ export function loadAutoBackupPreferences(): AutoBackupPreferences {
         typeof parsed.warnBeforeBrowserClose === 'boolean'
           ? parsed.warnBeforeBrowserClose
           : DEFAULT_PREFS.warnBeforeBrowserClose,
+      primaryFolderPathDisplay:
+        typeof parsed.primaryFolderPathDisplay === 'string'
+          ? parsed.primaryFolderPathDisplay
+          : undefined,
+      secondaryFolderPath:
+        typeof parsed.secondaryFolderPath === 'string' ? parsed.secondaryFolderPath : undefined,
       lastExportedAt: parsed.lastExportedAt,
       lastExportedFingerprint: parsed.lastExportedFingerprint,
       lastExportedBaseName: parsed.lastExportedBaseName,
       lastExportedTarget: parsed.lastExportedTarget,
+      lastSavedLocations: Array.isArray(parsed.lastSavedLocations)
+        ? parsed.lastSavedLocations.filter((x): x is string => typeof x === 'string')
+        : undefined,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -157,13 +207,15 @@ function openHandleDb(): Promise<IDBDatabase> {
   });
 }
 
-async function getSavedDirectoryHandle(): Promise<DirectoryPickerHandle | null> {
+async function getSavedDirectoryHandle(
+  slot: BackupFolderSlot = 'primary'
+): Promise<DirectoryPickerHandle | null> {
   if (typeof indexedDB === 'undefined') return null;
   try {
     const db = await openHandleDb();
     return await new Promise<DirectoryPickerHandle | null>((resolve) => {
       const tx = db.transaction(FS_HANDLE_STORE_NAME, 'readonly');
-      const req = tx.objectStore(FS_HANDLE_STORE_NAME).get(FS_HANDLE_KEY);
+      const req = tx.objectStore(FS_HANDLE_STORE_NAME).get(FS_HANDLE_KEYS[slot]);
       req.onsuccess = () => resolve((req.result as DirectoryPickerHandle | undefined) ?? null);
       req.onerror = () => resolve(null);
     });
@@ -172,7 +224,10 @@ async function getSavedDirectoryHandle(): Promise<DirectoryPickerHandle | null> 
   }
 }
 
-async function setSavedDirectoryHandle(handle: DirectoryPickerHandle | null): Promise<void> {
+async function setSavedDirectoryHandle(
+  slot: BackupFolderSlot,
+  handle: DirectoryPickerHandle | null
+): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openHandleDb();
@@ -180,9 +235,9 @@ async function setSavedDirectoryHandle(handle: DirectoryPickerHandle | null): Pr
       const tx = db.transaction(FS_HANDLE_STORE_NAME, 'readwrite');
       const store = tx.objectStore(FS_HANDLE_STORE_NAME);
       if (handle) {
-        store.put(handle, FS_HANDLE_KEY);
+        store.put(handle, FS_HANDLE_KEYS[slot]);
       } else {
-        store.delete(FS_HANDLE_KEY);
+        store.delete(FS_HANDLE_KEYS[slot]);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -192,40 +247,165 @@ async function setSavedDirectoryHandle(handle: DirectoryPickerHandle | null): Pr
   }
 }
 
+function extractDirname(filePath: string): string {
+  const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
+  return idx > 0 ? filePath.slice(0, idx) : filePath;
+}
+
+async function getChromeSlotStatus(
+  slot: BackupFolderSlot,
+  userPathNote?: string
+): Promise<BackupSlotStatus> {
+  if (!isChromeDirectoryPickerSupported()) {
+    return {
+      slot,
+      connected: false,
+      folderName: null,
+      displayPath: null,
+      hasUserPathNote: false,
+      permissionState: 'none',
+    };
+  }
+  const handle = await getSavedDirectoryHandle(slot);
+  if (!handle) {
+    return {
+      slot,
+      connected: false,
+      folderName: null,
+      displayPath: null,
+      hasUserPathNote: false,
+      permissionState: 'none',
+    };
+  }
+  const folderName = handle.name || 'پوشه انتخاب‌شده';
+  const trimmedNote = userPathNote?.trim() || '';
+  const displayPath = trimmedNote || folderName;
+  let permissionState: 'granted' | 'prompt' | 'denied' = 'prompt';
+  try {
+    const perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+    permissionState = perm === 'granted' ? 'granted' : perm === 'denied' ? 'denied' : 'prompt';
+  } catch {
+    permissionState = 'prompt';
+  }
+  return {
+    slot,
+    connected: true,
+    folderName,
+    displayPath,
+    hasUserPathNote: Boolean(trimmedNote),
+    permissionState,
+  };
+}
+
+export async function getDualBackupFoldersStatus(): Promise<DualBackupFoldersStatus> {
+  const platform = detectRuntimePlatform();
+  const prefs = loadAutoBackupPreferences();
+
+  if (platform === 'electron' && window.desktopBridge) {
+    let primaryBackupsPath = 'پوشه Backups در مسیر اصلی ذخیره برنامه';
+    try {
+      const info = await window.desktopBridge.getStorageInfo();
+      const backupsSub = info.subfolders?.find((s) => s.name === 'Backups');
+      primaryBackupsPath =
+        backupsSub?.path ||
+        `${info.dataRoot.replace(/[\\/]+$/, '')}${info.dataRoot.includes('/') ? '/' : '\\'}Backups`;
+    } catch {
+      // Keep descriptive fallback if storage info call is momentarily unavailable
+    }
+
+    const secondaryPath = prefs.secondaryFolderPath?.trim() || null;
+    const secondaryName = secondaryPath
+      ? secondaryPath.split(/[\\/]/).filter(Boolean).pop() || secondaryPath
+      : null;
+
+    return {
+      platform,
+      supportsFolderPicker: true,
+      primary: {
+        slot: 'primary',
+        connected: true,
+        folderName: 'Backups',
+        displayPath: primaryBackupsPath,
+        hasUserPathNote: false,
+        permissionState: 'granted',
+        readonlySystemRoot: true,
+      },
+      secondary: {
+        slot: 'secondary',
+        connected: Boolean(secondaryPath),
+        folderName: secondaryName,
+        displayPath: secondaryPath,
+        hasUserPathNote: false,
+        permissionState: secondaryPath ? 'granted' : 'none',
+      },
+    };
+  }
+
+  const primary = await getChromeSlotStatus('primary', prefs.primaryFolderPathDisplay);
+  const secondary = await getChromeSlotStatus('secondary', prefs.secondaryFolderPath);
+
+  return {
+    platform,
+    supportsFolderPicker: isChromeDirectoryPickerSupported(),
+    primary,
+    secondary,
+  };
+}
+
 export async function getConnectedBackupFolderInfo(): Promise<{
   connected: boolean;
   folderName: string | null;
+  displayPath: string | null;
   permissionState: 'granted' | 'prompt' | 'denied' | 'none';
 }> {
-  if (!isChromeDirectoryPickerSupported()) {
-    return { connected: false, folderName: null, permissionState: 'none' };
-  }
-  const handle = await getSavedDirectoryHandle();
-  if (!handle) {
-    return { connected: false, folderName: null, permissionState: 'none' };
-  }
-  try {
-    const perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
-    return {
-      connected: true,
-      folderName: handle.name || 'پوشه انتخاب‌شده',
-      permissionState: perm === 'granted' ? 'granted' : perm === 'denied' ? 'denied' : 'prompt',
-    };
-  } catch {
-    return { connected: true, folderName: handle.name || 'پوشه انتخاب‌شده', permissionState: 'prompt' };
-  }
+  const status = await getDualBackupFoldersStatus();
+  return {
+    connected: status.primary.connected,
+    folderName: status.primary.folderName,
+    displayPath: status.primary.displayPath,
+    permissionState: status.primary.permissionState,
+  };
 }
 
-export async function connectChromeBackupFolder(): Promise<{
+export async function connectBackupFolder(slot: BackupFolderSlot = 'primary'): Promise<{
   ok: boolean;
   cancelled?: boolean;
   folderName?: string;
+  folderPath?: string;
   error?: string;
 }> {
+  const platform = detectRuntimePlatform();
+
+  if (platform === 'electron' && window.desktopBridge) {
+    if (slot === 'primary') {
+      const status = await getDualBackupFoldersStatus();
+      return {
+        ok: true,
+        folderName: status.primary.folderName || 'Backups',
+        folderPath: status.primary.displayPath || undefined,
+      };
+    }
+    if (!window.desktopBridge.pickBackupFolder) {
+      return { ok: false, error: 'انتخابگر پوشه نسخه ویندوز در دسترس نیست.' };
+    }
+    const prefs = loadAutoBackupPreferences();
+    const res = await window.desktopBridge.pickBackupFolder(prefs.secondaryFolderPath);
+    if (res.cancelled) {
+      return { ok: false, cancelled: true };
+    }
+    if (!res.ok || !res.folderPath) {
+      return { ok: false, error: res.error || 'انتخاب پوشه دوم روی هارد ناموفق بود.' };
+    }
+    saveAutoBackupPreferences({ secondaryFolderPath: res.folderPath });
+    const name = res.folderPath.split(/[\\/]/).filter(Boolean).pop() || res.folderPath;
+    return { ok: true, folderName: name, folderPath: res.folderPath };
+  }
+
   if (!isChromeDirectoryPickerSupported()) {
     return {
       ok: false,
-      error: 'مرورگر فعلی از انتخاب پوشه مستقیم پشتیبانی نمی‌کند؛ فایل‌ها از مسیر دانلود مرورگر ذخیره می‌شوند.',
+      error:
+        'این مرورگر از انتخاب مستقیم پوشه روی هارد پشتیبانی نمی‌کند؛ فایل‌ها از مسیر پیش‌فرض دانلود سیستم ذخیره می‌شوند.',
     };
   }
   try {
@@ -235,16 +415,21 @@ export async function connectChromeBackupFolder(): Promise<{
       }
     ).showDirectoryPicker;
     const handle = await picker({
-      id: 'daftar-fani-auto-backup',
+      id: slot === 'primary' ? 'daftar-fani-auto-backup' : 'daftar-fani-auto-backup-2',
       mode: 'readwrite',
-      startIn: 'downloads',
+      startIn: 'documents',
     });
     const perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'granted';
     if (perm !== 'granted') {
       return { ok: false, error: 'مجوز نوشتن در پوشه انتخاب‌شده داده نشد.' };
     }
-    await setSavedDirectoryHandle(handle);
-    return { ok: true, folderName: handle.name };
+    await setSavedDirectoryHandle(slot, handle);
+    if (slot === 'primary') {
+      saveAutoBackupPreferences({ primaryFolderPathDisplay: undefined });
+    } else {
+      saveAutoBackupPreferences({ secondaryFolderPath: undefined });
+    }
+    return { ok: true, folderName: handle.name, folderPath: handle.name };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       return { ok: false, cancelled: true };
@@ -256,8 +441,84 @@ export async function connectChromeBackupFolder(): Promise<{
   }
 }
 
+export async function authorizeBackupFolder(slot: BackupFolderSlot = 'primary'): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  folderName?: string;
+  folderPath?: string;
+  error?: string;
+}> {
+  if (detectRuntimePlatform() === 'electron') {
+    return connectBackupFolder(slot);
+  }
+  const handle = await getSavedDirectoryHandle(slot);
+  if (!handle) {
+    return connectBackupFolder(slot);
+  }
+  try {
+    const perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'granted';
+    if (perm === 'granted') {
+      const prefs = loadAutoBackupPreferences();
+      const note =
+        slot === 'primary' ? prefs.primaryFolderPathDisplay : prefs.secondaryFolderPath;
+      return {
+        ok: true,
+        folderName: handle.name,
+        folderPath: note?.trim() || handle.name,
+      };
+    }
+  } catch {
+    // Fall back to full picker if existing handle cannot be re-authorized
+  }
+  return connectBackupFolder(slot);
+}
+
+export async function connectChromeBackupFolder(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  folderName?: string;
+  error?: string;
+}> {
+  return connectBackupFolder('primary');
+}
+
+export async function disconnectBackupFolder(slot: BackupFolderSlot = 'primary'): Promise<void> {
+  if (detectRuntimePlatform() === 'electron') {
+    if (slot === 'secondary') {
+      saveAutoBackupPreferences({ secondaryFolderPath: undefined });
+    }
+    return;
+  }
+  await setSavedDirectoryHandle(slot, null);
+  if (slot === 'primary') {
+    saveAutoBackupPreferences({ primaryFolderPathDisplay: undefined });
+  } else {
+    saveAutoBackupPreferences({ secondaryFolderPath: undefined });
+  }
+}
+
 export async function disconnectChromeBackupFolder(): Promise<void> {
-  await setSavedDirectoryHandle(null);
+  await disconnectBackupFolder('primary');
+}
+
+export function saveBackupFolderPathDisplayNote(
+  slot: BackupFolderSlot,
+  fullPathNote: string
+): AutoBackupPreferences {
+  const cleaned = fullPathNote.trim() || undefined;
+  return slot === 'primary'
+    ? saveAutoBackupPreferences({ primaryFolderPathDisplay: cleaned })
+    : saveAutoBackupPreferences({ secondaryFolderPath: cleaned });
+}
+
+export async function openDesktopBackupFolder(folderPath: string): Promise<{ ok: boolean; error?: string }> {
+  if (detectRuntimePlatform() !== 'electron' || !window.desktopBridge) {
+    return { ok: false, error: 'باز کردن پوشه فقط در نسخه نصب‌شده ویندوز فعال است.' };
+  }
+  if (window.desktopBridge.openFolderPath) {
+    return window.desktopBridge.openFolderPath(folderPath);
+  }
+  return window.desktopBridge.openStorageFolder('Backups');
 }
 
 async function writeBlobToConnectedFolder(
@@ -659,18 +920,34 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function formatWhereSummary(
+  locations: SavedBackupLocationDetail[],
+  warning?: string
+): string {
+  if (locations.length === 0) return 'مسیر ذخیره نامشخص است.';
+  let text =
+    locations.length >= 2
+      ? `در ${toPersianDigits(locations.length)} مسیر روی هارد ذخیره شد:\n` +
+        locations
+          .map((loc, idx) => `${toPersianDigits(idx + 1)}) ${loc.locationPath}`)
+          .join('\n')
+      : `در مسیر زیر روی هارد ذخیره شد:\n${locations[0].locationPath}`;
+  if (warning) {
+    text += `\n(توجه: ${warning})`;
+  }
+  return text;
+}
+
 /**
  * Exports BOTH complete JSON (100% restorable) and complete multi-sheet Excel (.xlsx)
- * with Jalali date & time filename.
- *
- * - If `mode === 'silent-folder-only'`, writes ONLY to the connected Chrome folder (never triggers browser download popups).
- * - Otherwise writes to connected Chrome folder (if granted) AND/OR downloads to Chrome's Downloads folder.
+ * with Jalali date & time filename into up to TWO hard-drive locations simultaneously.
  */
 export async function exportFullJsonAndExcelBackup(options: {
   deviceId: string;
   deviceName: string;
   fingerprint?: string;
   mode?: 'downloads-and-folder' | 'silent-folder-only';
+  userGesture?: boolean;
 }): Promise<AutoBackupExportResult> {
   const now = new Date();
   const exportedAt = now.toISOString();
@@ -685,30 +962,89 @@ export async function exportFullJsonAndExcelBackup(options: {
     });
     const excelBlob = await buildFullBackupExcelBlob(pkg, jalaliDisplayStamp);
 
-    // 1. Try Chrome Direct Auto-Save Folder if connected & already granted
-    let wroteToFolder = false;
-    let folderName: string | undefined;
-    if (isChromeDirectoryPickerSupported()) {
-      const handle = await getSavedDirectoryHandle();
-      if (handle) {
-        try {
-          const perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
-          if (perm === 'granted') {
-            const jOk = await writeBlobToConnectedFolder(handle, jsonFileName, jsonBlob);
-            const xOk = await writeBlobToConnectedFolder(handle, excelFileName, excelBlob);
-            if (jOk && xOk) {
-              wroteToFolder = true;
-              folderName = handle.name;
-            }
+    const platform = detectRuntimePlatform();
+    const prefs = loadAutoBackupPreferences();
+    const savedLocations: SavedBackupLocationDetail[] = [];
+    let secondaryWarning: string | undefined;
+
+    // 1. Electron Windows Desktop: save directly to activeDataRoot\Backups (Location 1) AND optional Location 2
+    if (platform === 'electron' && window.desktopBridge) {
+      const jsonOutcome = await saveBinaryFile(
+        jsonBlob,
+        jsonFileName,
+        'backups',
+        'application/json;charset=utf-8',
+        { interactive: false }
+      );
+      const excelOutcome = await saveBinaryFile(
+        excelBlob,
+        excelFileName,
+        'backups',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        { interactive: false }
+      );
+
+      if (jsonOutcome.ok && excelOutcome.ok) {
+        let primaryDir = '';
+        if (jsonOutcome.savedPath) {
+          primaryDir = extractDirname(jsonOutcome.savedPath);
+        } else {
+          try {
+            const info = await window.desktopBridge.getStorageInfo();
+            primaryDir =
+              info.subfolders?.find((s) => s.name === 'Backups')?.path ||
+              `${info.dataRoot.replace(/[\\/]+$/, '')}\\Backups`;
+          } catch {
+            primaryDir = 'پوشه Backups در مسیر اصلی ذخیره برنامه';
           }
-        } catch {
-          // Fall back to standard downloads
+        }
+        savedLocations.push({
+          slot: 'primary',
+          label: 'مکان ۱ (مسیر اصلی روی هارد)',
+          locationPath: primaryDir,
+          jsonPath: jsonOutcome.savedPath,
+          excelPath: excelOutcome.savedPath,
+        });
+      }
+
+      const secondaryPath = prefs.secondaryFolderPath?.trim();
+      if (secondaryPath && window.desktopBridge.saveFileToFolder) {
+        try {
+          const [jsonB64, excelB64] = await Promise.all([
+            blobToBase64Raw(jsonBlob),
+            blobToBase64Raw(excelBlob),
+          ]);
+          const j2 = await window.desktopBridge.saveFileToFolder({
+            dirPath: secondaryPath,
+            filename: jsonFileName,
+            base64Data: jsonB64,
+          });
+          const x2 = await window.desktopBridge.saveFileToFolder({
+            dirPath: secondaryPath,
+            filename: excelFileName,
+            base64Data: excelB64,
+          });
+          if (j2.ok && x2.ok) {
+            savedLocations.push({
+              slot: 'secondary',
+              label: 'مکان ۲ (پوشه پشتیبان دوم روی هارد)',
+              locationPath: secondaryPath,
+              jsonPath: j2.savedPath,
+              excelPath: x2.savedPath,
+            });
+          } else {
+            secondaryWarning =
+              j2.error || x2.error || `ذخیره در مسیر دوم (${secondaryPath}) ناموفق بود.`;
+          }
+        } catch (secErr) {
+          secondaryWarning =
+            secErr instanceof Error
+              ? secErr.message
+              : `ذخیره در مسیر دوم (${secondaryPath}) ناموفق بود.`;
         }
       }
-    }
 
-    if (options.mode === 'silent-folder-only') {
-      if (!wroteToFolder) {
+      if (savedLocations.length === 0) {
         return {
           ok: false,
           baseName,
@@ -717,14 +1053,109 @@ export async function exportFullJsonAndExcelBackup(options: {
           jalaliDisplayStamp,
           exportedAt,
           target: 'folder',
-          error: 'پوشه ذخیره خودکار متصل نیست یا مجوز نوشتن فعال نیست.',
+          savedLocations: [],
+          whereSummaryText: '',
+          error:
+            jsonOutcome.error ||
+            excelOutcome.error ||
+            secondaryWarning ||
+            'ذخیره فایل‌های پشتیبان روی هارد ناموفق بود.',
         };
       }
+
+      const whereSummaryText = formatWhereSummary(savedLocations, secondaryWarning);
       saveAutoBackupPreferences({
         lastExportedAt: exportedAt,
         lastExportedFingerprint: options.fingerprint,
         lastExportedBaseName: baseName,
         lastExportedTarget: 'folder',
+        lastSavedLocations: savedLocations.map((l) => l.locationPath),
+      });
+
+      return {
+        ok: true,
+        baseName,
+        jsonFileName,
+        excelFileName,
+        jalaliDisplayStamp,
+        exportedAt,
+        target: 'folder',
+        folderName: savedLocations[0].locationPath,
+        savedLocations,
+        whereSummaryText,
+        warning: secondaryWarning,
+      };
+    }
+
+    // 2. Web / Chrome: write to connected hard-drive folders (Location 1 + Location 2)
+    if (isChromeDirectoryPickerSupported()) {
+      const slots: Array<{ slot: BackupFolderSlot; pathNote?: string; label: string }> = [
+        {
+          slot: 'primary',
+          pathNote: prefs.primaryFolderPathDisplay,
+          label: 'مکان ۱ (پوشه اول روی هارد)',
+        },
+        {
+          slot: 'secondary',
+          pathNote: prefs.secondaryFolderPath,
+          label: 'مکان ۲ (پوشه دوم روی هارد)',
+        },
+      ];
+
+      for (const item of slots) {
+        const handle = await getSavedDirectoryHandle(item.slot);
+        if (!handle) continue;
+        try {
+          let perm = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+          if (perm === 'prompt' && options.userGesture && options.mode !== 'silent-folder-only') {
+            perm = (await handle.requestPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+          }
+          if (perm === 'granted') {
+            const jOk = await writeBlobToConnectedFolder(handle, jsonFileName, jsonBlob);
+            const xOk = await writeBlobToConnectedFolder(handle, excelFileName, excelBlob);
+            if (jOk && xOk) {
+              savedLocations.push({
+                slot: item.slot,
+                label: item.label,
+                locationPath: item.pathNote?.trim() || handle.name || 'پوشه انتخاب‌شده',
+              });
+            } else {
+              secondaryWarning =
+                secondaryWarning || `نوشتن فایل در پوشه «${item.pathNote?.trim() || handle.name}» کامل نشد.`;
+            }
+          } else if (item.slot === 'secondary' || perm === 'denied') {
+            secondaryWarning =
+              secondaryWarning ||
+              `مجوز نوشتن در پوشه «${item.pathNote?.trim() || handle.name}» تأیید نشده است.`;
+          }
+        } catch {
+          // Continue to remaining slot or fallback
+        }
+      }
+    }
+
+    if (options.mode === 'silent-folder-only') {
+      if (savedLocations.length === 0) {
+        return {
+          ok: false,
+          baseName,
+          jsonFileName,
+          excelFileName,
+          jalaliDisplayStamp,
+          exportedAt,
+          target: 'folder',
+          savedLocations: [],
+          whereSummaryText: '',
+          error: 'پوشه ذخیره خودکار متصل نیست یا مجوز نوشتن فعال نیست.',
+        };
+      }
+      const whereSummaryText = formatWhereSummary(savedLocations, secondaryWarning);
+      saveAutoBackupPreferences({
+        lastExportedAt: exportedAt,
+        lastExportedFingerprint: options.fingerprint,
+        lastExportedBaseName: baseName,
+        lastExportedTarget: 'folder',
+        lastSavedLocations: savedLocations.map((l) => l.locationPath),
       });
       return {
         ok: true,
@@ -734,12 +1165,39 @@ export async function exportFullJsonAndExcelBackup(options: {
         jalaliDisplayStamp,
         exportedAt,
         target: 'folder',
-        folderName,
+        folderName: savedLocations.map((l) => l.locationPath).join(' ، '),
+        savedLocations,
+        whereSummaryText,
+        warning: secondaryWarning,
       };
     }
 
-    // 2. Trigger Chrome Downloads (non-interactive on desktop, direct download on Chrome/web)
-    // Stagger by 350ms so Chrome delivers BOTH files cleanly without dropping the second one.
+    // If direct hard-drive folders succeeded, do NOT trigger redundant system Downloads popups.
+    if (savedLocations.length > 0) {
+      const whereSummaryText = formatWhereSummary(savedLocations, secondaryWarning);
+      saveAutoBackupPreferences({
+        lastExportedAt: exportedAt,
+        lastExportedFingerprint: options.fingerprint,
+        lastExportedBaseName: baseName,
+        lastExportedTarget: 'folder',
+        lastSavedLocations: savedLocations.map((l) => l.locationPath),
+      });
+      return {
+        ok: true,
+        baseName,
+        jsonFileName,
+        excelFileName,
+        jalaliDisplayStamp,
+        exportedAt,
+        target: 'folder',
+        folderName: savedLocations.map((l) => l.locationPath).join(' ، '),
+        savedLocations,
+        whereSummaryText,
+        warning: secondaryWarning,
+      };
+    }
+
+    // 3. Fallback when NO hard-drive folder is connected yet (Android SAF or system Downloads folder)
     const jsonOutcome = await saveBinaryFile(
       jsonBlob,
       jsonFileName,
@@ -757,7 +1215,7 @@ export async function exportFullJsonAndExcelBackup(options: {
     );
 
     const downloadedOk = jsonOutcome.ok && excelOutcome.ok;
-    if (!downloadedOk && !wroteToFolder) {
+    if (!downloadedOk) {
       return {
         ok: false,
         baseName,
@@ -766,6 +1224,8 @@ export async function exportFullJsonAndExcelBackup(options: {
         jalaliDisplayStamp,
         exportedAt,
         target: 'downloads',
+        savedLocations: [],
+        whereSummaryText: '',
         error:
           jsonOutcome.error ||
           excelOutcome.error ||
@@ -773,14 +1233,26 @@ export async function exportFullJsonAndExcelBackup(options: {
       };
     }
 
-    const target: 'downloads' | 'folder' | 'both' =
-      wroteToFolder && downloadedOk ? 'both' : wroteToFolder ? 'folder' : 'downloads';
+    const fallbackPath =
+      platform === 'android' && jsonOutcome.savedPath
+        ? extractDirname(jsonOutcome.savedPath)
+        : 'پوشه پیش‌فرض Downloads سیستم روی هارد (برای انتخاب ۲ پوشه دلخواه، از تنظیمات پشتیبان فوری استفاده کنید)';
 
+    savedLocations.push({
+      slot: 'system-downloads',
+      label: platform === 'android' ? 'حافظه دستگاه اندروید' : 'پوشه Downloads سیستم',
+      locationPath: fallbackPath,
+      jsonPath: jsonOutcome.savedPath,
+      excelPath: excelOutcome.savedPath,
+    });
+
+    const whereSummaryText = formatWhereSummary(savedLocations, secondaryWarning);
     saveAutoBackupPreferences({
       lastExportedAt: exportedAt,
       lastExportedFingerprint: options.fingerprint,
       lastExportedBaseName: baseName,
-      lastExportedTarget: target,
+      lastExportedTarget: 'downloads',
+      lastSavedLocations: savedLocations.map((l) => l.locationPath),
     });
 
     return {
@@ -790,8 +1262,11 @@ export async function exportFullJsonAndExcelBackup(options: {
       excelFileName,
       jalaliDisplayStamp,
       exportedAt,
-      target,
-      folderName,
+      target: 'downloads',
+      folderName: fallbackPath,
+      savedLocations,
+      whereSummaryText,
+      warning: secondaryWarning,
     };
   } catch (err) {
     return {
@@ -802,6 +1277,8 @@ export async function exportFullJsonAndExcelBackup(options: {
       jalaliDisplayStamp,
       exportedAt,
       target: 'downloads',
+      savedLocations: [],
+      whereSummaryText: '',
       error: err instanceof Error ? err.message : 'خطا در تولید فایل‌های پشتیبان JSON و اکسل',
     };
   }

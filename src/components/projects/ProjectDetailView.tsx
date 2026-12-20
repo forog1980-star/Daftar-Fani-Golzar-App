@@ -55,6 +55,7 @@ import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectImageUploader } from './ProjectImageUploader';
 import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
 import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
+import { ProjectCostControlModule } from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { exportToExcelXlsx, exportToPdfFile, exportToWordDocx } from '../../utils/exportEngine';
@@ -77,9 +78,10 @@ const formatProjectAmount = (amount: number | undefined | null): string =>
 export type ProjectDetailTab =
   | 'overview'
   | 'stages'
+  | 'actions'
+  | 'cost-control'
   | 'contracts'
   | 'minutes'
-  | 'actions'
   | 'correspondence'
   | 'attachments';
 
@@ -789,8 +791,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     },
     {
       key: 'stages',
-      matchTabs: ['stages', 'actions'],
-      label: `مراحل و اقدامات (${toPersianDigits(projectActions.length)})`,
+      matchTabs: ['stages', 'actions', 'cost-control'],
+      label: `کنترل پروژه و مراحل (${toPersianDigits(projectActions.length)})`,
     },
     {
       key: 'contracts',
@@ -1409,8 +1411,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
         )}
 
-        {/* Sub-Switcher for Stages & Actions Group */}
-        {(tab === 'stages' || tab === 'actions') && (
+        {/* Sub-Switcher for Project Control, Stages & Actions Group */}
+        {(tab === 'stages' || tab === 'actions' || tab === 'cost-control') && (
           <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-[#ECE7DC] pb-3">
             <button
               type="button"
@@ -1434,7 +1436,36 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             >
               اقدامات و پیگیری‌ها ({toPersianDigits(projectActions.length)})
             </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('cost-control')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                tab === 'cost-control'
+                  ? 'border border-[#2D6A4F] bg-[#2D6A4F] text-[#FAF8F3]'
+                  : 'border border-[#C6D5C4] bg-[#EEF6F1] text-[#1E4D38] hover:bg-[#E1EEE6]'
+              }`}
+            >
+              کنترل مصرف و هزینه
+            </button>
           </div>
+        )}
+
+        {tab === 'cost-control' && (
+          <ProjectCostControlModule
+            project={{
+              id: project.id,
+              code: project.code,
+              title: project.title,
+              type: project.type,
+              status: project.status,
+              location: project.location,
+              contractor: project.contractor,
+              supervisorName: project.supervisorName,
+              responsibleDepartment: project.responsibleDepartment,
+            }}
+            letterhead={store.settings.letterhead}
+            searchQuery={activeDossierQuery}
+          />
         )}
 
         {/* Sub-Switcher for Correspondence & Attachments Group */}

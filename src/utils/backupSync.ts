@@ -16,6 +16,11 @@ import {
   todayJalaliFileStamp,
 } from './format';
 import { saveBinaryFile, SaveFileOutcome, syncAttachmentToDesktopDisk } from './platformBridge';
+import {
+  exportAllCostControlLedgers,
+  importAllCostControlLedgers,
+} from '../modules/project-cost-control/storage';
+import type { ProjectCostControlLedger } from '../modules/project-cost-control/types';
 
 const SYNC_STORES: SyncEntityStore[] = [
   'projects',
@@ -77,6 +82,7 @@ export async function buildFullZipBackupBlob(
   const golzarImages = await db.getAll('golzarImages');
   const projectImages = await db.getAll('projectImages');
   const settings = await db.get('settings', 'app-settings');
+  const costControlLedgers = await exportAllCostControlLedgers();
 
   const attachments = await db.getAll('attachments');
   const attachmentsManifest = [];
@@ -120,6 +126,7 @@ export async function buildFullZipBackupBlob(
       ...dataPayload,
       golzarImages,
       projectImages,
+      costControlLedgers,
     },
     officialLogoDataUrl: settings?.officialLogoDataUrl,
     attachments: attachmentsManifest,
@@ -209,6 +216,14 @@ export async function restoreFullZipBackup(
     `نسخه خودکار پیش از بازیابی ${file.name}`
   );
 
+  // Restore isolated per-project Cost Control ledgers cleanly (backwards-compatible if absent)
+  const restoredCostControlCount = Array.isArray(parsed.data.costControlLedgers)
+    ? await importAllCostControlLedgers(
+        parsed.data.costControlLedgers as ProjectCostControlLedger[],
+        'replace'
+      )
+    : 0;
+
   // Mirror restored attachments physically into D:\Daftar-Fani-Golzar\Attachments\ on Windows Desktop
   for (const att of restoredAttachments) {
     await syncAttachmentToDesktopDisk(att.id, att.fileName, att.data);
@@ -234,6 +249,7 @@ export async function restoreFullZipBackup(
       actions: restoreData.actions.length,
       attachments: restoreData.attachments.length,
       images: (restoreData.golzarImages?.length ?? 0) + (restoreData.projectImages?.length ?? 0),
+      costControlLedgers: restoredCostControlCount,
     },
   };
 }
@@ -308,6 +324,11 @@ export async function buildSyncPackage(
     });
   }
 
+  const allCostControlLedgers = await exportAllCostControlLedgers();
+  const costControlLedgers = allCostControlLedgers.filter(
+    (l) => !sampleProjectIds.has(l.projectId)
+  );
+
   return convertDatesToJalaliDeep({
     schemaVersion: 3,
     exportedAt: new Date().toISOString(),
@@ -316,9 +337,10 @@ export async function buildSyncPackage(
     records,
     golzarImages,
     projectImages,
+    costControlLedgers,
     officialLogoDataUrl: includeMedia ? settings?.officialLogoDataUrl : undefined,
     attachmentsMeta,
-  });
+  } as SyncPackage & { costControlLedgers?: ProjectCostControlLedger[] });
 }
 
 export interface SyncAnalysisResult {
@@ -332,6 +354,7 @@ export interface SyncAnalysisResult {
   newAttachments: AttachmentRecord[];
   newGolzarImages: GolzarImageRecord[];
   newProjectImages: ProjectImageRecord[];
+  incomingCostControlLedgers?: ProjectCostControlLedger[];
   incomingLogoDataUrl?: string;
 }
 
@@ -467,6 +490,13 @@ export async function analyzeIncomingSyncPackage(rawPkg: SyncPackage): Promise<S
     return !existing || existing.updatedAt < p.updatedAt;
   });
 
+  const rawCostControl = (
+    pkg as SyncPackage & { costControlLedgers?: ProjectCostControlLedger[] }
+  ).costControlLedgers;
+  const incomingCostControlLedgers = Array.isArray(rawCostControl)
+    ? rawCostControl.filter((l) => l && !skippedSampleProjectIds.has(l.projectId || l.id))
+    : undefined;
+
   return {
     schemaVersion: pkg.schemaVersion || 1,
     sourceDeviceName: pkg.sourceDeviceName || 'دستگاه مقابل',
@@ -478,6 +508,7 @@ export async function analyzeIncomingSyncPackage(rawPkg: SyncPackage): Promise<S
     newAttachments,
     newGolzarImages,
     newProjectImages,
+    incomingCostControlLedgers,
     incomingLogoDataUrl: pkg.officialLogoDataUrl,
   };
 }
@@ -511,6 +542,12 @@ export async function applyApprovedSyncDecisions(
     for (const att of analysis.newAttachments) {
       await db.put('attachments', att);
       await syncAttachmentToDesktopDisk(att.id, att.fileName, att.data);
+    }
+    if (
+      analysis.incomingCostControlLedgers &&
+      analysis.incomingCostControlLedgers.length > 0
+    ) {
+      await importAllCostControlLedgers(analysis.incomingCostControlLedgers, 'merge');
     }
   }
 

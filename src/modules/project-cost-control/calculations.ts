@@ -1,0 +1,413 @@
+import {
+  ComputedCostItemMetrics,
+  ComputedProjectCostSummary,
+  ComputedWorkOrderRow,
+  CostControlItem,
+  CostControlWarning,
+  CostControlWorkOrder,
+  ProjectCostControlLedger,
+} from './types';
+import { toPersianDigits } from '../../utils/format';
+
+export const COST_CONTROL_SCHEMA_VERSION = 1;
+export const DEFAULT_FREE_FIELD_1_LABEL = 'ستون آزاد اول';
+export const DEFAULT_FREE_FIELD_2_LABEL = 'ستون آزاد دوم';
+
+/**
+ * Normalizes a letter number for duplicate detection (handles Persian/Arabic digits & spaces).
+ */
+export function normalizeLetterKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u200c\u200d\u200b\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function createEmptyCostControlLedger(projectId: string): ProjectCostControlLedger {
+  return {
+    id: projectId,
+    projectId,
+    schemaVersion: COST_CONTROL_SCHEMA_VERSION,
+    items: [],
+    workOrders: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function safeFiniteNumber(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function computePercent(part: number, whole: number): number | null {
+  if (!(whole > 0)) return null;
+  const raw = (part * 100) / whole;
+  return Number.isFinite(raw) ? Math.round(raw * 1e6) / 1e6 : null;
+}
+
+export function calculateWorkOrderRowTotal(quantity: number, unitCost: number): number {
+  return safeFiniteNumber(quantity) * safeFiniteNumber(unitCost);
+}
+
+/**
+ * Pure single-source-of-truth calculation engine matching the reference Excel workbook:
+ * - Zero hardcoded sample records.
+ * - Real negative values are NEVER clamped or hidden.
+ * - Remaining cost = Initial total cost - ACTUAL consumed cost (never remainingQty * initialUnitCost).
+ * - Division by zero returns null + explicit warning.
+ */
+export function computeProjectCostControlSummary(
+  projectId: string,
+  items: CostControlItem[],
+  workOrders: CostControlWorkOrder[]
+): ComputedProjectCostSummary {
+  // Strict projectId isolation guard inside the calculation engine as well
+  const scopedItems = items
+    .filter((item) => item.projectId === projectId)
+    .slice()
+    .sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt));
+
+  const validItemIds = new Set(scopedItems.map((i) => i.id));
+  const scopedWorkOrders = workOrders.filter(
+    (wo) => wo.projectId === projectId && validItemIds.has(wo.itemId)
+  );
+
+  // Detect duplicate non-empty letter numbers across the entire project
+  const letterCounts = new Map<string, number>();
+  const letterOriginal = new Map<string, string>();
+  for (const wo of scopedWorkOrders) {
+    const key = normalizeLetterKey(wo.letterNumber);
+    if (!key) continue;
+    letterCounts.set(key, (letterCounts.get(key) ?? 0) + 1);
+    if (!letterOriginal.has(key)) {
+      letterOriginal.set(key, wo.letterNumber.trim());
+    }
+  }
+  const duplicateLetterKeys = new Set(
+    Array.from(letterCounts.entries())
+      .filter(([, count]) => count > 1)
+      .map(([key]) => key)
+  );
+  const duplicateLetterNumbers = Array.from(duplicateLetterKeys).map(
+    (k) => letterOriginal.get(k) || k
+  );
+
+  const workOrdersByItem = new Map<string, CostControlWorkOrder[]>();
+  for (const wo of scopedWorkOrders) {
+    const bucket = workOrdersByItem.get(wo.itemId);
+    if (bucket) {
+      bucket.push(wo);
+    } else {
+      workOrdersByItem.set(wo.itemId, [wo]);
+    }
+  }
+
+  const allWarnings: CostControlWarning[] = [];
+  const itemMetrics: ComputedCostItemMetrics[] = [];
+
+  for (const item of scopedItems) {
+    const rawWos = (workOrdersByItem.get(item.id) ?? []).slice().sort((a, b) => {
+      const dateCmp = (a.orderDate || '').localeCompare(b.orderDate || '');
+      if (dateCmp !== 0) return dateCmp;
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+
+    const itemWarnings: CostControlWarning[] = [];
+    const hasEmptyQty =
+      item.initialQuantity === null ||
+      item.initialQuantity === undefined ||
+      !Number.isFinite(item.initialQuantity);
+    const hasEmptyCost =
+      item.initialTotalCost === null ||
+      item.initialTotalCost === undefined ||
+      !Number.isFinite(item.initialTotalCost);
+
+    const initialQuantity = hasEmptyQty ? 0 : safeFiniteNumber(item.initialQuantity);
+    const initialTotalCost = hasEmptyCost ? 0 : safeFiniteNumber(item.initialTotalCost);
+    const initialUnitCost =
+      initialQuantity > 0 ? initialTotalCost / initialQuantity : null;
+
+    if (hasEmptyQty) {
+      itemWarnings.push({
+        id: `${item.id}-empty-qty`,
+        code: 'EMPTY_INITIAL_QTY',
+        severity: 'warning',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `تعداد اولیه برای موضوع «${item.title}» وارد نشده است.`,
+      });
+    } else if (initialQuantity === 0) {
+      itemWarnings.push({
+        id: `${item.id}-div-zero-qty`,
+        code: 'DIVIDE_BY_ZERO_QTY',
+        severity: 'warning',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `تعداد اولیه موضوع «${item.title}» صفر است؛ محاسبه قیمت واحد و درصد مصرف تعدادی امکان‌پذیر نیست (جلوگیری از تقسیم بر صفر).`,
+      });
+    }
+
+    if (hasEmptyCost) {
+      itemWarnings.push({
+        id: `${item.id}-empty-cost`,
+        code: 'EMPTY_INITIAL_COST',
+        severity: 'warning',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `قیمت کل اولیه (ریال) برای موضوع «${item.title}» وارد نشده است.`,
+      });
+    } else if (initialTotalCost === 0) {
+      itemWarnings.push({
+        id: `${item.id}-div-zero-cost`,
+        code: 'DIVIDE_BY_ZERO_COST',
+        severity: 'warning',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `قیمت کل اولیه موضوع «${item.title}» صفر است؛ محاسبه درصد مصرف مالی امکان‌پذیر نیست (جلوگیری از تقسیم بر صفر).`,
+      });
+    }
+
+    let consumedQuantity = 0;
+    let consumedTotalCost = 0;
+    const computedWos: ComputedWorkOrderRow[] = rawWos.map((wo) => {
+      const qty = safeFiniteNumber(wo.quantity);
+      const unitCost = safeFiniteNumber(wo.unitCost);
+      const totalCost = calculateWorkOrderRowTotal(qty, unitCost);
+      const key = normalizeLetterKey(wo.letterNumber);
+      const isDuplicateLetter = Boolean(key) && duplicateLetterKeys.has(key);
+      const hasNegativeQty = qty < 0;
+      const hasNegativeUnitCost = unitCost < 0;
+
+      consumedQuantity += qty;
+      consumedTotalCost += totalCost;
+
+      if (hasNegativeQty) {
+        itemWarnings.push({
+          id: `${wo.id}-neg-qty`,
+          code: 'NEGATIVE_WORK_ORDER_QTY',
+          severity: 'danger',
+          scope: 'work-order',
+          itemId: item.id,
+          itemTitle: item.title,
+          workOrderId: wo.id,
+          letterNumber: wo.letterNumber,
+          message: `در موضوع «${item.title}» دستورکار «${wo.letterNumber || 'بدون شماره'}» دارای تعداد مصرفی منفی (${toPersianDigits(qty)}) است.`,
+        });
+      }
+      if (hasNegativeUnitCost) {
+        itemWarnings.push({
+          id: `${wo.id}-neg-cost`,
+          code: 'NEGATIVE_WORK_ORDER_UNIT_COST',
+          severity: 'danger',
+          scope: 'work-order',
+          itemId: item.id,
+          itemTitle: item.title,
+          workOrderId: wo.id,
+          letterNumber: wo.letterNumber,
+          message: `در موضوع «${item.title}» دستورکار «${wo.letterNumber || 'بدون شماره'}» دارای هزینه واحد منفی است.`,
+        });
+      }
+      if (isDuplicateLetter) {
+        itemWarnings.push({
+          id: `${wo.id}-dup-letter`,
+          code: 'DUPLICATE_LETTER_NUMBER',
+          severity: 'warning',
+          scope: 'work-order',
+          itemId: item.id,
+          itemTitle: item.title,
+          workOrderId: wo.id,
+          letterNumber: wo.letterNumber,
+          message: `شماره نامه دستورکار «${wo.letterNumber}» در این پروژه تکراری است؛ لطفاً بررسی شود.`,
+        });
+      }
+
+      return {
+        ...wo,
+        quantity: qty,
+        unitCost,
+        totalCost,
+        isDuplicateLetter,
+        hasNegativeQty,
+        hasNegativeUnitCost,
+      };
+    });
+
+    // Exact formulas required by specification (no clamping of negative balances!)
+    const remainingQuantity = initialQuantity - consumedQuantity;
+    const remainingTotalCost = initialTotalCost - consumedTotalCost;
+
+    const qtyConsumedPercent = computePercent(consumedQuantity, initialQuantity);
+    const qtyRemainingPercent = computePercent(remainingQuantity, initialQuantity);
+
+    const costConsumedPercent = computePercent(consumedTotalCost, initialTotalCost);
+    const costRemainingPercent = computePercent(remainingTotalCost, initialTotalCost);
+
+    // Separate warnings for quantity overrun vs budget overrun
+    if (initialQuantity > 0 && consumedQuantity > initialQuantity) {
+      itemWarnings.push({
+        id: `${item.id}-qty-exceeded`,
+        code: 'QTY_EXCEEDED_INITIAL',
+        severity: 'danger',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `هشدار تعدادی: مصرف موضوع «${item.title}» (${toPersianDigits(consumedQuantity)}) از تعداد اولیه (${toPersianDigits(initialQuantity)}) بیشتر شده است.`,
+      });
+    }
+    if (remainingQuantity < 0) {
+      itemWarnings.push({
+        id: `${item.id}-neg-rem-qty`,
+        code: 'NEGATIVE_REMAINING_QTY',
+        severity: 'danger',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `مانده تعداد موضوع «${item.title}» منفی است (${toPersianDigits(remainingQuantity)}).`,
+      });
+    }
+    if (qtyConsumedPercent !== null && qtyConsumedPercent > 100) {
+      itemWarnings.push({
+        id: `${item.id}-qty-over-100`,
+        code: 'QTY_OVER_100_PERCENT',
+        severity: 'danger',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `درصد مصرف تعدادی موضوع «${item.title}» از ۱۰۰٪ عبور کرده است (${toPersianDigits(qtyConsumedPercent.toFixed(1))}٪).`,
+      });
+    }
+
+    if (initialTotalCost > 0 && consumedTotalCost > initialTotalCost) {
+      itemWarnings.push({
+        id: `${item.id}-cost-exceeded`,
+        code: 'COST_EXCEEDED_INITIAL',
+        severity: 'danger',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `هشدار مالی: هزینه واقعی مصرف‌شده موضوع «${item.title}» از اعتبار اولیه بیشتر شده است.`,
+      });
+    }
+    if (remainingTotalCost < 0) {
+      itemWarnings.push({
+        id: `${item.id}-neg-rem-cost`,
+        code: 'NEGATIVE_REMAINING_COST',
+        severity: 'danger',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `مانده اعتبار موضوع «${item.title}» منفی است.`,
+      });
+    }
+    if (costConsumedPercent !== null && costConsumedPercent > 100) {
+      itemWarnings.push({
+        id: `${item.id}-cost-over-100`,
+        code: 'COST_OVER_100_PERCENT',
+        severity: 'danger',
+        scope: 'item',
+        itemId: item.id,
+        itemTitle: item.title,
+        message: `درصد مصرف مالی موضوع «${item.title}» از ۱۰۰٪ عبور کرده است (${toPersianDigits(costConsumedPercent.toFixed(1))}٪).`,
+      });
+    }
+
+    allWarnings.push(...itemWarnings);
+    itemMetrics.push({
+      item,
+      workOrders: computedWos,
+      initialQuantity,
+      initialTotalCost,
+      initialUnitCost,
+      consumedQuantity,
+      remainingQuantity,
+      consumedTotalCost,
+      remainingTotalCost,
+      qtyConsumedPercent,
+      qtyRemainingPercent,
+      costConsumedPercent,
+      costRemainingPercent,
+      warnings: itemWarnings,
+    });
+  }
+
+  const activeMetrics = itemMetrics.filter((m) => !m.item.archived);
+  const archivedMetrics = itemMetrics.filter((m) => m.item.archived);
+
+  // Project totals aggregate strictly active (non-archived) items
+  const totalInitialQuantity = activeMetrics.reduce((s, m) => s + m.initialQuantity, 0);
+  const totalConsumedQuantity = activeMetrics.reduce((s, m) => s + m.consumedQuantity, 0);
+  const totalRemainingQuantity = activeMetrics.reduce((s, m) => s + m.remainingQuantity, 0);
+
+  const totalInitialCost = activeMetrics.reduce((s, m) => s + m.initialTotalCost, 0);
+  const totalConsumedCost = activeMetrics.reduce((s, m) => s + m.consumedTotalCost, 0);
+  const totalRemainingCost = totalInitialCost - totalConsumedCost;
+
+  const weightedAverageUnitCost =
+    totalInitialQuantity > 0 ? totalInitialCost / totalInitialQuantity : null;
+
+  const qtyConsumedPercent = computePercent(totalConsumedQuantity, totalInitialQuantity);
+  const qtyRemainingPercent = computePercent(totalRemainingQuantity, totalInitialQuantity);
+
+  const costConsumedPercent = computePercent(totalConsumedCost, totalInitialCost);
+  const costRemainingPercent = computePercent(totalRemainingCost, totalInitialCost);
+
+  return {
+    projectId,
+    activeItemsCount: activeMetrics.length,
+    archivedItemsCount: archivedMetrics.length,
+    totalItemsCount: itemMetrics.length,
+    totalWorkOrdersCount: scopedWorkOrders.length,
+    itemMetrics,
+    activeMetrics,
+    archivedMetrics,
+    totalInitialQuantity,
+    totalConsumedQuantity,
+    totalRemainingQuantity,
+    totalInitialCost,
+    totalConsumedCost,
+    totalRemainingCost,
+    weightedAverageUnitCost,
+    qtyConsumedPercent,
+    qtyRemainingPercent,
+    costConsumedPercent,
+    costRemainingPercent,
+    allWarnings,
+    duplicateLetterNumbers,
+  };
+}
+
+export function formatPercentFa(value: number | null, decimals = 1): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  const rounded = Number(value.toFixed(decimals));
+  const formatted = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(decimals);
+  return `${toPersianDigits(formatted)}٪`;
+}
+
+/**
+ * Formats integer/decimal numbers with Persian digits & thousand separators while preserving negative sign.
+ */
+export function formatNumberFaSigned(value: number | null, maxDecimals = 2): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  const isNeg = value < 0;
+  const abs = Math.abs(value);
+  const rounded =
+    maxDecimals === 0
+      ? Math.round(abs)
+      : Math.round(abs * Math.pow(10, maxDecimals)) / Math.pow(10, maxDecimals);
+  const [intPart, fracPart] = String(rounded).split('.');
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '٬');
+  const joined = fracPart ? `${groupedInt}.${fracPart}` : groupedInt;
+  return `${isNeg ? '−' : ''}${toPersianDigits(joined)}`;
+}
+
+export function formatRialFaSigned(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  return `${formatNumberFaSigned(Math.round(value), 0)} ریال`;
+}

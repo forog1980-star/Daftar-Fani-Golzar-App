@@ -22,18 +22,28 @@ import {
 import {
   buildCostControlExcelWorkbook,
   buildProjectControlExportPayload,
+  DOSSIER_REPORTS_CATALOG,
   REPORT_SCOPE_META,
 } from '../src/modules/project-cost-control/exports';
+import { calculateProjectFinancialLedger } from '../src/utils/financialLedger';
+import { formatRialFaSigned } from '../src/modules/project-cost-control/calculations';
 import type {
   CostControlItem,
   CostControlWorkOrder,
   IntegratedFinancialBreakdown,
   ProjectRelation,
 } from '../src/modules/project-cost-control/types';
-import type { ActionItem, DocumentItem, LetterheadConfig, Project, ProjectStage } from '../src/types';
+import type {
+  ActionItem,
+  DocumentItem,
+  LetterheadConfig,
+  Project,
+  ProjectBudget,
+  ProjectStage,
+} from '../src/types';
 
 async function run() {
-  console.log('Starting Integrated Project Control & Cost Control v2 verification (9 scenarios)...');
+  console.log('Starting Integrated Project Control & Cost Control v3 verification (13 scenarios)...');
 
   const projA = 'test-proj-a';
   const projB = 'test-proj-b';
@@ -580,13 +590,337 @@ async function run() {
   assert.deepEqual(loadedLegacy.stageControls, []);
   assert.deepEqual(loadedLegacy.entityLinks, []);
 
+  // [Scenario 10] Standalone Work Order with ZERO topics: persistence across reopen, backup round-trip & export inclusion
+  const projStandalone = 'verify-proj-standalone';
+  const standaloneLedger = createEmptyCostControlLedger(projStandalone);
+  standaloneLedger.workOrders = [
+    {
+      id: 'wo-solo-1',
+      projectId: projStandalone,
+      itemId: '',
+      internalNumber: 'WO-SOLO-001',
+      letterNumber: 'SOLO-1405-01',
+      title: 'دستورکار مستقل بدون موضوع',
+      operationDescription: 'اجرای فوری پیش از تعریف موضوع',
+      orderDate: '2026-12-15',
+      unit: 'متر',
+      quantity: 20,
+      unitCost: 50_000,
+      occasion: 'فوری',
+      freeField1: '',
+      freeField2: '',
+      responsibleName: 'مهندس ناظر',
+      executorName: 'پیمانکار الف',
+      status: 'در حال اجرا',
+      executionProgress: 40,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  await saveProjectCostControlLedger(standaloneLedger);
+  resetCostControlStorageHandle();
+  const reloadedSolo = await loadProjectCostControlLedger(projStandalone);
+  assert.equal(reloadedSolo.items.length, 0, 'Zero topics must be allowed');
+  assert.equal(reloadedSolo.workOrders.length, 1, 'Standalone WO must NOT be dropped on reload');
+  assert.equal(reloadedSolo.workOrders[0].internalNumber, 'WO-SOLO-001');
+  const soloSummary = computeProjectCostControlSummary(projStandalone, reloadedSolo.items, reloadedSolo.workOrders);
+  assert.equal(soloSummary.standaloneWorkOrdersCount, 1);
+  assert.equal(soloSummary.totalWorkOrdersCount, 1);
+  assert.equal(soloSummary.totalUniqueWorkOrdersCost, 1_000_000);
+  assert.equal(soloSummary.workOrdersByStatus?.inProgress, 1);
+  const soloExportPayload = buildProjectControlExportPayload({
+    project: { id: projStandalone, code: 'PRJ-S', title: 'پروژه مستقل' },
+    summary: soloSummary,
+    letterhead: dummyLetterhead,
+    scope: 'work-orders-list',
+  });
+  assert.equal(soloExportPayload.rows.length, 1, 'work-orders-list export must include standalone WO');
+  assert.ok(soloExportPayload.rows[0][0].includes('مستقل'));
+  const soloBackup = await exportAllCostControlLedgers();
+  await deleteProjectCostControlLedger(projStandalone);
+  await importAllCostControlLedgers(soloBackup, 'replace');
+  assert.equal((await loadProjectCostControlLedger(projStandalone)).workOrders.length, 1);
+  await deleteProjectCostControlLedger(projStandalone);
+  console.log('[10/12] Standalone Work Order (0 topics) persistence, backup & export passed.');
+
+  // [Scenario 11] Many-to-many Work Order <-> 2 Topics (equal 50/50 & custom 70/30) with ZERO double-counting
+  const topicX: CostControlItem = {
+    ...item1,
+    id: 'topic-x',
+    title: 'موضوع ایکس',
+    initialQuantity: 100,
+    initialTotalCost: 1_000_000,
+    executionProgress: 60,
+    unit: 'عدد',
+    order: 0,
+  };
+  const topicY: CostControlItem = {
+    ...item1,
+    id: 'topic-y',
+    title: 'موضوع وای',
+    initialQuantity: 100,
+    initialTotalCost: 1_000_000,
+    executionProgress: 50,
+    unit: 'عدد',
+    order: 1,
+  };
+  const woEqual: typeof standaloneLedger.workOrders[0] = {
+    id: 'wo-eq',
+    projectId: projA,
+    itemId: 'topic-x',
+    linkedItemIds: ['topic-x', 'topic-y'],
+    letterNumber: 'M2M-EQ-1',
+    orderDate: '2026-12-16',
+    quantity: 10,
+    unitCost: 20_000, // total = 200,000 => 100,000 each
+    occasion: 'مشترک مساوی',
+    freeField1: '',
+    freeField2: '',
+    status: 'باز',
+    executionProgress: 40,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const woCustom: typeof standaloneLedger.workOrders[0] = {
+    id: 'wo-cust',
+    projectId: projA,
+    itemId: 'topic-x',
+    linkedItemIds: ['topic-x', 'topic-y'],
+    topicAllocations: [
+      { itemId: 'topic-x', percent: 70 },
+      { itemId: 'topic-y', percent: 30 },
+    ],
+    letterNumber: 'M2M-CU-1',
+    orderDate: '2026-12-17',
+    quantity: 10,
+    unitCost: 10_000, // total = 100,000 => 70,000 X / 30,000 Y
+    occasion: 'مشترک درصدی',
+    freeField1: '',
+    freeField2: '',
+    status: 'خاتمه‌یافته',
+    executionProgress: 100,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const sM2M = computeProjectCostControlSummary(projA, [topicX, topicY], [woEqual, woCustom]);
+  const mx = sM2M.itemMetrics.find((m) => m.item.id === 'topic-x')!;
+  const my = sM2M.itemMetrics.find((m) => m.item.id === 'topic-y')!;
+  assert.equal(mx.consumedTotalCost, 170_000, 'Topic X must receive 100k + 70k = 170k');
+  assert.equal(my.consumedTotalCost, 130_000, 'Topic Y must receive 100k + 30k = 130k');
+  assert.equal(sM2M.totalConsumedCost, 300_000, 'Sum of topics must equal 300k (zero double-count)');
+  assert.equal(sM2M.totalUniqueWorkOrdersCost, 300_000, 'Unique WO cost must equal 300k');
+  assert.equal(sM2M.totalWorkOrdersCount, 2, 'Unique WO count must be 2, not 4');
+  const m2mExportPayload = buildProjectControlExportPayload({
+    project: { id: projA, code: 'PRJ-A', title: 'پروژه الف' },
+    summary: sM2M,
+    letterhead: dummyLetterhead,
+    scope: 'work-orders-list',
+  });
+  assert.equal(m2mExportPayload.rows.length, 2, 'Exported work-orders list must NOT duplicate multi-topic WOs');
+  console.log('[11/12] Many-to-many WO allocation (50/50 & 70/30) with zero double-counting passed.');
+
+  // [Scenario 12] Canceled WO exclusion, independent 70/60/40 progress & legacy v1/v2 WO compatibility
+  const woCanceled: typeof standaloneLedger.workOrders[0] = {
+    ...woEqual,
+    id: 'wo-canceled',
+    letterNumber: 'CANCEL-1',
+    linkedItemIds: ['topic-x'],
+    quantity: 50,
+    unitCost: 100_000, // 5,000,000 should NOT count when canceled
+    status: 'لغوشده',
+  };
+  const woLegacy = {
+    ...wos1[0],
+    id: 'wo-legacy-v1',
+    itemId: 'topic-x',
+    letterNumber: 'LEG-1',
+    quantity: 1,
+    unitCost: 50_000,
+    // intentionally no linkedItemIds, no status, no executionProgress
+  };
+  const sMix = computeProjectCostControlSummary(projA, [topicX, topicY], [woEqual, woCanceled, woLegacy]);
+  assert.equal(sMix.workOrdersByStatus?.canceled, 1);
+  assert.equal(sMix.totalUniqueWorkOrdersCost, 250_000, 'Canceled WO (5M) must be excluded from active cost');
+  assert.equal(sMix.itemMetrics.find((m) => m.item.id === 'topic-x')!.executionProgress, 60);
+  assert.equal(woEqual.executionProgress, 40);
+  assert.equal(stagesAverageProgress, 70);
+  assert.equal(sMix.itemMetrics.find((m) => m.item.id === 'topic-x')!.consumedTotalCost, 150_000);
+  console.log('[12/12] Canceled WO exclusion, independent 70/60/40 progress & legacy WO compatibility passed.');
+
+  // [Scenario 13] 10-report Reports Center catalog, comprehensive-dossier (TF-2026-21 test-only fixture) & XLSX parity
+  assert.equal(REPORT_SCOPE_META.length, 9, 'REPORT_SCOPE_META must remain 9 items for backwards compatibility');
+  assert.equal(DOSSIER_REPORTS_CATALOG.length, 10, 'DOSSIER_REPORTS_CATALOG must contain exactly 10 ordered reports');
+  assert.equal(
+    DOSSIER_REPORTS_CATALOG[0].scope,
+    'comprehensive-dossier',
+    'First report in catalog must be comprehensive-dossier'
+  );
+  assert.deepEqual(
+    DOSSIER_REPORTS_CATALOG.slice(1).map((r) => r.scope),
+    REPORT_SCOPE_META.map((r) => r.scope),
+    'Reports 2..10 must match REPORT_SCOPE_META order exactly'
+  );
+
+  // Test-only fixture matching TF-2026-21 («هاتف شهر») with 5 dynamic stages (proves no hardcoded 18 stages)
+  const tfStages: ProjectStage[] = [
+    { id: 'tf-s1', key: 's1', title: 'ابلاغ قرارداد و تجهیز کارگاه', order: 1, enabled: true, status: 'انجام‌شده', progressPercent: 100, completedDate: '2026-04-10', notes: 'تکمیل مطابق صورت‌جلسه' },
+    { id: 'tf-s2', key: 's2', title: 'طراحی محتوا و گرافیک', order: 2, enabled: true, status: 'انجام‌شده', progressPercent: 100, completedDate: '2026-05-02', notes: 'تأیید کارفرما' },
+    { id: 'tf-s3', key: 's3', title: 'تولید و چاپ اقلام فرهنگی', order: 3, enabled: true, status: 'در حال انجام', progressPercent: 60, notes: 'در مرحله کنترل کیفیت' },
+    { id: 'tf-s4', key: 's4', title: 'نصب و بهره‌برداری محیطی', order: 4, enabled: true, status: 'انجام‌نشده', progressPercent: 0 },
+    { id: 'tf-s5', key: 's5', title: 'تحویل موقت و تسویه‌حساب', order: 5, enabled: true, status: 'انجام‌نشده', progressPercent: 0 },
+  ];
+  const tfProject: Project = {
+    id: 'test-only-tf-2026-21',
+    code: 'TF-2026-21',
+    title: 'هاتف شهر',
+    type: 'فرهنگی',
+    location: 'سازمان بهشت زهرا',
+    responsibleDepartment: 'اداره گلزار شهدا',
+    client: 'سازمان بهشت زهرا (س)',
+    contractor: 'مؤسسه فرهنگی هاتف شهر',
+    contractNumber: '612/872159',
+    contractDate: '2026-03-21',
+    contractAmount: 1_500_000_000,
+    initialContractAmount: 1_500_000_000,
+    contractDuration: '۶ ماه',
+    notificationDate: '2026-04-01',
+    ceoOrderNumber: 'DC-102',
+    ceoOrderDate: '2026-03-29',
+    ceoOrderNotes: '',
+    contractAmendments: [
+      {
+        id: 'tf-am-1',
+        title: 'الحاقیه افزایش حجم تولید',
+        amendmentNumber: 'AM-01',
+        date: '2026-06-15',
+        type: 'افزایش',
+        amountChange: 250_000_000,
+        approved: true,
+        approvedDate: '2026-06-20',
+      },
+    ],
+    status: 'در حال اجرا',
+    physicalProgress: 52,
+    description: 'پرونده آزمایشی صرفاً برای اعتبارسنجی گزارش جامع پرونده.',
+    stages: tfStages,
+    createdAt: now,
+    updatedAt: now,
+    updatedByDevice: 'test-runner',
+  };
+  const tfBudget: ProjectBudget = {
+    id: 'tf-budget-1',
+    projectId: tfProject.id,
+    approvedCredit: 2_000_000_000,
+    notifiedCredit: 1_900_000_000,
+    allocatedCredit: 1_750_000_000,
+    fundedCredit: 1_500_000_000,
+    committedAmount: 1_750_000_000,
+    submittedStatementAmount: 0,
+    approvedStatementAmount: 0,
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+    updatedByDevice: 'test-runner',
+  };
+  const tfFinancialLedger = calculateProjectFinancialLedger(tfProject, tfBudget, [], [], []);
+  const tfContext = {
+    fullProject: tfProject,
+    financialLedger: tfFinancialLedger,
+    stages: tfStages,
+    actions: [] as ActionItem[],
+    documents: [] as DocumentItem[],
+    statements: [],
+    forms: [],
+    relations: [] as ProjectRelation[],
+    allProjects: [tfProject],
+  };
+
+  const comprehensivePayload = buildProjectControlExportPayload({
+    project: {
+      id: tfProject.id,
+      code: tfProject.code,
+      title: tfProject.title,
+      type: tfProject.type,
+      status: tfProject.status,
+      location: tfProject.location,
+      responsibleDepartment: tfProject.responsibleDepartment,
+      contractor: tfProject.contractor,
+    },
+    summary: sM2M,
+    letterhead: dummyLetterhead,
+    scope: 'comprehensive-dossier',
+    context: tfContext,
+  });
+  assert.deepEqual(
+    comprehensivePayload.headers,
+    ['ردیف', 'مرحله اجرایی', 'وضعیت', 'درصد پیشرفت', 'تاریخ اتمام', 'توضیحات'],
+    'Comprehensive dossier stage table must have exact 6 required headers'
+  );
+  assert.equal(comprehensivePayload.rows.length, 5, 'Stage rows must be dynamic (5 stages, never hardcoded 18)');
+  assert.equal(
+    comprehensivePayload.summaryRows.find((r) => r.label === 'شماره و تاریخ قرارداد')?.value.includes('612/872159'),
+    true,
+    'Comprehensive dossier must include real contract number 612/872159'
+  );
+  assert.equal(
+    comprehensivePayload.summaryRows.find((r) => r.label === 'مبلغ اصلاح‌شده قرارداد')?.value,
+    formatRialFaSigned(tfFinancialLedger.contractSummary.modifiedContractAmount),
+    'Modified contract amount must come directly from authoritative financialLedger (1.75B)'
+  );
+  assert.equal(
+    comprehensivePayload.summaryRows.find((r) => r.label === 'مبلغ اولیه قرارداد')?.value,
+    formatRialFaSigned(1_500_000_000),
+    'Initial contract amount must match fixture without recomputation'
+  );
+
+  // Verify multi-sheet XLSX generation for comprehensive-dossier
+  const tfMeta = {
+    id: tfProject.id,
+    code: tfProject.code,
+    title: tfProject.title,
+    type: tfProject.type,
+    status: tfProject.status,
+    location: tfProject.location,
+    responsibleDepartment: tfProject.responsibleDepartment,
+    contractor: tfProject.contractor,
+  };
+  const compWbRaw = buildCostControlExcelWorkbook(tfMeta, sM2M, 'comprehensive-dossier', null, tfContext);
+  const compXlsxBuf = XLSX.write(compWbRaw, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
+  const compWb = XLSX.read(compXlsxBuf, { type: 'buffer' });
+  assert.equal(compWb.SheetNames.includes('مشخصات و مراحل'), true, 'XLSX must include مشخصات و مراحل sheet');
+  assert.equal(
+    compWb.SheetNames.includes('الحاقیه‌های قرارداد'),
+    true,
+    'XLSX must include الحاقیه‌های قرارداد sheet when amendments exist'
+  );
+
+  // Verify ALL 10 catalog scopes produce distinct valid payloads & non-empty XLSX buffers
+  const seenTitles = new Set<string>();
+  for (const entry of DOSSIER_REPORTS_CATALOG) {
+    const p = buildProjectControlExportPayload({
+      project: tfMeta,
+      summary: sM2M,
+      letterhead: dummyLetterhead,
+      scope: entry.scope,
+      context: tfContext,
+    });
+    assert.ok(p.title && p.headers.length > 0 && p.rows.length > 0, `Payload invalid for scope ${entry.scope}`);
+    assert.equal(seenTitles.has(p.title), false, `Duplicate payload title detected for scope ${entry.scope}`);
+    seenTitles.add(p.title);
+
+    const wb = buildCostControlExcelWorkbook(tfMeta, sM2M, entry.scope, null, tfContext);
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
+    assert.ok(buf.byteLength > 1000, `XLSX buffer too small/empty for scope ${entry.scope}`);
+  }
+  console.log('[13/13] 10-report catalog, comprehensive-dossier TF-2026-21 parity & all-10 XLSX exports passed.');
+
   // Clean teardown
   await deleteProjectCostControlLedger(projA);
   await deleteProjectCostControlLedger(projB);
   await deleteProjectCostControlLedger('legacy-proj');
   await deleteProjectRelation(rel.id);
-  console.log('[9/9] Heterogeneous-unit XLSX guard, v1->v2 migration & cleanup passed.');
-  console.log('ALL INTEGRATED PROJECT CONTROL VERIFICATION CHECKS PASSED (9/9).');
+  console.log('[9/13] Heterogeneous-unit XLSX guard, v1->v2 migration & cleanup passed.');
+  console.log('ALL INTEGRATED PROJECT CONTROL VERIFICATION CHECKS PASSED (13/13).');
 }
 
 run().catch((err) => {

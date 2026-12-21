@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ClipboardList,
   Download,
   Edit2,
   Eye,
@@ -11,10 +12,14 @@ import {
   FileText,
   History,
   Image as ImageIcon,
+  Layers,
+  LayoutDashboard,
   Link2,
+  ListChecks,
   Paperclip,
   Plus,
   RefreshCw,
+  ScrollText,
   Search,
   Trash2,
   Upload,
@@ -55,7 +60,22 @@ import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectImageUploader } from './ProjectImageUploader';
 import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
 import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
-import { ProjectControlHub, ProjectCostControlModule } from '../../modules/project-cost-control';
+import {
+  createEmptyCostControlLedger,
+  deleteProjectRelation,
+  DossierRegisterId,
+  loadProjectCostControlLedger,
+  loadProjectRelations,
+  ProjectCostControlLedger,
+  ProjectOverviewDashboard,
+  ProjectRelation,
+  ProjectRelationsPanel,
+  ProjectReportsCenter,
+  saveProjectCostControlLedger,
+  saveProjectRelation,
+  TopicsRegister,
+  WorkOrdersRegister,
+} from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { exportToExcelXlsx, exportToPdfFile, exportToWordDocx } from '../../utils/exportEngine';
@@ -65,10 +85,6 @@ import { getNeutralProjectImage } from '../../utils/officialAssets';
 import { JalaliDateInput } from '../common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../common/FormattedNumberInput';
 import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
-import {
-  UnifiedExportMenuItem,
-  UnifiedReportExportMenu,
-} from '../common/UnifiedReportExportMenu';
 import { CollapsibleSection } from '../common/CollapsibleSection';
 import { canPreviewAttachment } from '../../utils/attachmentPreview';
 
@@ -117,21 +133,133 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     [store.projectImages, projectId]
   );
 
-  const [tab, setTab] = useState<ProjectDetailTab>(activeTab ?? 'overview');
+  type PrimaryDossierSection = 'manage' | 'reports' | 'details';
+
+  const mapLegacyTabToSectionAndRegister = (
+    incoming?: ProjectDetailTab
+  ): { section: PrimaryDossierSection; register: DossierRegisterId; legacyTab: ProjectDetailTab } => {
+    switch (incoming) {
+      case 'stages':
+        return { section: 'manage', register: 'stages', legacyTab: 'stages' };
+      case 'cost-control':
+        return { section: 'manage', register: 'work-orders', legacyTab: 'cost-control' };
+      case 'contracts':
+        return { section: 'manage', register: 'contracts', legacyTab: 'contracts' };
+      case 'minutes':
+        return { section: 'manage', register: 'minutes', legacyTab: 'minutes' };
+      case 'correspondence':
+        return { section: 'manage', register: 'correspondence', legacyTab: 'correspondence' };
+      case 'attachments':
+        return { section: 'manage', register: 'correspondence', legacyTab: 'attachments' };
+      case 'actions':
+        return { section: 'manage', register: 'actions', legacyTab: 'actions' };
+      case 'control-hub':
+      case 'overview':
+      default:
+        return { section: 'manage', register: 'dashboard', legacyTab: 'control-hub' };
+    }
+  };
+
+  const initialNav = mapLegacyTabToSectionAndRegister(activeTab);
+  const [primarySection, setPrimarySection] = useState<PrimaryDossierSection>(initialNav.section);
+  const [activeRegister, setActiveRegister] = useState<DossierRegisterId>(initialNav.register);
+  const [tab, setTab] = useState<ProjectDetailTab>(initialNav.legacyTab);
   const [autoOpenStatementKey, setAutoOpenStatementKey] = useState(externalOpenStatementKey);
 
+  // Single shared source of truth for Project Control ledger & bidirectional relations
+  const [costLedger, setCostLedger] = useState<ProjectCostControlLedger>(() =>
+    createEmptyCostControlLedger(projectId)
+  );
+  const [relations, setRelations] = useState<ProjectRelation[]>([]);
+  const [costLedgerLoaded, setCostLedgerLoaded] = useState(false);
+
+  // Cross-register deep link targets (Topic Detail <-> Work Order Detail / Create)
+  const [jumpTopicId, setJumpTopicId] = useState<string | null>(null);
+  const [jumpWoId, setJumpWoId] = useState<string | null>(null);
+  const [jumpCreateWoTopicId, setJumpCreateWoTopicId] = useState<string | null>(null);
+
   useEffect(() => {
-    setTab(activeTab ?? 'overview');
+    let active = true;
+    setCostLedgerLoaded(false);
+    void Promise.all([
+      loadProjectCostControlLedger(projectId),
+      loadProjectRelations(projectId),
+    ]).then(([loadedLedger, loadedRelations]) => {
+      if (!active) return;
+      setCostLedger(loadedLedger);
+      setRelations(loadedRelations);
+      setCostLedgerLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [projectId]);
+
+  const handleSaveCostLedger = async (next: ProjectCostControlLedger) => {
+    const saved = await saveProjectCostControlLedger(next);
+    setCostLedger(saved);
+  };
+
+  const handleSaveRelation = async (rel: ProjectRelation) => {
+    await saveProjectRelation(rel);
+    const updated = await loadProjectRelations(projectId);
+    setRelations(updated);
+  };
+
+  const handleDeleteRelation = async (relId: string) => {
+    await deleteProjectRelation(relId);
+    const updated = await loadProjectRelations(projectId);
+    setRelations(updated);
+  };
+
+  useEffect(() => {
+    const mapped = mapLegacyTabToSectionAndRegister(activeTab);
+    setPrimarySection(mapped.section);
+    setActiveRegister(mapped.register);
+    setTab(mapped.legacyTab);
   }, [activeTab, projectId]);
 
   useEffect(() => {
     if (externalOpenStatementKey > 0) {
+      setPrimarySection('manage');
+      setActiveRegister('minutes');
       setTab('minutes');
       setAutoOpenStatementKey(externalOpenStatementKey);
     }
   }, [externalOpenStatementKey]);
 
+  const handleSelectRegister = (next: DossierRegisterId, docMode?: 'letters' | 'attachments') => {
+    setPrimarySection('manage');
+    setActiveRegister(next);
+    if (next === 'correspondence') {
+      const legacy: ProjectDetailTab = docMode === 'attachments' ? 'attachments' : 'correspondence';
+      setTab(legacy);
+      onTabChange?.(legacy);
+    } else if (next === 'stages') {
+      setTab('stages');
+      onTabChange?.('stages');
+    } else if (next === 'contracts') {
+      setTab('contracts');
+      onTabChange?.('contracts');
+    } else if (next === 'minutes') {
+      setTab('minutes');
+      onTabChange?.('minutes');
+    } else if (next === 'actions') {
+      setTab('actions');
+      onTabChange?.('actions');
+    } else if (next === 'work-orders') {
+      setTab('cost-control');
+      onTabChange?.('cost-control');
+    } else {
+      setTab('control-hub');
+      onTabChange?.('control-hub');
+    }
+  };
+
   const handleSelectTab = (next: ProjectDetailTab) => {
+    const mapped = mapLegacyTabToSectionAndRegister(next);
+    setPrimarySection(mapped.section);
+    setActiveRegister(mapped.register);
     setTab(next);
     onTabChange?.(next);
   };
@@ -780,35 +908,64 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     ['نامه وارده', 'نامه صادره', 'مکاتبه داخلی', 'پیوست'].includes(d.category)
   ).length;
 
-  const primaryTabs: Array<{
-    key: ProjectDetailTab;
-    matchTabs: ProjectDetailTab[];
+  const dossierRegisters: Array<{
+    id: DossierRegisterId;
     label: string;
+    count?: number;
+    icon: React.ReactNode;
   }> = [
     {
-      key: 'overview',
-      matchTabs: ['overview'],
-      label: 'مشخصات و تصویر',
+      id: 'dashboard',
+      label: 'داشبورد و وضعیت کلی',
+      icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />,
     },
     {
-      key: 'control-hub',
-      matchTabs: ['control-hub', 'stages', 'actions', 'cost-control'],
-      label: `کنترل پروژه و مراحل (${toPersianDigits(projectActions.length)})`,
+      id: 'stages',
+      label: 'مراحل اجرایی ۱۸گانه',
+      count: project.stages.length,
+      icon: <Layers className="h-3.5 w-3.5 shrink-0" />,
     },
     {
-      key: 'contracts',
-      matchTabs: ['contracts'],
-      label: `قرارداد و الحاقیه‌ها (${toPersianDigits((project.contractAmendments ?? []).length)})`,
+      id: 'topics',
+      label: 'موضوعات و فعالیت‌ها',
+      count: costLedger.items.filter((i) => !i.archived).length,
+      icon: <ListChecks className="h-3.5 w-3.5 shrink-0" />,
     },
     {
-      key: 'minutes',
-      matchTabs: ['minutes'],
-      label: `صورت‌وضعیت و صورت‌جلسات (${toPersianDigits(projectStatements.length + projectForms.length)})`,
+      id: 'work-orders',
+      label: 'دستورکارها',
+      count: costLedger.workOrders.length,
+      icon: <ClipboardList className="h-3.5 w-3.5 shrink-0" />,
     },
     {
-      key: 'correspondence',
-      matchTabs: ['correspondence', 'attachments'],
-      label: `مکاتبات و پیوست‌ها (${toPersianDigits(correspondenceDocsCount + projectAttachments.length)})`,
+      id: 'contracts',
+      label: 'قراردادها و الحاقیه‌ها',
+      count: (project.contractAmendments ?? []).length,
+      icon: <ScrollText className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'minutes',
+      label: 'صورت‌وضعیت‌ها و صورت‌جلسات',
+      count: projectStatements.length + projectForms.length,
+      icon: <Wallet className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'correspondence',
+      label: 'مکاتبات و پیوست‌ها',
+      count: correspondenceDocsCount + projectAttachments.length,
+      icon: <Paperclip className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'actions',
+      label: 'اقدامات و پیگیری‌ها',
+      count: projectActions.length,
+      icon: <Check className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'relations',
+      label: 'پروژه‌های مرتبط',
+      count: relations.length,
+      icon: <Link2 className="h-3.5 w-3.5 shrink-0" />,
     },
   ];
 
@@ -1023,107 +1180,29 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <UnifiedReportExportMenu
-              label="اقدامات مستقیم پرونده"
-              variant="primary"
-              size="sm"
-              align="left"
-              menuTitle="ثبت سریع در این پرونده پروژه"
-              triggerIcon={<Plus className="w-4 h-4 shrink-0" />}
-              items={
-                [
-                  {
-                    id: 'new-statement',
-                    label: 'تهیه صورت‌وضعیت',
-                    description: 'ثبت صورت‌وضعیت جدید برای این پروژه',
-                    icon: <Plus className="h-3.5 w-3.5" />,
-                    tone: 'primary',
-                    onClick: () => {
-                      handleSelectTab('minutes');
-                      setAutoOpenStatementKey((k) => k + 1);
-                    },
-                  },
-                  {
-                    id: 'delivery-minutes-form',
-                    label: 'فرم تحویل خدمات و کالا (FRM-TF-02)',
-                    description: 'تکمیل فرم رسمی صورت‌جلسه تحویل پروژه',
-                    icon: <FileText className="h-3.5 w-3.5" />,
-                    onClick: () =>
-                      onNavigate('documents', {
-                        subTab: 'forms',
-                        formTemplateId: 'ref_form_delivery_minutes',
-                        formProjectId: project.id,
-                        openFormNew: true,
-                        mode: 'drill',
-                      }),
-                  },
-                  {
-                    id: 'quick-doc',
-                    label: 'ثبت نامه / صورت‌جلسه / سند',
-                    description: 'افزودن مکاتبه یا مدرک با پیوست فایل',
-                    icon: <FilePlus2 className="h-3.5 w-3.5" />,
-                    onClick: () => openQuickDocModal('نامه صادره'),
-                  },
-                  {
-                    id: 'quick-action',
-                    label: 'ثبت اقدام / گزارش بازدید',
-                    description: 'درج اقدام پیگیری یا گزارش بازدید میدانی',
-                    icon: <Plus className="h-3.5 w-3.5" />,
-                    tone: 'success',
-                    onClick: () => setQuickActionOpen(true),
-                  },
-                  {
-                    id: 'project-budget',
-                    label: 'مشاهده بودجه و اعتبارات',
-                    description: 'ورود به بخش بودجه و سوابق پرداخت',
-                    icon: <Wallet className="h-3.5 w-3.5" />,
-                    onClick: () => onNavigate('budget', { mode: 'drill' }),
-                  },
-                ] as UnifiedExportMenuItem[]
-              }
-            />
-
-            <UnifiedReportExportMenu
-              label="خروجی پرونده (Word / Excel / PDF)"
-              variant="secondary"
-              size="sm"
-              align="left"
-              menuTitle="دریافت گزارش پرونده پروژه"
-              items={[
-                {
-                  id: 'project-word',
-                  label: 'خروجی Word (.docx)',
-                  description: 'فایل قابل ویرایش راست‌چین با فونت رسمی',
-                  icon: <FileText className="h-3.5 w-3.5" />,
-                  tone: 'primary',
-                  onClick: () => void exportSingleProject('word'),
-                },
-                {
-                  id: 'project-excel',
-                  label: 'خروجی Excel (.xlsx)',
-                  description: 'جدول ساختاریافته مشخصات و مراحل اجرایی پروژه',
-                  icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
-                  tone: 'success',
-                  onClick: () => void exportSingleProject('excel'),
-                },
-                {
-                  id: 'project-pdf',
-                  label: 'خروجی PDF (.pdf)',
-                  description: 'فایل رسمی PDF پرونده پروژه با سربرگ سازمانی',
-                  icon: <FileDown className="h-3.5 w-3.5" />,
-                  tone: 'primary',
-                  onClick: () => void exportSingleProject('pdf'),
-                },
-              ]}
-            />
-
             <button
               type="button"
-              onClick={() => setEditingProject(true)}
+              onClick={() => handleSelectRegister('work-orders')}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#243B5A] px-3.5 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer whitespace-nowrap"
+            >
+              <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+              <span>دفتر دستورکارها ({toPersianDigits(costLedger.workOrders.length)})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrimarySection('reports')}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 text-xs font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] cursor-pointer whitespace-nowrap"
+            >
+              <FileDown className="h-3.5 w-3.5 shrink-0" />
+              <span>گزارش‌ها</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrimarySection('details')}
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#1D3250] hover:border-[#B99A62] hover:bg-[#FAF8F3] cursor-pointer whitespace-nowrap"
             >
               <Edit2 className="h-3.5 w-3.5 shrink-0" />
-              <span>ویرایش پرونده</span>
+              <span>ویرایش و مشخصات</span>
             </button>
           </div>
         </div>
@@ -1152,7 +1231,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && dossierSearch) setDossierSearch('');
               }}
-              placeholder="جست‌وجوی بلادرنگ کلمه‌به‌کلمه در کل این پرونده (مراحل، اقدامات، الحاقیه‌ها، صورت‌وضعیت‌ها، فرم‌ها، شماره نامه‌ها، اشخاص و پیوست‌ها)..."
+              placeholder="جست‌وجوی بلادرنگ کلمه‌به‌کلمه در کل پرونده (مراحل، موضوعات، دستورکارها، اقدامات، الحاقیه‌ها، صورت‌وضعیت‌ها، مکاتبات و پیوست‌ها)..."
               aria-label="جست‌وجوی بلادرنگ در پرونده پروژه"
               className="h-9 w-full rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] pr-9 pl-9 text-xs text-[#263448] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
             />
@@ -1173,34 +1252,35 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               <span className="font-semibold text-[#1D3250] ml-1">نتایج بلادرنگ در این پرونده:</span>
               {(
                 [
-                  { target: 'stages' as ProjectDetailTab, label: 'مراحل', count: filteredStages.length },
-                  { target: 'actions' as ProjectDetailTab, label: 'اقدامات', count: filteredActions.length },
+                  { target: 'stages' as DossierRegisterId, label: 'مراحل', count: filteredStages.length },
+                  { target: 'actions' as DossierRegisterId, label: 'اقدامات', count: filteredActions.length },
                   {
-                    target: 'contracts' as ProjectDetailTab,
+                    target: 'contracts' as DossierRegisterId,
                     label: 'قرارداد و الحاقیه',
                     count: filteredAmendments.length + contractDocsMatchingCount,
                   },
                   {
-                    target: 'minutes' as ProjectDetailTab,
+                    target: 'minutes' as DossierRegisterId,
                     label: 'صورت‌وضعیت و فرم‌ها',
                     count: filteredStatementsCount + filteredForms.length + minutesDocsMatchingCount,
                   },
                   {
-                    target: 'correspondence' as ProjectDetailTab,
+                    target: 'correspondence' as DossierRegisterId,
                     label: 'مکاتبات',
                     count: correspondenceMatchingCount,
                   },
                   {
-                    target: 'attachments' as ProjectDetailTab,
+                    target: 'correspondence' as DossierRegisterId,
                     label: 'پیوست‌ها',
                     count: filteredAttachments.length,
+                    docMode: 'attachments' as const,
                   },
                 ]
               ).map((chip) => (
                 <button
-                  key={chip.target}
+                  key={chip.label}
                   type="button"
-                  onClick={() => handleSelectTab(chip.target)}
+                  onClick={() => handleSelectRegister(chip.target, chip.docMode)}
                   className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 transition-colors cursor-pointer ${
                     chip.count > 0
                       ? 'border-[#243B5A] bg-[#FFFFFF] font-semibold text-[#1D3250] hover:bg-[#E5EBF2]'
@@ -1215,31 +1295,101 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           )}
         </div>
 
-        {/* Organized 5-Group Primary Dossier Tabs */}
-        <div className="grid grid-cols-2 gap-1.5 border-t border-[#E8E5DE] pt-3 sm:grid-cols-3 lg:grid-cols-5">
-          {primaryTabs.map((t) => {
-            const isActive = t.matchTabs.includes(tab);
+        {/* Clean 3 Primary Sections Bar */}
+        <div className="grid grid-cols-1 gap-2 border-t border-[#E8E5DE] pt-3 sm:grid-cols-3">
+          {(
+            [
+              {
+                key: 'manage' as PrimaryDossierSection,
+                label: 'مدیریت پروژه',
+                sub: 'داشبورد و ۹ دفتر تخصصی مستقل',
+              },
+              {
+                key: 'reports' as PrimaryDossierSection,
+                label: 'گزارش‌ها و خروجی پرونده',
+                sub: 'مشاهده و بررسی ۱۰ گزارش پرونده',
+              },
+              {
+                key: 'details' as PrimaryDossierSection,
+                label: 'ویرایش و مشخصات پرونده',
+                sub: 'اطلاعات پایه، تصویر، گالری و دفتر کل مالی',
+              },
+            ]
+          ).map((sec) => {
+            const isActive = primarySection === sec.key;
             return (
               <button
-                key={t.key}
+                key={sec.key}
                 type="button"
-                onClick={() => handleSelectTab(t.key)}
-                className={`inline-flex h-9 items-center justify-center rounded-xl px-3 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                onClick={() => setPrimarySection(sec.key)}
+                className={`flex flex-col items-start rounded-xl px-4 py-2.5 text-right transition-colors cursor-pointer ${
                   isActive
-                    ? 'border border-[#243B5A] bg-[#E5EBF2] text-[#243B5A] shadow-[0_1px_2px_rgba(29,50,80,0.06)]'
-                    : 'border border-[#ECE7DC] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#F2EEE6] hover:text-[#263448]'
+                    ? 'border border-[#243B5A] bg-[#243B5A] text-white shadow-xs'
+                    : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#263448] hover:bg-[#F2EEE6]'
                 }`}
               >
-                {t.label}
+                <span className="text-xs font-bold">{sec.label}</span>
+                <span
+                  className={`mt-0.5 text-[11px] ${
+                    isActive ? 'text-white/80' : 'text-[#64707D]'
+                  }`}
+                >
+                  {sec.sub}
+                </span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Tab Content */}
-      <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
-        {tab === 'overview' && (
+      {/* SECTION 2: IN-APP REPORT VIEWER & EXPORT CENTER (10 REPORTS) */}
+      {primarySection === 'reports' && (
+        <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
+          {!costLedgerLoaded ? (
+            <div className="py-10 text-center text-xs text-[#64707D]">
+              در حال بارگذاری اطلاعات پرونده برای تهیه گزارش‌ها...
+            </div>
+          ) : (
+            <ProjectReportsCenter
+              project={project}
+              allProjects={store.projects}
+              ledger={costLedger}
+              budget={budget}
+              financialLedger={ledger}
+              projectStatements={projectStatements}
+              projectForms={projectForms}
+              projectPayments={payments}
+              projectEvents={projectEvents}
+              projectActions={projectActions}
+              projectDocs={projectDocs}
+              relations={relations}
+              letterhead={store.settings.letterhead}
+            />
+          )}
+        </div>
+      )}
+
+      {/* SECTION 3: EDIT & METADATA DETAILS */}
+      {primarySection === 'details' && (
+        <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8E5DE] pb-4">
+            <div>
+              <h3 className="text-base font-bold text-[#1F2933]">
+                مشخصات پایه، تصویر شاخص و دفتر کل مالی پرونده
+              </h3>
+              <p className="mt-0.5 text-xs text-[#64707D]">
+                برای ویرایش نام، کد، پیمانکار، تاریخ‌ها یا اطلاعات قرارداد از دکمه مقابل استفاده کنید.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingProject(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#243B5A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
+            >
+              <Edit2 className="h-3.5 w-3.5" />
+              ویرایش کامل مشخصات پرونده
+            </button>
+          </div>
           <div className="space-y-6">
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {[
@@ -1410,97 +1560,135 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               </div>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Sub-Switcher for Project Control, Stages & Actions Group */}
-        {(tab === 'control-hub' || tab === 'stages' || tab === 'actions' || tab === 'cost-control') && (
-          <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-[#ECE7DC] pb-3">
-            <button
-              type="button"
-              onClick={() => handleSelectTab('control-hub')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                tab === 'control-hub'
-                  ? 'border border-[#1D3250] bg-[#1D3250] text-[#FAF8F3]'
-                  : 'border border-[#CAD6E6] bg-[#EEF3F9] text-[#1D3250] hover:bg-[#E1E9F4]'
-              }`}
-            >
-              داشبورد و کنترل یکپارچه پروژه
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectTab('stages')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                tab === 'stages'
-                  ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
-                  : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#EFECE4]'
-              }`}
-            >
-              جدول مراحل اجرایی ({toPersianDigits(project.stages.length)})
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectTab('actions')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                tab === 'actions'
-                  ? 'border border-[#243B5A] bg-[#243B5A] text-[#FAF8F3]'
-                  : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#5B6573] hover:bg-[#EFECE4]'
-              }`}
-            >
-              اقدامات و پیگیری‌ها ({toPersianDigits(projectActions.length)})
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectTab('cost-control')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                tab === 'cost-control'
-                  ? 'border border-[#2D6A4F] bg-[#2D6A4F] text-[#FAF8F3]'
-                  : 'border border-[#C6D5C4] bg-[#EEF6F1] text-[#1E4D38] hover:bg-[#E1EEE6]'
-              }`}
-            >
-              کنترل مصرف و هزینه
-            </button>
+      {/* SECTION 1: PROJECT MANAGEMENT WITH 9 FLAT INDEPENDENT REGISTERS */}
+      {primarySection === 'manage' && (
+        <div className="space-y-4">
+          {/* Flat 9-Register Navigation Bar (Zero Nested Sub-Switchers) */}
+          <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-3">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9">
+              {dossierRegisters.map((reg) => {
+                const isActive = activeRegister === reg.id;
+                return (
+                  <button
+                    key={reg.id}
+                    type="button"
+                    onClick={() => handleSelectRegister(reg.id)}
+                    className={`flex flex-col items-start justify-center gap-1 rounded-xl border px-2.5 py-2 text-right transition-colors cursor-pointer ${
+                      isActive
+                        ? 'border-[#243B5A] bg-[#EEF3F9] text-[#1D3250] font-bold shadow-[0_1px_2px_rgba(29,50,80,0.06)]'
+                        : 'border-[#ECE7DC] bg-[#FAF8F3] text-[#526071] hover:bg-[#F2EEE6] hover:text-[#1F2933]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1">
+                      {reg.icon}
+                      {typeof reg.count === 'number' && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                            isActive
+                              ? 'bg-[#243B5A] text-white'
+                              : 'bg-[#E8E2D7] text-[#425264]'
+                          }`}
+                        >
+                          {toPersianDigits(reg.count)}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] leading-4">{reg.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        )}
 
-        {tab === 'control-hub' && (
-          <ProjectControlHub
-            project={project}
-            allProjects={store.projects}
-            budget={budget}
-            payments={payments}
-            statements={projectStatements}
-            financialEvents={projectEvents}
-            projectActions={projectActions}
-            projectDocs={projectDocs}
-            letterhead={store.settings.letterhead}
-            searchQuery={activeDossierQuery}
-            onOpenStagesEditor={() => handleSelectTab('stages')}
-            onOpenActionsTab={() => handleSelectTab('actions')}
-            onOpenProject={(pid) => onNavigate('project-detail', { projectId: pid })}
-          />
-        )}
+          <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
+            {!costLedgerLoaded &&
+              (activeRegister === 'dashboard' ||
+                activeRegister === 'topics' ||
+                activeRegister === 'work-orders') && (
+                <div className="py-10 text-center text-xs text-[#64707D]">
+                  در حال بارگذاری اطلاعات کنترل پروژه...
+                </div>
+              )}
 
-        {tab === 'cost-control' && (
-          <ProjectCostControlModule
-            project={{
-              id: project.id,
-              code: project.code,
-              title: project.title,
-              type: project.type,
-              status: project.status,
-              location: project.location,
-              contractor: project.contractor,
-              supervisorName: project.supervisorName,
-              responsibleDepartment: project.responsibleDepartment,
-            }}
-            letterhead={store.settings.letterhead}
-            searchQuery={activeDossierQuery}
-            projectStages={project.stages}
-            projectDocuments={projectDocs}
-            projectActions={projectActions}
-            projectAmendments={project.contractAmendments ?? []}
-          />
-        )}
+            {costLedgerLoaded && activeRegister === 'dashboard' && (
+              <ProjectOverviewDashboard
+                project={project}
+                ledger={costLedger}
+                budget={budget}
+                projectStatements={projectStatements}
+                projectPayments={payments}
+                projectEvents={projectEvents}
+                projectActions={projectActions}
+                projectDocs={projectDocs}
+                relations={relations}
+                onJumpRegister={(reg) => handleSelectRegister(reg)}
+                onJumpExports={() => setPrimarySection('reports')}
+              />
+            )}
+
+            {costLedgerLoaded && activeRegister === 'topics' && (
+              <TopicsRegister
+                project={project}
+                ledger={costLedger}
+                projectDocs={projectDocs}
+                projectAttachments={projectAttachments}
+                letterhead={store.settings.letterhead}
+                globalSearchQuery={activeDossierQuery}
+                initialSelectedTopicId={jumpTopicId}
+                onClearInitialTopicId={() => setJumpTopicId(null)}
+                onSaveLedger={handleSaveCostLedger}
+                onOpenWorkOrderDetail={(woId) => {
+                  setJumpWoId(woId);
+                  handleSelectRegister('work-orders');
+                }}
+                onCreateWorkOrderForTopic={(topicId) => {
+                  setJumpCreateWoTopicId(topicId);
+                  handleSelectRegister('work-orders');
+                }}
+                onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+              />
+            )}
+
+            {costLedgerLoaded && activeRegister === 'work-orders' && (
+              <WorkOrdersRegister
+                project={project}
+                ledger={costLedger}
+                projectDocs={projectDocs}
+                projectAttachments={projectAttachments}
+                projectStatements={projectStatements}
+                projectPayments={payments}
+                letterhead={store.settings.letterhead}
+                globalSearchQuery={activeDossierQuery}
+                initialSelectedWorkOrderId={jumpWoId}
+                initialCreateForTopicId={jumpCreateWoTopicId}
+                onClearInitialTarget={() => {
+                  setJumpWoId(null);
+                  setJumpCreateWoTopicId(null);
+                }}
+                onSaveLedger={handleSaveCostLedger}
+                onOpenTopicsRegister={() => handleSelectRegister('topics')}
+                onOpenTopicDetail={(topicId) => {
+                  setJumpTopicId(topicId);
+                  handleSelectRegister('topics');
+                }}
+                onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+              />
+            )}
+
+            {activeRegister === 'relations' && (
+              <ProjectRelationsPanel
+                project={project}
+                allProjects={store.projects}
+                projectDocs={projectDocs}
+                relations={relations}
+                onSaveRelation={handleSaveRelation}
+                onDeleteRelation={handleDeleteRelation}
+                onOpenProject={(pid) => onNavigate('project-detail', { projectId: pid })}
+              />
+            )}
 
         {/* Sub-Switcher for Correspondence & Attachments Group */}
         {(tab === 'correspondence' || tab === 'attachments') && (
@@ -2436,7 +2624,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             )}
           </div>
         )}
-      </div>
+          </div>
+        </div>
+      )}
 
       {editingProject && (
         <ProjectFormModal

@@ -2,10 +2,13 @@ import * as XLSX from 'xlsx';
 import {
   ActionItem,
   DocumentItem,
+  FormSubmission,
   LetterheadConfig,
+  ProgressStatement,
   Project,
   ProjectStage,
 } from '../../types';
+import { ProjectFinancialLedger } from '../../utils/financialLedger';
 import {
   exportToPdfFile,
   exportToWordDocx,
@@ -39,11 +42,15 @@ import {
 } from './types';
 
 export interface ProjectControlExportContext {
+  fullProject?: Project;
   financial?: IntegratedFinancialBreakdown;
+  financialLedger?: ProjectFinancialLedger;
   stages?: ProjectStage[];
   stageControls?: StageExtendedControl[];
   actions?: ActionItem[];
   documents?: DocumentItem[];
+  statements?: ProgressStatement[];
+  forms?: FormSubmission[];
   relations?: ProjectRelation[];
   allProjects?: Project[];
   entityLinks?: ProjectControlEntityLink[];
@@ -109,6 +116,21 @@ export const REPORT_SCOPE_META: Array<{
     desc: 'ارتباطات دوطرفه با سایر پروژه‌ها بدون ادغام داده یا دوباره‌شماری مالی.',
     slug: 'ارتباط-با-سایر-پروژهها',
   },
+];
+
+export const DOSSIER_REPORTS_CATALOG: Array<{
+  scope: CostControlExportScope;
+  title: string;
+  desc: string;
+  slug: string;
+}> = [
+  {
+    scope: 'comprehensive-dossier',
+    title: 'گزارش جامع پرونده پروژه',
+    desc: 'مشخصات پایه، عوامل اجرایی، قرارداد و الحاقیه‌ها، دفتر کل مالی، مراحل اجرایی، موضوعات، دستورکارها، صورت‌وضعیت‌ها، مکاتبات و اقدامات.',
+    slug: 'گزارش-جامع-پرونده',
+  },
+  ...REPORT_SCOPE_META,
 ];
 
 function makeUniqueSheetName(raw: string, used: Set<string>, fallbackIndex: number): string {
@@ -487,6 +509,84 @@ export function buildProjectControlExportPayload(options: {
     return buildSummaryTablePayload(project, summary, letterhead, scope);
   }
 
+  if (scope === 'comprehensive-dossier') {
+    const fp = context?.fullProject;
+    const finL = context?.financialLedger;
+    const realStages = fp?.stages ?? stages;
+    const amendments = fp?.contractAmendments ?? [];
+    const forms = context?.forms ?? [];
+    const uniqueWos = summary.allComputedWorkOrders ?? [];
+    const summaryRows: Array<{ label: string; value: string }> = [
+      { label: 'کد پروژه', value: project.code },
+      { label: 'عنوان پروژه', value: project.title },
+      { label: 'نوع و وضعیت', value: `${fp?.type || project.type || '—'} — ${fp?.status || project.status || '—'}` },
+      { label: 'محل اجرا', value: fp?.location || project.location || '—' },
+      { label: 'معاونت / حوزه متولی', value: fp?.responsibleDepartment || project.responsibleDepartment || '—' },
+      { label: 'کارفرما / واحدهای مرتبط', value: `${fp?.client || '—'}${fp?.relatedUnits ? ` (${fp.relatedUnits})` : ''}` },
+      { label: 'پیمانکار / نماینده', value: `${fp?.contractor || project.contractor || '—'}${fp?.contractorRepName ? ` · نماینده: ${fp.contractorRepName}` : ''}` },
+      { label: 'ناظر / مشاور / مسئول پیگیری', value: `${fp?.supervisorName || project.supervisorName || '—'} / ${fp?.consultantName || '—'} / ${fp?.followUpOwner || '—'}` },
+      { label: 'شماره و تاریخ قرارداد', value: `${fp?.contractNumber || '—'}${fp?.contractDate ? ` · ${formatJalaliDate(fp.contractDate)}` : ''}` },
+      { label: 'مدت و تاریخ ابلاغ قرارداد', value: `${fp?.contractDuration || '—'}${fp?.notificationDate ? ` · ابلاغ ${formatJalaliDate(fp.notificationDate)}` : ''}` },
+      {
+        label: 'دستور ابلاغ مدیرعامل',
+        value: fp?.ceoOrderNumber
+          ? `${fp.ceoOrderNumber}${fp.ceoOrderDate ? ` (${formatJalaliDate(fp.ceoOrderDate)})` : ''}`
+          : '—',
+      },
+    ];
+    if (finL) {
+      summaryRows.push(
+        { label: 'مبلغ اولیه قرارداد', value: formatRialFaSigned(finL.contractSummary.initialContractAmount) },
+        { label: 'جمع الحاقیه‌های مصوب', value: formatRialFaSigned(finL.contractSummary.approvedAmendmentsAmount) },
+        { label: 'مبلغ اصلاح‌شده قرارداد', value: formatRialFaSigned(finL.contractSummary.modifiedContractAmount) },
+        { label: 'سقف مجاز قرارداد', value: formatRialFaSigned(finL.contractSummary.authorizedCeilingAmount) },
+        { label: 'اعتبار مصوب / تخصیص‌یافته', value: `${formatRialFaSigned(finL.approvedCredit)} / ${formatRialFaSigned(finL.allocatedCredit)}` },
+        { label: 'صورت‌وضعیت تأییدشده', value: formatRialFaSigned(finL.approvedPayableTotal) },
+        { label: 'پرداخت قطعی با سند', value: formatRialFaSigned(finL.confirmedPaidTotal) },
+        { label: 'مانده طلب قطعی پیمانکار', value: formatRialFaSigned(finL.confirmedContractorPayableBalance) },
+        { label: 'مانده اعتبار قابل استفاده', value: formatRialFaSigned(finL.usableRemainingCredit) }
+      );
+    }
+    const narrative: string[] = [
+      `گزارش جامع پرونده پروژه «${project.title}» (کد ${project.code}) بر پایه اطلاعات واقعی و ثبت‌شده سامانه در تاریخ ${formatJalaliDate(todayIsoDate())} تهیه شده است.`,
+      `این پرونده شامل ${toPersianDigits(realStages.length)} مرحله اجرایی، ${toPersianDigits(amendments.length)} الحاقیه قرارداد، ${toPersianDigits(summary.activeItemsCount)} موضوع فعال، ${toPersianDigits(uniqueWos.length)} دستورکار یکتا، ${toPersianDigits(finL?.statementLedgers.length ?? context?.statements?.length ?? 0)} صورت‌وضعیت، ${toPersianDigits(forms.length)} فرم/صورت‌جلسه، ${toPersianDigits(docs.length)} مکاتبه و سند و ${toPersianDigits(actions.length)} اقدام و پیگیری است.`,
+    ];
+    if (finL?.unvoucheredPaymentsTotal && finL.unvoucheredPaymentsTotal > 0) {
+      narrative.push(
+        `توجه: پرداخت‌های بدون شماره سند معتبر به مبلغ ${formatRialFaSigned(finL.unvoucheredPaymentsTotal)} در جمع پرداخت قطعی منظور نشده‌اند.`
+      );
+    }
+    if (finL?.creditOverrunWarning) {
+      narrative.push('هشدار: تعهدات یا پرداخت‌های تأییدشده از سقف اعتبار مصوب/تخصیص فراتر رفته است.');
+    }
+    const notesParts: string[] = [];
+    if (fp?.description) notesParts.push(fp.description);
+    notesParts.push('مبالغ به ریال و تاریخ‌ها به تقویم شمسی درج شده‌اند. ارقام مالی مستقیماً از دفتر کل مالی پرونده خوانده شده و بدون دوباره‌شماری ارائه گردیده‌اند.');
+
+    return {
+      title: `گزارش جامع پرونده پروژه — ${project.title}`,
+      subtitle: `کد پروژه: ${project.code}${fp?.type ? ` · ${fp.type}` : ''}${fp?.status ? ` (${fp.status})` : ''}`,
+      documentNumber: project.code,
+      date: todayIsoDate(),
+      letterhead: { ...letterhead, showDateAndNumber: true },
+      narrativeParagraphs: narrative,
+      summaryRows,
+      headers: ['ردیف', 'مرحله اجرایی', 'وضعیت', 'درصد پیشرفت', 'تاریخ اتمام', 'توضیحات'],
+      rows:
+        realStages.length > 0
+          ? realStages.map((s, idx) => [
+              toPersianDigits(idx + 1),
+              s.enabled === false ? `${s.title} (غیرفعال)` : s.title,
+              s.status,
+              s.progressPercent !== undefined ? `${toPersianDigits(s.progressPercent)}٪` : '—',
+              s.completedDate ? formatJalaliDate(s.completedDate) : '—',
+              s.notes || '—',
+            ])
+          : [['—', 'مرحله‌ای برای این پرونده ثبت نشده است', '—', '—', '—', '—']],
+      notes: notesParts.join(' | '),
+    };
+  }
+
   if (scope === 'executive-integrated') {
     const delayedStages = stages.filter((s) => (s.delayDays ?? 0) > 0).length;
     const avgStageProgress =
@@ -683,22 +783,39 @@ export function buildProjectControlExportPayload(options: {
   }
 
   if (scope === 'work-orders-list') {
-    const allRows: string[][] = [];
-    for (const m of summary.itemMetrics) {
-      for (const wo of m.workOrders) {
-        allRows.push([
-          m.item.title,
-          wo.letterNumber || '—',
-          formatJalaliDate(wo.orderDate),
-          `${formatNumberFaSigned(wo.quantity, 2)} ${m.unitLabel}`,
-          formatNumberFaSigned(Math.round(wo.unitCost), 0),
-          formatNumberFaSigned(Math.round(wo.totalCost), 0),
-          (wo.linkedStageId && stageTitleMap.get(wo.linkedStageId)) || '—',
-          (wo.linkedDocumentId && docLabelMap.get(wo.linkedDocumentId)) || '—',
-          wo.occasion || '—',
-        ]);
-      }
-    }
+    const topicTitleMap = new Map(summary.itemMetrics.map((m) => [m.item.id, m.item.title]));
+    const uniqueWos =
+      summary.allComputedWorkOrders ??
+      summary.itemMetrics.flatMap((m) => m.workOrders);
+    const allRows: string[][] = uniqueWos.map((wo) => {
+      const linkedIds = Array.from(
+        new Set([...(wo.linkedItemIds ?? []), ...(wo.itemId ? [wo.itemId] : [])].filter(Boolean))
+      );
+      const topicLabels = linkedIds
+        .map((id) => topicTitleMap.get(id))
+        .filter(Boolean)
+        .join('، ');
+      const stageIds = Array.from(
+        new Set([...(wo.linkedStageIds ?? []), ...(wo.linkedStageId ? [wo.linkedStageId] : [])].filter(Boolean))
+      );
+      const docIds = Array.from(
+        new Set([...(wo.linkedDocumentIds ?? []), ...(wo.linkedDocumentId ? [wo.linkedDocumentId] : [])].filter(Boolean))
+      );
+      return [
+        topicLabels || 'مستقل (بدون موضوع)',
+        wo.internalNumber ? `${wo.internalNumber} / ${wo.letterNumber || '—'}` : wo.letterNumber || '—',
+        formatJalaliDate(wo.orderDate),
+        `${formatNumberFaSigned(wo.quantity, 2)} ${wo.unit || ''}`.trim(),
+        formatNumberFaSigned(Math.round(wo.unitCost), 0),
+        formatNumberFaSigned(Math.round(wo.totalCost), 0),
+        wo.status || 'باز',
+        stageIds.map((id) => stageTitleMap.get(id)).filter(Boolean).join('، ') || '—',
+        docIds.map((id) => docLabelMap.get(id)).filter(Boolean).join('، ') || '—',
+        wo.title || wo.occasion || '—',
+      ];
+    });
+    const totalUniqueCost =
+      summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
     return {
       title: `فهرست کامل دستورکارهای پروژه — ${project.title}`,
       subtitle: baseSubtitle,
@@ -707,24 +824,30 @@ export function buildProjectControlExportPayload(options: {
       letterhead,
       summaryRows: [
         { label: 'پروژه', value: `${project.code} — ${project.title}` },
-        { label: 'تعداد کل دستورکارها', value: toPersianDigits(summary.totalWorkOrdersCount) },
-        { label: 'جمع کل هزینه واقعی دستورکارها', value: formatRialFaSigned(summary.totalConsumedCost) },
+        { label: 'تعداد کل دستورکارها (یکتا)', value: toPersianDigits(summary.totalWorkOrdersCount) },
+        {
+          label: 'تعداد دستورکارهای مستقل (بدون موضوع)',
+          value: toPersianDigits(summary.standaloneWorkOrdersCount ?? 0),
+        },
+        { label: 'جمع کل هزینه دستورکارهای غیرلغو (یکتا)', value: formatRialFaSigned(totalUniqueCost) },
       ],
       headers: [
-        'موضوع',
-        'شماره نامه',
+        'موضوعات مرتبط',
+        'شماره داخلی / نامه',
         'تاریخ',
         'مقدار',
         'هزینه واحد (ریال)',
         'جمع (ریال)',
-        'مرحله مرتبط',
-        'مکاتبه مرتبط',
-        'مناسبت',
+        'وضعیت',
+        'مراحل مرتبط',
+        'مکاتبات مرتبط',
+        'عنوان / مناسبت',
       ],
       rows:
         allRows.length > 0
           ? allRows
-          : [['دستورکاری ثبت نشده است', '—', '—', '—', '۰', '۰', '—', '—', '—']],
+          : [['دستورکاری ثبت نشده است', '—', '—', '—', '۰', '۰', '—', '—', '—', '—']],
+      notes: 'هر دستورکار دقیقاً یک‌بار شمارش و جمع زده شده است (جلوگیری از دوباره‌شماری).',
     };
   }
 
@@ -963,6 +1086,178 @@ export function buildCostControlExcelWorkbook(
   // Single-item / item-work-orders
   if ((scope === 'single-item' || scope === 'item-work-orders') && selectedMetric) {
     buildItemSheet(selectedMetric, 0);
+    return wb;
+  }
+
+  // Comprehensive dossier multi-sheet RTL workbook (strictly this dossier's real data!)
+  if (scope === 'comprehensive-dossier') {
+    const fp = context?.fullProject;
+    const finL = context?.financialLedger;
+    const realStages = fp?.stages ?? context?.stages ?? [];
+    const amendments = fp?.contractAmendments ?? [];
+    const stLedgers = finL?.statementLedgers ?? [];
+    const forms = context?.forms ?? [];
+    const docs = context?.documents ?? [];
+    const actions = context?.actions ?? [];
+    const uniqueWos = summary.allComputedWorkOrders ?? [];
+    const topicTitleMap = new Map(summary.itemMetrics.map((m) => [m.item.id, m.item.title]));
+    const stageTitleMap = getStageTitleMap(realStages);
+    const dummyLh: LetterheadConfig = {
+      organizationName: 'اداره گلزار شهدا',
+      unitName: 'دفتر فنی و عمرانی',
+      subtitle: '',
+      showDateAndNumber: true,
+      showSignaturesFooter: true,
+    };
+    const basePayload = buildProjectControlExportPayload({
+      project,
+      summary,
+      letterhead: dummyLh,
+      scope: 'comprehensive-dossier',
+      context,
+    });
+    appendSimplePayloadSheet('مشخصات و مراحل', basePayload);
+
+    if (amendments.length > 0) {
+      const amAoa: Array<Array<string | number>> = [
+        ['الحاقیه‌ها و تغییرات قرارداد'],
+        ['ردیف', 'شماره الحاقیه', 'عنوان', 'نوع', 'تاریخ', 'تغییر مبلغ (ریال)', 'تمدید (روز)', 'وضعیت تصویب', 'توضیحات'],
+        ...amendments.map((am, i) => [
+          i + 1,
+          am.amendmentNumber || '—',
+          am.title,
+          am.type,
+          am.date ? formatJalaliDate(am.date) : '—',
+          Number(am.amountChange || 0),
+          Number(am.timeExtensionDays || 0),
+          am.approved ? 'مصوب' : 'در انتظار تصویب',
+          am.reason || am.basisDocument || '—',
+        ]),
+      ];
+      const amWs = XLSX.utils.aoa_to_sheet(amAoa);
+      amWs['!views'] = [{ rightToLeft: true }];
+      amWs['!cols'] = [{ wch: 7 }, { wch: 16 }, { wch: 24 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 12 }, { wch: 16 }, { wch: 28 }];
+      XLSX.utils.book_append_sheet(wb, amWs, makeUniqueSheetName('الحاقیه‌های قرارداد', usedNames, 2));
+    }
+
+    if (summary.itemMetrics.length > 0) {
+      const tAoa: Array<Array<string | number>> = [
+        ['موضوعات و فعالیت‌های پروژه'],
+        ['ردیف', 'عنوان موضوع', 'شیوه پایش', 'واحد', 'پیشرفت اجرایی', 'اعتبار اولیه (ریال)', 'هزینه واقعی (ریال)', 'مانده (ریال)', 'وضعیت'],
+        ...summary.itemMetrics.map((m, i) => [
+          i + 1,
+          m.item.title,
+          getTrackingModeLabel(m.trackingMode),
+          m.unitLabel,
+          `${m.executionProgress}٪`,
+          m.initialTotalCost,
+          m.consumedTotalCost,
+          m.remainingTotalCost,
+          m.statusLabel,
+        ]),
+      ];
+      const tWs = XLSX.utils.aoa_to_sheet(tAoa);
+      tWs['!views'] = [{ rightToLeft: true }];
+      tWs['!cols'] = [{ wch: 7 }, { wch: 28 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 14 }];
+      XLSX.utils.book_append_sheet(wb, tWs, makeUniqueSheetName('موضوعات و فعالیت‌ها', usedNames, 3));
+    }
+
+    if (uniqueWos.length > 0) {
+      const wAoa: Array<Array<string | number>> = [
+        ['دستورکارهای پروژه (یکتا)'],
+        ['ردیف', 'شماره داخلی', 'شماره نامه', 'تاریخ', 'موضوعات مرتبط', 'مقدار', 'هزینه واحد (ریال)', 'مبلغ کل (ریال)', 'وضعیت', 'مراحل مرتبط', 'عنوان / مناسبت'],
+        ...uniqueWos.map((wo, i) => {
+          const tIds = Array.from(new Set([...(wo.linkedItemIds ?? []), ...(wo.itemId ? [wo.itemId] : [])].filter(Boolean)));
+          const sIds = Array.from(new Set([...(wo.linkedStageIds ?? []), ...(wo.linkedStageId ? [wo.linkedStageId] : [])].filter(Boolean)));
+          return [
+            i + 1,
+            wo.internalNumber || '—',
+            wo.letterNumber || '—',
+            wo.orderDate ? formatJalaliDate(wo.orderDate) : '—',
+            tIds.map((id) => topicTitleMap.get(id)).filter(Boolean).join('، ') || 'مستقل (بدون موضوع)',
+            Number(wo.quantity || 0),
+            Number(wo.unitCost || 0),
+            wo.totalCost,
+            wo.status || 'باز',
+            sIds.map((id) => stageTitleMap.get(id)).filter(Boolean).join('، ') || '—',
+            wo.title || wo.occasion || '—',
+          ];
+        }),
+      ];
+      const wWs = XLSX.utils.aoa_to_sheet(wAoa);
+      wWs['!views'] = [{ rightToLeft: true }];
+      wWs['!cols'] = [{ wch: 7 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 24 }, { wch: 12 }, { wch: 16 }, { wch: 18 }, { wch: 14 }, { wch: 22 }, { wch: 26 }];
+      XLSX.utils.book_append_sheet(wb, wWs, makeUniqueSheetName('دستورکارها', usedNames, 4));
+    }
+
+    if (stLedgers.length > 0 || forms.length > 0) {
+      const sAoa: Array<Array<string | number>> = [
+        ['صورت‌وضعیت‌ها و فرم‌های رسمی پروژه'],
+        ['نوع', 'شماره', 'عنوان / نوع صورت‌وضعیت', 'تاریخ', 'مبلغ خالص قابل پرداخت (ریال)', 'پرداخت قطعی (ریال)', 'وضعیت'],
+        ...stLedgers.map((entry) => [
+          'صورت‌وضعیت',
+          entry.statement.statementNumber,
+          entry.statement.statementType,
+          entry.statement.receiptDate ? formatJalaliDate(entry.statement.receiptDate) : '—',
+          entry.netPayableAmount,
+          entry.confirmedPaidAmount,
+          entry.statement.status,
+        ]),
+        ...forms.map((f) => [
+          'فرم / صورت‌جلسه',
+          f.submissionNumber,
+          f.templateTitle,
+          f.submissionDate ? formatJalaliDate(f.submissionDate) : '—',
+          '',
+          '',
+          f.status,
+        ]),
+      ];
+      const sWs = XLSX.utils.aoa_to_sheet(sAoa);
+      sWs['!views'] = [{ rightToLeft: true }];
+      sWs['!cols'] = [{ wch: 16 }, { wch: 14 }, { wch: 28 }, { wch: 14 }, { wch: 22 }, { wch: 18 }, { wch: 18 }];
+      XLSX.utils.book_append_sheet(wb, sWs, makeUniqueSheetName('صورت‌وضعیت و فرم‌ها', usedNames, 5));
+    }
+
+    if (docs.length > 0) {
+      const dAoa: Array<Array<string | number>> = [
+        ['مکاتبات و مستندات پرونده'],
+        ['ردیف', 'نوع سند', 'شماره نامه', 'تاریخ', 'موضوع', 'فرستنده / گیرنده', 'وضعیت'],
+        ...docs.map((d, i) => [
+          i + 1,
+          d.category,
+          d.documentNumber || d.systemDocumentNumber || '—',
+          d.date ? formatJalaliDate(d.date) : '—',
+          d.subject,
+          d.senderOrReceiver || '—',
+          d.status,
+        ]),
+      ];
+      const dWs = XLSX.utils.aoa_to_sheet(dAoa);
+      dWs['!views'] = [{ rightToLeft: true }];
+      dWs['!cols'] = [{ wch: 7 }, { wch: 16 }, { wch: 18 }, { wch: 14 }, { wch: 30 }, { wch: 22 }, { wch: 16 }];
+      XLSX.utils.book_append_sheet(wb, dWs, makeUniqueSheetName('مکاتبات و اسناد', usedNames, 6));
+    }
+
+    if (actions.length > 0) {
+      const aAoa: Array<Array<string | number>> = [
+        ['اقدامات و پیگیری‌ها'],
+        ['ردیف', 'عنوان اقدام', 'اولویت', 'وضعیت', 'مهلت', 'نتیجه پیگیری'],
+        ...actions.map((a, i) => [
+          i + 1,
+          a.title,
+          a.priority,
+          a.status,
+          a.dueDate ? formatJalaliDate(a.dueDate) : '—',
+          a.followUpResult || '—',
+        ]),
+      ];
+      const aWs = XLSX.utils.aoa_to_sheet(aAoa);
+      aWs['!views'] = [{ rightToLeft: true }];
+      aWs['!cols'] = [{ wch: 7 }, { wch: 28 }, { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 30 }];
+      XLSX.utils.book_append_sheet(wb, aWs, makeUniqueSheetName('اقدامات و پیگیری‌ها', usedNames, 7));
+    }
+
     return wb;
   }
 
@@ -1293,7 +1588,7 @@ export async function exportCostControlReport(options: {
     };
   }
 
-  const meta = REPORT_SCOPE_META.find((m) => m.scope === scope);
+  const meta = DOSSIER_REPORTS_CATALOG.find((m) => m.scope === scope);
   const scopeSlug = meta
     ? meta.slug
     : scope === 'executive-summary'

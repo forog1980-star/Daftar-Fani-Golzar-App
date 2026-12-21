@@ -34,6 +34,7 @@ export type ProjectRelationType =
   | 'ادامه‌دهنده / فاز بعدی';
 
 export type CostControlExportScope =
+  | 'comprehensive-dossier'
   | 'executive-integrated'
   | 'stages-schedule'
   | 'topics-activities'
@@ -113,9 +114,35 @@ export interface CostControlItem {
   changeHistory?: CostControlHistoryEntry[];
 }
 
+export type WorkOrderStatus =
+  | 'پیش‌نویس'
+  | 'باز'
+  | 'در حال اجرا'
+  | 'موقت'
+  | 'خاتمه‌یافته'
+  | 'لغوشده';
+
+export const WORK_ORDER_STATUSES: WorkOrderStatus[] = [
+  'پیش‌نویس',
+  'باز',
+  'در حال اجرا',
+  'موقت',
+  'خاتمه‌یافته',
+  'لغوشده',
+];
+
+export interface WorkOrderTopicAllocation {
+  itemId: string;
+  /** Optional explicit share percent (0..100). If omitted, equal share is computed. */
+  percent?: number;
+  /** Optional explicit amount share (Rial). Takes precedence over percent if provided. */
+  amount?: number;
+}
+
 export interface CostControlWorkOrder {
   id: string;
   projectId: string;
+  /** Primary topic ID (may be empty string '' for standalone work orders without a topic!) */
   itemId: string;
   letterNumber: string;
   orderDate: string; // ISO YYYY-MM-DD (entered/displayed in Jalali)
@@ -134,6 +161,21 @@ export interface CostControlWorkOrder {
   linkedAttachmentIds?: string[];
   executorName?: string;
   changeHistory?: CostControlHistoryEntry[];
+  // v3 additive standalone Work Order Register fields (all optional & backwards-compatible!)
+  internalNumber?: string;
+  title?: string;
+  operationDescription?: string;
+  linkedItemIds?: string[];
+  topicAllocations?: WorkOrderTopicAllocation[];
+  linkedStageIds?: string[];
+  linkedDocumentIds?: string[];
+  unit?: string;
+  responsibleName?: string;
+  expectedStartDate?: string;
+  expectedEndDate?: string;
+  status?: WorkOrderStatus;
+  executionProgress?: number; // 0..100 strictly independent from stage & topic progress
+  notes?: string;
 }
 
 /**
@@ -264,6 +306,18 @@ export interface ComputedProjectCostSummary {
   isSingleQuantityUnit: boolean;
   allWarnings: CostControlWarning[];
   duplicateLetterNumbers: string[];
+  // v3 additive standalone Work Order Register aggregates (computed strictly by unique WO ID!)
+  standaloneWorkOrdersCount?: number;
+  allComputedWorkOrders?: ComputedWorkOrderRow[];
+  totalUniqueWorkOrdersCost?: number;
+  workOrdersByStatus?: {
+    draft: number;
+    open: number;
+    inProgress: number;
+    temp: number;
+    closed: number;
+    canceled: number;
+  };
 }
 
 export interface IntegratedFinancialBreakdown {

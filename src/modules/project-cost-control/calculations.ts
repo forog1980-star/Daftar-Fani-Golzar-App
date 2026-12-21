@@ -11,6 +11,7 @@ import {
   IntegratedFinancialBreakdown,
   ManagementInsightItem,
   ProjectCostControlLedger,
+  WorkOrderStatus,
 } from './types';
 import { toPersianDigits } from '../../utils/format';
 
@@ -57,6 +58,101 @@ export function getTrackingModeLabel(mode: CostControlTrackingMode): string {
   if (mode === 'lump-sum') return 'مبلغ مقطوع';
   if (mode === 'milestone') return 'مرحله‌محور';
   return 'مقدارمحور';
+}
+
+export function getEffectiveWorkOrderStatus(wo: CostControlWorkOrder): WorkOrderStatus {
+  return wo.status ?? 'باز';
+}
+
+/**
+ * Returns unique linked topic IDs for a work order (supports both legacy `itemId`
+ * and v3 many-to-many `linkedItemIds`). Empty array means standalone work order.
+ */
+export function getEffectiveWorkOrderItemIds(wo: CostControlWorkOrder): string[] {
+  const seen = new Set<string>();
+  if (Array.isArray(wo.linkedItemIds)) {
+    for (const id of wo.linkedItemIds) {
+      if (id && id.trim()) seen.add(id.trim());
+    }
+  }
+  if (wo.itemId && wo.itemId.trim()) {
+    seen.add(wo.itemId.trim());
+  }
+  return Array.from(seen);
+}
+
+export function getEffectiveWorkOrderStageIds(wo: CostControlWorkOrder): string[] {
+  const seen = new Set<string>();
+  if (Array.isArray(wo.linkedStageIds)) {
+    for (const id of wo.linkedStageIds) {
+      if (id && id.trim()) seen.add(id.trim());
+    }
+  }
+  if (wo.linkedStageId && wo.linkedStageId.trim()) {
+    seen.add(wo.linkedStageId.trim());
+  }
+  return Array.from(seen);
+}
+
+export function getEffectiveWorkOrderDocumentIds(wo: CostControlWorkOrder): string[] {
+  const seen = new Set<string>();
+  if (Array.isArray(wo.linkedDocumentIds)) {
+    for (const id of wo.linkedDocumentIds) {
+      if (id && id.trim()) seen.add(id.trim());
+    }
+  }
+  if (wo.linkedDocumentId && wo.linkedDocumentId.trim()) {
+    seen.add(wo.linkedDocumentId.trim());
+  }
+  return Array.from(seen);
+}
+
+/**
+ * Computes a topic's allocated share of a work order's cost and quantity.
+ * Guarantees that across all linked topics, a multi-topic work order is NEVER double-counted!
+ */
+export function computeWorkOrderAllocationForTopic(
+  wo: CostControlWorkOrder,
+  topicId: string,
+  validItemIds?: Set<string>
+): { allocatedCost: number; allocatedQty: number; sharePercent: number } {
+  const rawTotal = calculateWorkOrderRowTotal(wo.quantity, wo.unitCost);
+  const rawQty = safeFiniteNumber(wo.quantity);
+  const linked = getEffectiveWorkOrderItemIds(wo).filter(
+    (id) => !validItemIds || validItemIds.has(id)
+  );
+  if (!linked.includes(topicId)) {
+    return { allocatedCost: 0, allocatedQty: 0, sharePercent: 0 };
+  }
+  if (linked.length === 1) {
+    return { allocatedCost: rawTotal, allocatedQty: rawQty, sharePercent: 100 };
+  }
+  const explicit = (wo.topicAllocations ?? []).find((a) => a.itemId === topicId);
+  if (explicit) {
+    if (typeof explicit.amount === 'number' && Number.isFinite(explicit.amount)) {
+      const pct = rawTotal !== 0 ? (explicit.amount * 100) / rawTotal : 0;
+      return {
+        allocatedCost: explicit.amount,
+        allocatedQty: rawQty * (pct / 100),
+        sharePercent: Math.round(pct * 100) / 100,
+      };
+    }
+    if (typeof explicit.percent === 'number' && Number.isFinite(explicit.percent)) {
+      const ratio = explicit.percent / 100;
+      return {
+        allocatedCost: rawTotal * ratio,
+        allocatedQty: rawQty * ratio,
+        sharePercent: explicit.percent,
+      };
+    }
+  }
+  // Default: equal share among linked topics (exact anti-double-counting split)
+  const shareRatio = 1 / linked.length;
+  return {
+    allocatedCost: rawTotal * shareRatio,
+    allocatedQty: rawQty * shareRatio,
+    sharePercent: Math.round(shareRatio * 10000) / 100,
+  };
 }
 
 export function createEmptyCostControlLedger(projectId: string): ProjectCostControlLedger {
@@ -108,14 +204,13 @@ export function computeProjectCostControlSummary(
     .sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt));
 
   const validItemIds = new Set(scopedItems.map((i) => i.id));
-  const scopedWorkOrders = workOrders.filter(
-    (wo) => wo.projectId === projectId && validItemIds.has(wo.itemId)
-  );
+  // Keep ALL work orders belonging to this project (including standalone ones with no topic!)
+  const allProjectWorkOrders = workOrders.filter((wo) => wo.projectId === projectId);
 
-  // Detect duplicate non-empty letter numbers across the entire project
+  // Detect duplicate non-empty letter numbers across the entire project (including standalone WOs)
   const letterCounts = new Map<string, number>();
   const letterOriginal = new Map<string, string>();
-  for (const wo of scopedWorkOrders) {
+  for (const wo of allProjectWorkOrders) {
     const key = normalizeLetterKey(wo.letterNumber);
     if (!key) continue;
     letterCounts.set(key, (letterCounts.get(key) ?? 0) + 1);
@@ -132,13 +227,68 @@ export function computeProjectCostControlSummary(
     (k) => letterOriginal.get(k) || k
   );
 
+  // Build computed rows for ALL unique project work orders
+  const allComputedWorkOrders: ComputedWorkOrderRow[] = allProjectWorkOrders
+    .slice()
+    .sort((a, b) => {
+      const dateCmp = (b.orderDate || '').localeCompare(a.orderDate || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    })
+    .map((wo) => {
+      const qty = safeFiniteNumber(wo.quantity);
+      const unitCost = safeFiniteNumber(wo.unitCost);
+      const totalCost = calculateWorkOrderRowTotal(qty, unitCost);
+      const key = normalizeLetterKey(wo.letterNumber);
+      return {
+        ...wo,
+        quantity: qty,
+        unitCost,
+        totalCost,
+        isDuplicateLetter: Boolean(key) && duplicateLetterKeys.has(key),
+        hasNegativeQty: qty < 0,
+        hasNegativeUnitCost: unitCost < 0,
+      };
+    });
+
+  // Bucket work orders by each valid linked topic (many-to-many safe!)
   const workOrdersByItem = new Map<string, CostControlWorkOrder[]>();
-  for (const wo of scopedWorkOrders) {
-    const bucket = workOrdersByItem.get(wo.itemId);
-    if (bucket) {
-      bucket.push(wo);
-    } else {
-      workOrdersByItem.set(wo.itemId, [wo]);
+  let standaloneWorkOrdersCount = 0;
+  for (const wo of allProjectWorkOrders) {
+    const linked = getEffectiveWorkOrderItemIds(wo).filter((id) => validItemIds.has(id));
+    if (linked.length === 0) {
+      standaloneWorkOrdersCount++;
+      continue;
+    }
+    for (const tid of linked) {
+      const bucket = workOrdersByItem.get(tid);
+      if (bucket) {
+        bucket.push(wo);
+      } else {
+        workOrdersByItem.set(tid, [wo]);
+      }
+    }
+  }
+
+  const workOrdersByStatus = {
+    draft: 0,
+    open: 0,
+    inProgress: 0,
+    temp: 0,
+    closed: 0,
+    canceled: 0,
+  };
+  let totalUniqueWorkOrdersCost = 0;
+  for (const wo of allComputedWorkOrders) {
+    const st = getEffectiveWorkOrderStatus(wo);
+    if (st === 'پیش‌نویس') workOrdersByStatus.draft++;
+    else if (st === 'باز') workOrdersByStatus.open++;
+    else if (st === 'در حال اجرا') workOrdersByStatus.inProgress++;
+    else if (st === 'موقت') workOrdersByStatus.temp++;
+    else if (st === 'خاتمه‌یافته') workOrdersByStatus.closed++;
+    else if (st === 'لغوشده') workOrdersByStatus.canceled++;
+    if (st !== 'لغوشده') {
+      totalUniqueWorkOrdersCost += wo.totalCost;
     }
   }
 
@@ -230,12 +380,16 @@ export function computeProjectCostControlSummary(
       const hasNegativeQty = qty < 0;
       const hasNegativeUnitCost = unitCost < 0;
 
-      consumedQuantity += qty;
-      consumedTotalCost += totalCost;
+      const alloc = computeWorkOrderAllocationForTopic(wo, item.id, validItemIds);
+      const st = getEffectiveWorkOrderStatus(wo);
+      if (st !== 'لغوشده') {
+        consumedQuantity += alloc.allocatedQty;
+        consumedTotalCost += alloc.allocatedCost;
+      }
 
       if (hasNegativeQty) {
         itemWarnings.push({
-          id: `${wo.id}-neg-qty`,
+          id: `${item.id}-${wo.id}-neg-qty`,
           code: 'NEGATIVE_WORK_ORDER_QTY',
           severity: 'danger',
           scope: 'work-order',
@@ -248,7 +402,7 @@ export function computeProjectCostControlSummary(
       }
       if (hasNegativeUnitCost) {
         itemWarnings.push({
-          id: `${wo.id}-neg-cost`,
+          id: `${item.id}-${wo.id}-neg-cost`,
           code: 'NEGATIVE_WORK_ORDER_UNIT_COST',
           severity: 'danger',
           scope: 'work-order',
@@ -261,7 +415,7 @@ export function computeProjectCostControlSummary(
       }
       if (isDuplicateLetter) {
         itemWarnings.push({
-          id: `${wo.id}-dup-letter`,
+          id: `${item.id}-${wo.id}-dup-letter`,
           code: 'DUPLICATE_LETTER_NUMBER',
           severity: 'warning',
           scope: 'work-order',
@@ -450,7 +604,11 @@ export function computeProjectCostControlSummary(
     completedItemsCount,
     archivedItemsCount: archivedMetrics.length,
     totalItemsCount: itemMetrics.length,
-    totalWorkOrdersCount: scopedWorkOrders.length,
+    totalWorkOrdersCount: allProjectWorkOrders.length,
+    standaloneWorkOrdersCount,
+    allComputedWorkOrders,
+    totalUniqueWorkOrdersCost,
+    workOrdersByStatus,
     itemMetrics,
     activeMetrics,
     archivedMetrics,

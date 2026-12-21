@@ -1,0 +1,1212 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ClipboardList,
+  Edit2,
+  FileDown,
+  FileSpreadsheet,
+  FileText,
+  Info,
+  Layers,
+  Link2,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import {
+  ActionItem,
+  DocumentItem,
+  FinancialEvent,
+  LetterheadConfig,
+  PaymentRecord,
+  ProgressStatement,
+  Project,
+  ProjectBudget,
+} from '../../../types';
+import { calculateProjectFinancialLedger } from '../../../utils/financialLedger';
+import {
+  formatJalaliDate,
+  generateId,
+  todayIsoDate,
+  toPersianDigits,
+} from '../../../utils/format';
+import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
+import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
+import {
+  computeManagementInsights,
+  computeProjectCostControlSummary,
+  formatNumberFaSigned,
+  formatPercentFa,
+  formatRialFaSigned,
+  getEffectiveWorkOrderStatus,
+} from '../calculations';
+import {
+  exportCostControlReport,
+  ProjectControlExportContext,
+  REPORT_SCOPE_META,
+} from '../exports';
+import {
+  CostControlExportFormat,
+  CostControlExportScope,
+  IntegratedFinancialBreakdown,
+  PROJECT_RELATION_TYPES,
+  ProjectCostControlLedger,
+  ProjectRelation,
+  ProjectRelationType,
+} from '../types';
+import { CostControlDonutChart } from './CostControlDonutChart';
+
+export type DossierRegisterId =
+  | 'dashboard'
+  | 'stages'
+  | 'topics'
+  | 'work-orders'
+  | 'contracts'
+  | 'minutes'
+  | 'correspondence'
+  | 'actions'
+  | 'relations';
+
+function computeFinancialBreakdown(params: {
+  project: Project;
+  budget: ProjectBudget | undefined;
+  projectStatements: ProgressStatement[];
+  projectPayments: PaymentRecord[];
+  projectEvents: FinancialEvent[];
+  estimatedTopicsCredit: number;
+  workOrderActualCost: number;
+}): IntegratedFinancialBreakdown {
+  const fin = calculateProjectFinancialLedger(
+    params.project,
+    params.budget,
+    params.projectStatements,
+    params.projectPayments,
+    params.projectEvents
+  );
+  return {
+    approvedCredit: fin.approvedCredit,
+    allocatedCredit: fin.allocatedCredit,
+    estimatedTopicsCredit: params.estimatedTopicsCredit,
+    committedAmount: fin.committedAmount,
+    workOrderActualCost: params.workOrderActualCost,
+    submittedStatementsAmount: fin.submittedGrossTotal,
+    approvedStatementsAmount: fin.approvedPayableTotal,
+    confirmedPaidAmount: fin.confirmedPaidTotal,
+    usableRemainingCredit: fin.usableRemainingCredit,
+  };
+}
+
+/* ============================================================================
+ * 1. UNIFIED EXECUTIVE DASHBOARD
+ * ============================================================================ */
+
+interface ProjectOverviewDashboardProps {
+  project: Project;
+  ledger: ProjectCostControlLedger;
+  budget?: ProjectBudget;
+  projectStatements: ProgressStatement[];
+  projectPayments: PaymentRecord[];
+  projectEvents: FinancialEvent[];
+  projectActions: ActionItem[];
+  projectDocs: DocumentItem[];
+  relations: ProjectRelation[];
+  onJumpRegister: (registerId: DossierRegisterId) => void;
+  onJumpExports: () => void;
+}
+
+export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> = ({
+  project,
+  ledger,
+  budget,
+  projectStatements,
+  projectPayments,
+  projectEvents,
+  projectActions,
+  projectDocs,
+  relations,
+  onJumpRegister,
+  onJumpExports,
+}) => {
+  const summary = useMemo(
+    () => computeProjectCostControlSummary(project.id, ledger.items, ledger.workOrders),
+    [project.id, ledger.items, ledger.workOrders]
+  );
+
+  const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
+
+  const financial = useMemo(
+    () =>
+      computeFinancialBreakdown({
+        project,
+        budget,
+        projectStatements,
+        projectPayments,
+        projectEvents,
+        estimatedTopicsCredit: summary.totalInitialCost,
+        workOrderActualCost: uniqueWoCost,
+      }),
+    [project, budget, projectStatements, projectPayments, projectEvents, summary.totalInitialCost, uniqueWoCost]
+  );
+
+  const avgStageProgress = useMemo(() => {
+    if (project.stages.length === 0) return 0;
+    return Math.round(
+      project.stages.reduce((acc, s) => acc + (s.progressPercent ?? 0), 0) / project.stages.length
+    );
+  }, [project.stages]);
+
+  const avgTopicProgress = useMemo(() => {
+    if (summary.activeMetrics.length === 0) return 0;
+    return Math.round(
+      summary.activeMetrics.reduce((acc, m) => acc + m.executionProgress, 0) /
+        summary.activeMetrics.length
+    );
+  }, [summary.activeMetrics]);
+
+  const avgWorkOrderProgress = useMemo(() => {
+    const activeWos = (summary.allComputedWorkOrders ?? []).filter(
+      (wo) => getEffectiveWorkOrderStatus(wo) !== 'لغوشده'
+    );
+    if (activeWos.length === 0) return 0;
+    return Math.round(
+      activeWos.reduce((acc, wo) => acc + Math.max(0, Math.min(100, wo.executionProgress ?? 0)), 0) /
+        activeWos.length
+    );
+  }, [summary.allComputedWorkOrders]);
+
+  const delayedStagesCount = useMemo(
+    () => project.stages.filter((s) => (s.delayDays ?? 0) > 0).length,
+    [project.stages]
+  );
+  const completedStagesCount = useMemo(
+    () => project.stages.filter((s) => s.status === 'انجام‌شده').length,
+    [project.stages]
+  );
+  const openActionsCount = useMemo(
+    () =>
+      projectActions.filter((a) => a.status !== 'تکمیل‌شده' && a.status !== 'لغوشده').length,
+    [projectActions]
+  );
+  const overdueActionsCount = useMemo(
+    () =>
+      projectActions.filter(
+        (a) =>
+          a.status === 'عقب‌افتاده' ||
+          (a.status !== 'تکمیل‌شده' &&
+            a.status !== 'لغوشده' &&
+            a.dueDate &&
+            a.dueDate < todayIsoDate())
+      ).length,
+    [projectActions]
+  );
+  const pendingDocsCount = useMemo(
+    () => projectDocs.filter((d) => d.status === 'نیازمند پیگیری').length,
+    [projectDocs]
+  );
+
+  const insights = useMemo(
+    () =>
+      computeManagementInsights({
+        summary,
+        financial,
+        delayedStagesCount,
+        stagesAverageProgress: avgStageProgress,
+        overdueActionsCount,
+        pendingDocsCount,
+      }),
+    [summary, financial, delayedStagesCount, avgStageProgress, overdueActionsCount, pendingDocsCount]
+  );
+
+  const mapInsightTarget = (targetTab?: string): DossierRegisterId => {
+    switch (targetTab) {
+      case 'stages':
+        return 'stages';
+      case 'topics':
+        return 'topics';
+      case 'cost-control':
+        return 'work-orders';
+      case 'actions':
+        return 'actions';
+      case 'correspondence':
+        return 'correspondence';
+      default:
+        return 'dashboard';
+    }
+  };
+
+  const financialCards = [
+    { label: 'اعتبار مصوب', value: financial.approvedCredit },
+    { label: 'اعتبار تخصیص‌یافته', value: financial.allocatedCredit },
+    { label: 'برآورد اعتبار موضوعات', value: financial.estimatedTopicsCredit },
+    { label: 'مبلغ تعهدشده', value: financial.committedAmount },
+    { label: 'هزینه واقعی دستورکار (یکتا)', value: financial.workOrderActualCost },
+    { label: 'صورت‌وضعیت ارائه‌شده', value: financial.submittedStatementsAmount },
+    { label: 'صورت‌وضعیت تأییدشده', value: financial.approvedStatementsAmount },
+    { label: 'پرداخت‌شده قطعی', value: financial.confirmedPaidAmount },
+    { label: 'مانده قابل استفاده', value: financial.usableRemainingCredit, highlight: true },
+  ];
+
+  const woStats = summary.workOrdersByStatus ?? {
+    draft: 0,
+    open: 0,
+    inProgress: 0,
+    temp: 0,
+    closed: 0,
+    canceled: 0,
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Quick Jump Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 shadow-xs">
+        <div className="text-xs font-semibold text-[#526071]">
+          نمای مدیریتی یکپارچه پرونده (بدون دوباره‌شماری مالی یا ادغام پروژه‌های مرتبط)
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onJumpRegister('work-orders')}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#243B5A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D3250]"
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            دفتر دستورکارها
+          </button>
+          <button
+            type="button"
+            onClick={() => onJumpRegister('topics')}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6]"
+          >
+            موضوعات و فعالیت‌ها
+          </button>
+          <button
+            type="button"
+            onClick={() => onJumpRegister('stages')}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6]"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            مراحل ۱۸گانه
+          </button>
+          <button
+            type="button"
+            onClick={onJumpExports}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-1.5 text-xs font-semibold text-[#1E4D38] hover:bg-[#DFEFE5]"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            مرکز گزارش‌ها
+          </button>
+        </div>
+      </div>
+
+      {/* Top Executive KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <button
+          type="button"
+          onClick={() => onJumpRegister('stages')}
+          className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 text-right transition hover:border-[#243B5A]"
+        >
+          <div className="text-[11px] text-[#64707D]">مراحل اجرایی</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-[#1F2933]">
+            {toPersianDigits(completedStagesCount)} / {toPersianDigits(project.stages.length)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#64707D]">
+            {delayedStagesCount > 0 ? (
+              <span className="text-[#9E3B3B]">{toPersianDigits(delayedStagesCount)} دارای تأخیر</span>
+            ) : (
+              'بدون تأخیر'
+            )}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onJumpRegister('topics')}
+          className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 text-right transition hover:border-[#243B5A]"
+        >
+          <div className="text-[11px] text-[#64707D]">موضوعات فعال</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-[#1D3250]">
+            {toPersianDigits(summary.activeItemsCount)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#2D6A4F]">
+            {toPersianDigits(summary.completedItemsCount)} تکمیل‌شده
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onJumpRegister('work-orders')}
+          className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 text-right transition hover:border-[#243B5A]"
+        >
+          <div className="text-[11px] text-[#64707D]">کل دستورکارها</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-[#1F2933]">
+            {toPersianDigits(summary.totalWorkOrdersCount)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#64707D]">
+            {toPersianDigits(summary.standaloneWorkOrdersCount ?? 0)} مستقل · {toPersianDigits(woStats.open + woStats.inProgress)} فعال
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onJumpRegister('actions')}
+          className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 text-right transition hover:border-[#243B5A]"
+        >
+          <div className="text-[11px] text-[#64707D]">اقدامات باز</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-[#1F2933]">
+            {toPersianDigits(openActionsCount)}
+          </div>
+          <div className="mt-0.5 text-[11px]">
+            {overdueActionsCount > 0 ? (
+              <span className="text-[#9E3B3B]">{toPersianDigits(overdueActionsCount)} سررسیدگذشته</span>
+            ) : (
+              <span className="text-[#64707D]">همه در مهلت</span>
+            )}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onJumpRegister('correspondence')}
+          className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 text-right transition hover:border-[#243B5A]"
+        >
+          <div className="text-[11px] text-[#64707D]">مکاتبات و اسناد</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-[#1F2933]">
+            {toPersianDigits(projectDocs.length)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#785616]">
+            {toPersianDigits(pendingDocsCount)} نیازمند پیگیری
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onJumpRegister('relations')}
+          className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 text-right transition hover:border-[#243B5A]"
+        >
+          <div className="text-[11px] text-[#64707D]">پروژه‌های مرتبط</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-[#1F2933]">
+            {toPersianDigits(relations.length)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#64707D]">دوطرفه و مستقل</div>
+        </button>
+      </div>
+
+      {/* Three Independent Progress Indicators + Financial Consumption */}
+      <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#1F2933]">
+            شاخص‌های مستقل پیشرفت (تفکیک مراحل، موضوعات، دستورکارها و مالی)
+          </h3>
+          <span className="text-[11px] text-[#64707D]">
+            تغییر هر شاخص به‌طور مستقل ثبت می‌شود و بر سایر شاخص‌ها بازنویسی نمی‌گردد.
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
+              <span>میانگین پیشرفت مراحل ۱۸گانه</span>
+              <span className="tabular-nums text-[#1D3250]">{formatPercentFa(avgStageProgress, 0)}</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
+              <div
+                className="h-full rounded-full bg-[#243B5A]"
+                style={{ width: `${Math.max(0, Math.min(100, avgStageProgress))}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
+              <span>میانگین پیشرفت موضوعات</span>
+              <span className="tabular-nums text-[#1E4D38]">{formatPercentFa(avgTopicProgress, 0)}</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
+              <div
+                className="h-full rounded-full bg-[#2D6A4F]"
+                style={{ width: `${Math.max(0, Math.min(100, avgTopicProgress))}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
+              <span>میانگین پیشرفت دستورکارها</span>
+              <span className="tabular-nums text-[#785616]">{formatPercentFa(avgWorkOrderProgress, 0)}</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
+              <div
+                className="h-full rounded-full bg-[#B47B2B]"
+                style={{ width: `${Math.max(0, Math.min(100, avgWorkOrderProgress))}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
+              <span>درصد مصرف مالی موضوعات</span>
+              <span
+                className={`tabular-nums ${
+                  summary.costConsumedPercent !== null && summary.costConsumedPercent > 100
+                    ? 'text-[#9E3B3B]'
+                    : 'text-[#1D3250]'
+                }`}
+              >
+                {formatPercentFa(summary.costConsumedPercent)}
+              </span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
+              <div
+                className={`h-full rounded-full ${
+                  summary.costConsumedPercent !== null && summary.costConsumedPercent > 100
+                    ? 'bg-[#9E3B3B]'
+                    : 'bg-[#3B6291]'
+                }`}
+                style={{
+                  width: `${Math.max(0, Math.min(100, summary.costConsumedPercent ?? 0))}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 9 Separated Financial Indicators */}
+      <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#1F2933]">۹ شاخص تفکیک‌شده مالی پروژه</h3>
+          <span className="text-[11px] text-[#64707D]">
+            بر اساس پرونده مالی، قرارداد، صورت‌وضعیت‌ها، پرداخت‌ها و دستورکارهای غیرلغو
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {financialCards.map((card) => (
+            <div
+              key={card.label}
+              className={`rounded-lg border p-3 ${
+                card.highlight
+                  ? card.value < 0
+                    ? 'border-[#E4B8B8] bg-[#FDF1F1]'
+                    : 'border-[#B6D1C2] bg-[#EEF6F1]'
+                  : 'border-[#E3DDD1] bg-[#FBF9F5]'
+              }`}
+            >
+              <div className="text-[11px] text-[#526071]">{card.label}</div>
+              <div
+                className={`mt-1 text-sm font-bold tabular-nums ${
+                  card.highlight && card.value < 0
+                    ? 'text-[#9E3B3B]'
+                    : card.highlight
+                      ? 'text-[#1E4D38]'
+                      : 'text-[#1F2933]'
+                }`}
+              >
+                {formatRialFaSigned(card.value)}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Charts + Insights */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <CostControlDonutChart
+          title="مصرف و مانده اعتبار موضوعات (ریال)"
+          unit="rial"
+          initialTotal={summary.totalInitialCost}
+          consumed={summary.totalConsumedCost}
+          remaining={summary.totalRemainingCost}
+          consumedPercent={summary.costConsumedPercent}
+          remainingPercent={summary.costRemainingPercent}
+        />
+
+        {summary.isSingleQuantityUnit && summary.unitSummaries[0] ? (
+          <CostControlDonutChart
+            title={`وضعیت مقداری موضوعات (${summary.unitSummaries[0].unit})`}
+            unit="qty"
+            initialTotal={summary.unitSummaries[0].initialQuantity}
+            consumed={summary.unitSummaries[0].consumedQuantity}
+            remaining={summary.unitSummaries[0].remainingQuantity}
+            consumedPercent={summary.qtyConsumedPercent}
+            remainingPercent={summary.qtyRemainingPercent}
+          />
+        ) : (
+          <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 space-y-2.5">
+            <div className="text-xs font-bold text-[#1F2933]">
+              تفکیک تعدادی بر اساس واحد اندازه‌گیری
+            </div>
+            {summary.unitSummaries.length === 0 ? (
+              <p className="text-xs text-[#64707D]">
+                موضوع مقدارمحور فعالی برای نمایش نمودار تعدادی وجود ندارد.
+              </p>
+            ) : (
+              <>
+                <p className="text-[11px] text-[#64707D]">
+                  به‌دلیل تنوع واحدها، مقادیر ناهمگون با یکدیگر جمع نشده‌اند.
+                </p>
+                <div className="space-y-2">
+                  {summary.unitSummaries.map((u) => (
+                    <div key={u.unit} className="rounded-lg bg-[#FBF9F5] p-2.5 text-xs">
+                      <div className="flex items-center justify-between font-semibold text-[#1F2933]">
+                        <span>
+                          {u.unit} ({toPersianDigits(u.itemsCount)} موضوع)
+                        </span>
+                        <span className="tabular-nums text-[#243B5A]">
+                          {formatPercentFa(u.consumedPercent)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex justify-between text-[11px] text-[#64707D]">
+                        <span>مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)}</span>
+                        <span>مانده: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-[#1F2933]">
+              هشدارها و بینش‌های مدیریتی (داده واقعی)
+            </h4>
+            <span className="text-[11px] text-[#64707D]">
+              {toPersianDigits(insights.length)} مورد
+            </span>
+          </div>
+          {insights.length === 0 ? (
+            <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-3 text-xs text-[#1E4D38]">
+              در حال حاضر هیچ مغایرت، تأخیر یا اقدام سررسیدگذشته‌ای در این پروژه شناسایی نشده است.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {insights.map((ins) => (
+                <button
+                  key={ins.id}
+                  type="button"
+                  onClick={() => onJumpRegister(mapInsightTarget(ins.targetTab))}
+                  className={`flex w-full items-start gap-2 rounded-lg border p-2.5 text-right transition hover:brightness-95 ${
+                    ins.severity === 'danger'
+                      ? 'border-[#E4B8B8] bg-[#FDF1F1] text-[#8E2C2C]'
+                      : ins.severity === 'warning'
+                        ? 'border-[#E6D3A7] bg-[#FDF8EC] text-[#785616]'
+                        : 'border-[#CAD6E6] bg-[#EEF3F9] text-[#1D3250]'
+                  }`}
+                >
+                  {ins.severity === 'info' ? (
+                    <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold">{ins.title}</div>
+                    <div className="mt-0.5 text-[11px] opacity-90">{ins.detail}</div>
+                  </div>
+                  <ArrowLeft className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-70" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 2. BIDIRECTIONAL PROJECT RELATIONS PANEL
+ * ============================================================================ */
+
+interface ProjectRelationsPanelProps {
+  project: Project;
+  allProjects: Project[];
+  projectDocs: DocumentItem[];
+  relations: ProjectRelation[];
+  onSaveRelation: (rel: ProjectRelation) => Promise<void>;
+  onDeleteRelation: (relId: string) => Promise<void>;
+  onOpenProject: (projectId: string) => void;
+}
+
+export const ProjectRelationsPanel: React.FC<ProjectRelationsPanelProps> = ({
+  project,
+  allProjects,
+  projectDocs,
+  relations,
+  onSaveRelation,
+  onDeleteRelation,
+  onOpenProject,
+}) => {
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [targetProjectId, setTargetProjectId] = useState('');
+  const [type, setType] = useState<ProjectRelationType>('مرتبط');
+  const [status, setStatus] = useState<ProjectRelation['status']>('فعال');
+  const [registeredDate, setRegisteredDate] = useState(todayIsoDate());
+  const [description, setDescription] = useState('');
+  const [referenceDocumentId, setReferenceDocumentId] = useState('');
+  const [error, setError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<ProjectRelation | null>(null);
+
+  const otherProjects = useMemo(
+    () => allProjects.filter((p) => p.id !== project.id),
+    [allProjects, project.id]
+  );
+
+  const projectMap = useMemo(
+    () => new Map(allProjects.map((p) => [p.id, p])),
+    [allProjects]
+  );
+
+  const resetForm = () => {
+    setEditingId(null);
+    setTargetProjectId(otherProjects[0]?.id || '');
+    setType('مرتبط');
+    setStatus('فعال');
+    setRegisteredDate(todayIsoDate());
+    setDescription('');
+    setReferenceDocumentId('');
+    setError('');
+    setShowForm(false);
+  };
+
+  const openEdit = (rel: ProjectRelation) => {
+    setEditingId(rel.id);
+    setTargetProjectId(
+      rel.sourceProjectId === project.id ? rel.targetProjectId : rel.sourceProjectId
+    );
+    setType(rel.type);
+    setStatus(rel.status);
+    setRegisteredDate(rel.registeredDate || todayIsoDate());
+    setDescription(rel.description || '');
+    setReferenceDocumentId(rel.referenceDocumentId || '');
+    setError('');
+    setShowForm(true);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetProjectId) {
+      setError('انتخاب پروژه مرتبط الزامی است.');
+      return;
+    }
+    const existing = editingId ? relations.find((r) => r.id === editingId) : undefined;
+    const now = new Date().toISOString();
+    const record: ProjectRelation = {
+      id: existing?.id || generateId('proj_rel'),
+      sourceProjectId: existing ? existing.sourceProjectId : project.id,
+      targetProjectId: existing
+        ? existing.sourceProjectId === project.id
+          ? targetProjectId
+          : existing.targetProjectId
+        : targetProjectId,
+      type,
+      status,
+      registeredDate: registeredDate || todayIsoDate(),
+      description: description.trim(),
+      referenceDocumentId: referenceDocumentId || undefined,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    await onSaveRelation(record);
+    resetForm();
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs">
+        <div>
+          <h3 className="flex items-center gap-1.5 text-base font-bold text-[#1F2933]">
+            <Link2 className="h-4 w-4 text-[#243B5A]" />
+            پروژه‌های مرتبط (دوطرفه)
+          </h3>
+          <p className="mt-0.5 text-xs text-[#64707D]">
+            ارتباطات بین پرونده‌ها صرفاً پیوند اطلاعاتی هستند و هیچ ادغام داده یا دوباره‌شماری مالی ایجاد نمی‌کنند.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={otherProjects.length === 0}
+          onClick={() => {
+            setEditingId(null);
+            setTargetProjectId(otherProjects[0]?.id || '');
+            setShowForm(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#243B5A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D3250] disabled:opacity-50"
+        >
+          <Plus className="h-4 w-4" />
+          ثبت ارتباط جدید
+        </button>
+      </div>
+
+      {showForm && (
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="rounded-xl border border-[#CAD6E6] bg-[#FBF9F5] p-4 space-y-3"
+        >
+          <div className="text-sm font-bold text-[#1D3250]">
+            {editingId ? 'ویرایش ارتباط پروژه' : 'ثبت ارتباط دوطرفه با پروژه دیگر'}
+          </div>
+          {error && (
+            <div className="rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] px-3 py-2 text-xs text-[#8E2C2C]">
+              {error}
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#334155]">پروژه مرتبط</label>
+              <select
+                value={targetProjectId}
+                onChange={(e) => setTargetProjectId(e.target.value)}
+                disabled={Boolean(editingId)}
+                className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs"
+              >
+                {otherProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {p.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#334155]">نوع ارتباط</label>
+              <select
+                value={type}
+                onChange={(e) => setType(e.target.value as ProjectRelationType)}
+                className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs"
+              >
+                {PROJECT_RELATION_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#334155]">وضعیت ارتباط</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as ProjectRelation['status'])}
+                className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs"
+              >
+                <option value="فعال">فعال</option>
+                <option value="متوقف">متوقف</option>
+                <option value="تکمیل‌شده">تکمیل‌شده</option>
+                <option value="بایگانی">بایگانی</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#334155]">تاریخ ثبت</label>
+              <JalaliDateInput
+                ariaLabel="تاریخ ثبت"
+                value={registeredDate}
+                onChange={setRegisteredDate}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#334155]">مکاتبه مبنا (اختیاری)</label>
+              <select
+                value={referenceDocumentId}
+                onChange={(e) => setReferenceDocumentId(e.target.value)}
+                className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs"
+              >
+                <option value="">— بدون مکاتبه —</option>
+                {projectDocs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.documentNumber ? `${d.documentNumber} — ` : ''}
+                    {d.subject}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#334155]">شرح ارتباط</label>
+              <input
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="توضیح کوتاه نحوه وابستگی یا ارتباط..."
+                className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={resetForm}
+              className="rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs font-medium text-[#425264]"
+            >
+              انصراف
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white"
+            >
+              ذخیره ارتباط
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs">
+        {relations.length === 0 ? (
+          <p className="py-8 text-center text-xs text-[#64707D]">
+            هنوز ارتباطی با سایر پروژه‌ها ثبت نشده است.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {relations.map((rel) => {
+              const isOutgoing = rel.sourceProjectId === project.id;
+              const otherId = isOutgoing ? rel.targetProjectId : rel.sourceProjectId;
+              const other = projectMap.get(otherId);
+              return (
+                <div
+                  key={rel.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded border border-[#CAD6E6] bg-[#EEF3F9] px-2 py-0.5 text-[11px] font-semibold text-[#1D3250]">
+                        {rel.type}
+                      </span>
+                      <span className="text-[11px] text-[#64707D]">
+                        {isOutgoing ? 'خروجی (ثبت‌شده از این پرونده)' : 'ورودی (ثبت‌شده از پروژه مقابل)'}
+                      </span>
+                      <span className="rounded border border-[#E3DDD1] bg-white px-2 py-0.5 text-[11px] text-[#526071]">
+                        {rel.status}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(otherId)}
+                      className="text-right text-sm font-bold text-[#1D3250] hover:underline"
+                    >
+                      {other ? `${other.code} — ${other.title}` : otherId}
+                    </button>
+                    {rel.description && (
+                      <p className="text-xs text-[#526071]">{rel.description}</p>
+                    )}
+                    <div className="text-[11px] text-[#64707D]">
+                      تاریخ ثبت: {rel.registeredDate ? formatJalaliDate(rel.registeredDate) : '—'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(otherId)}
+                      className="rounded-lg border border-[#CAD6E6] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1D3250] hover:bg-[#EEF3F9]"
+                    >
+                      باز کردن پرونده
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEdit(rel)}
+                      className="rounded-lg border border-[#D7D2C6] bg-white p-1.5 text-[#425264] hover:bg-[#F2EEE6]"
+                      title="ویرایش"
+                    >
+                      <Edit2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(rel)}
+                      className="rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] p-1.5 text-[#8E2C2C] hover:bg-[#FBE2E2]"
+                      title="حذف"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="حذف ارتباط بین پروژه‌ها"
+        message="آیا از حذف این ارتباط دوطرفه اطمینان دارید؟ هیچ داده‌ای از پرونده‌های پروژه حذف نخواهد شد."
+        confirmLabel="حذف ارتباط"
+        danger
+        onConfirm={() => {
+          if (deleteTarget) {
+            void onDeleteRelation(deleteTarget.id);
+            setDeleteTarget(null);
+          }
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 3. UNIFIED EXPORTS CENTER (DOSSIER + 9 INTEGRATED REPORTS)
+ * ============================================================================ */
+
+interface UnifiedDossierExportsPanelProps {
+  project: Project;
+  allProjects: Project[];
+  ledger: ProjectCostControlLedger;
+  budget?: ProjectBudget;
+  projectStatements: ProgressStatement[];
+  projectPayments: PaymentRecord[];
+  projectEvents: FinancialEvent[];
+  projectActions: ActionItem[];
+  projectDocs: DocumentItem[];
+  relations: ProjectRelation[];
+  letterhead: LetterheadConfig;
+  isExportingDossier: boolean;
+  onExportDossierWord: () => void;
+  onExportDossierExcel: () => void;
+  onExportDossierPdf: () => void;
+}
+
+export const UnifiedDossierExportsPanel: React.FC<UnifiedDossierExportsPanelProps> = ({
+  project,
+  allProjects,
+  ledger,
+  budget,
+  projectStatements,
+  projectPayments,
+  projectEvents,
+  projectActions,
+  projectDocs,
+  relations,
+  letterhead,
+  isExportingDossier,
+  onExportDossierWord,
+  onExportDossierExcel,
+  onExportDossierPdf,
+}) => {
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [selectedTopicId, setSelectedTopicId] = useState<string>('');
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const summary = useMemo(
+    () => computeProjectCostControlSummary(project.id, ledger.items, ledger.workOrders),
+    [project.id, ledger.items, ledger.workOrders]
+  );
+
+  const financial = useMemo(
+    () =>
+      computeFinancialBreakdown({
+        project,
+        budget,
+        projectStatements,
+        projectPayments,
+        projectEvents,
+        estimatedTopicsCredit: summary.totalInitialCost,
+        workOrderActualCost: summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost,
+      }),
+    [project, budget, projectStatements, projectPayments, projectEvents, summary]
+  );
+
+  const exportContext: ProjectControlExportContext = useMemo(
+    () => ({
+      financial,
+      stages: project.stages,
+      stageControls: ledger.stageControls,
+      actions: projectActions,
+      documents: projectDocs,
+      relations,
+      allProjects,
+      entityLinks: ledger.entityLinks,
+    }),
+    [financial, project.stages, ledger.stageControls, ledger.entityLinks, projectActions, projectDocs, relations, allProjects]
+  );
+
+  const handleExportScope = async (
+    scope: CostControlExportScope,
+    format: CostControlExportFormat,
+    topicId?: string
+  ) => {
+    const key = `${scope}-${topicId || 'all'}-${format}`;
+    setExportingKey(key);
+    setFeedback(null);
+    try {
+      const selectedMetric = topicId
+        ? summary.itemMetrics.find((m) => m.item.id === topicId) ?? null
+        : null;
+      const outcome = await exportCostControlReport({
+        project: {
+          id: project.id,
+          code: project.code,
+          title: project.title,
+          type: project.type,
+          status: project.status,
+          location: project.location,
+          contractor: project.contractor,
+          supervisorName: project.supervisorName,
+          responsibleDepartment: project.responsibleDepartment,
+        },
+        summary,
+        letterhead,
+        scope,
+        format,
+        selectedMetric,
+        context: exportContext,
+      });
+      if (outcome.ok) {
+        setFeedback({
+          ok: true,
+          text: `فایل «${outcome.filename}» با موفقیت آماده و ذخیره شد.`,
+        });
+      } else {
+        setFeedback({ ok: false, text: outcome.error || 'خطا در تهیه خروجی.' });
+      }
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {feedback && (
+        <div
+          className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            feedback.ok
+              ? 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
+              : 'border-[#E4B8B8] bg-[#FDF1F1] text-[#8E2C2C]'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Full Dossier Export Card */}
+      <div className="rounded-xl border border-[#CAD6E6] bg-[#FFFFFF] p-5 shadow-xs space-y-3">
+        <div>
+          <h3 className="text-base font-bold text-[#1F2933]">
+            گزارش جامع پرونده پروژه (مشخصات، قرارداد، مراحل و سوابق اصلی)
+          </h3>
+          <p className="mt-0.5 text-xs text-[#64707D]">
+            تنها مرجع متمرکز خروجی پرونده در سه قالب رسمی Word، Excel و PDF.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            disabled={isExportingDossier}
+            onClick={onExportDossierWord}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] px-4 py-2 text-xs font-semibold text-[#1D3250] hover:bg-[#E0EAF5] disabled:opacity-60"
+          >
+            <FileText className="h-4 w-4" />
+            خروجی Word پرونده
+          </button>
+          <button
+            type="button"
+            disabled={isExportingDossier}
+            onClick={onExportDossierExcel}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-4 py-2 text-xs font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] disabled:opacity-60"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            خروجی Excel پرونده
+          </button>
+          <button
+            type="button"
+            disabled={isExportingDossier}
+            onClick={onExportDossierPdf}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] px-4 py-2 text-xs font-semibold text-[#8E2C2C] hover:bg-[#FBE2E2] disabled:opacity-60"
+          >
+            <FileDown className="h-4 w-4" />
+            خروجی PDF پرونده
+          </button>
+        </div>
+      </div>
+
+      {/* 9 Specialized Reports */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#1F2933]">
+            گزارش‌های ۹گانه تخصصی کنترل پروژه (Excel / Word / PDF)
+          </h3>
+          <span className="text-[11px] text-[#64707D]">
+            شامل دستورکارهای مستقل، تفکیک ۹ شاخص مالی و فرمول‌های زنده اکسل
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {REPORT_SCOPE_META.map((item) => (
+            <div
+              key={item.scope}
+              className="flex flex-col justify-between rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs"
+            >
+              <div>
+                <h4 className="text-sm font-bold text-[#1F2933]">{item.title}</h4>
+                <p className="mt-1 text-xs leading-5 text-[#64707D]">{item.desc}</p>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[#ECE7DD] pt-3">
+                <button
+                  type="button"
+                  disabled={Boolean(exportingKey)}
+                  onClick={() => void handleExportScope(item.scope, 'xlsx')}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-2.5 py-1.5 text-[11px] font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] disabled:opacity-60"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Excel
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(exportingKey)}
+                  onClick={() => void handleExportScope(item.scope, 'docx')}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] px-2.5 py-1.5 text-[11px] font-semibold text-[#1D3250] hover:bg-[#E0EAF5] disabled:opacity-60"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Word
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(exportingKey)}
+                  onClick={() => void handleExportScope(item.scope, 'pdf')}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] px-2.5 py-1.5 text-[11px] font-semibold text-[#8E2C2C] hover:bg-[#FBE2E2] disabled:opacity-60"
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  PDF
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Single Topic Dedicated Export */}
+      {summary.itemMetrics.length > 0 && (
+        <div className="rounded-xl border border-[#E3DDD1] bg-[#FBF9F5] p-4 space-y-3">
+          <div className="text-xs font-bold text-[#1F2933]">
+            خروجی اختصاصی یک موضوع انتخابی
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedTopicId || summary.itemMetrics[0].item.id}
+              onChange={(e) => setSelectedTopicId(e.target.value)}
+              className="min-w-[220px] flex-1 rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs"
+            >
+              {summary.itemMetrics.map((m) => (
+                <option key={m.item.id} value={m.item.id}>
+                  {m.item.title} ({toPersianDigits(m.workOrders.length)} دستورکار)
+                </option>
+              ))}
+            </select>
+            {(['xlsx', 'docx', 'pdf'] as const).map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                disabled={Boolean(exportingKey)}
+                onClick={() =>
+                  void handleExportScope(
+                    'single-item',
+                    fmt,
+                    selectedTopicId || summary.itemMetrics[0].item.id
+                  )
+                }
+                className="rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6] disabled:opacity-60"
+              >
+                {fmt.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

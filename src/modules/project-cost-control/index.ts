@@ -5,3 +5,12 @@ export * from './exports';
 export { ProjectCostControlModule } from './components/ProjectCostControlModule';
 export { ProjectControlHub } from './components/ProjectControlHub';
 export { CostControlDonutChart } from './components/CostControlDonutChart';
+export { WorkOrdersRegister } from './components/WorkOrdersRegister';
+export { TopicsRegister } from './components/TopicsRegister';
+export {
+  ProjectOverviewDashboard,
+  ProjectRelationsPanel,
+  UnifiedDossierExportsPanel,
+} from './components/DossierOverviewAndRelations';
+export { ProjectReportsCenter } from './components/ProjectReportsCenter';
+export type { DossierRegisterId } from './components/DossierOverviewAndRelations';

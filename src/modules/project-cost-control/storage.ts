@@ -55,9 +55,10 @@ function normalizeLedger(
   const items = Array.isArray(raw.items)
     ? raw.items.filter((i) => i && i.projectId === projectId)
     : [];
-  const itemIds = new Set(items.map((i) => i.id));
+  // Preserve ALL work orders for this project including standalone work orders (no topic)
+  // and many-to-many linked work orders (`linkedItemIds`). Never silently drop user records!
   const workOrders = Array.isArray(raw.workOrders)
-    ? raw.workOrders.filter((w) => w && w.projectId === projectId && itemIds.has(w.itemId))
+    ? raw.workOrders.filter((w) => w && w.projectId === projectId)
     : [];
   const stageControls = Array.isArray(raw.stageControls) ? raw.stageControls : [];
   const entityLinks = Array.isArray(raw.entityLinks)

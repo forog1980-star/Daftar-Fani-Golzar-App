@@ -139,6 +139,107 @@ export interface WorkOrderTopicAllocation {
   amount?: number;
 }
 
+export type ExecutionReportStatus =
+  | 'ثبت اولیه گزارش اجرا'
+  | 'در انتظار بررسی'
+  | 'تأیید فنی'
+  | 'برگشت برای اصلاح'
+  | 'ردشده';
+
+export const EXECUTION_REPORT_STATUSES: ExecutionReportStatus[] = [
+  'ثبت اولیه گزارش اجرا',
+  'در انتظار بررسی',
+  'تأیید فنی',
+  'برگشت برای اصلاح',
+  'ردشده',
+];
+
+/**
+ * Independent execution report linked to a parent work order (`workOrderId`).
+ * Stored in isolated `daftar_fani_project_cost_control_v1` ledger (strictly additive).
+ * Technical approval NEVER auto-creates progress statements or payments.
+ */
+export interface WorkOrderExecutionReport {
+  id: string;
+  projectId: string;
+  workOrderId: string;
+  reportNumber: string;
+  reportDate: string; // ISO YYYY-MM-DD (entered/displayed in Jalali)
+  periodStart?: string;
+  periodEnd?: string;
+  periodLabel?: string;
+  quantity: number;
+  unit: string;
+  unitCost: number;
+  computedAmount: number;
+  description: string;
+  recorderName?: string;
+  executorName?: string;
+  status: ExecutionReportStatus;
+  supervisorNote?: string;
+  /** Optional explicit reference to an independent ProgressStatement (no auto-creation) */
+  linkedStatementId?: string;
+  linkedStageIds?: string[];
+  linkedItemIds?: string[];
+  linkedAttachmentIds?: string[];
+  changeHistory?: CostControlHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ComputedWorkOrderExecutionSummary {
+  workOrderId: string;
+  initialQuantity: number;
+  initialAmount: number;
+  /** Active recorded reports (excludes rejected/returned unless counted separately) */
+  totalRecordedQuantity: number;
+  totalRecordedAmount: number;
+  /** Strictly reports with status === 'تأیید فنی' */
+  approvedQuantity: number;
+  approvedAmount: number;
+  /** Pending reports ('ثبت اولیه گزارش اجرا' or 'در انتظار بررسی') */
+  pendingQuantity: number;
+  pendingAmount: number;
+  /** Returned or rejected (kept strictly out of approved & recorded sums) */
+  returnedAmount: number;
+  rejectedAmount: number;
+  remainingQuantityVsApproved: number;
+  remainingAmountVsApproved: number;
+  remainingQuantityVsRecorded: number;
+  remainingAmountVsRecorded: number;
+  totalReportsCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  returnedCount: number;
+  rejectedCount: number;
+  reports: WorkOrderExecutionReport[];
+}
+
+export interface ComputedProjectExecutionSummary {
+  projectId: string;
+  totalReportsCount: number;
+  totalRecordedAmount: number;
+  totalApprovedAmount: number;
+  totalPendingAmount: number;
+  totalReturnedAmount: number;
+  totalRejectedAmount: number;
+  approvedCount: number;
+  pendingCount: number;
+  returnedCount: number;
+  rejectedCount: number;
+  byWorkOrder: Record<string, ComputedWorkOrderExecutionSummary>;
+  byTopic: Record<
+    string,
+    {
+      recordedAmount: number;
+      approvedAmount: number;
+      recordedQuantity: number;
+      approvedQuantity: number;
+      linkedStatementIds: string[];
+    }
+  >;
+}
+
 export interface CostControlWorkOrder {
   id: string;
   projectId: string;
@@ -235,6 +336,7 @@ export interface ProjectCostControlLedger {
   schemaVersion: number;
   items: CostControlItem[];
   workOrders: CostControlWorkOrder[];
+  executionReports?: WorkOrderExecutionReport[];
   stageControls?: StageExtendedControl[];
   entityLinks?: ProjectControlEntityLink[];
   updatedAt: string;
@@ -330,6 +432,13 @@ export interface IntegratedFinancialBreakdown {
   approvedStatementsAmount: number;
   confirmedPaidAmount: number;
   usableRemainingCredit: number;
+  // Additive v4 separated financial concepts (optional for backwards compatibility)
+  workOrderInitialTotal?: number;
+  executionRecordedTotal?: number;
+  executionApprovedTotal?: number;
+  remainingCommitmentAmount?: number;
+  notifiedCredit?: number;
+  fundedCredit?: number;
 }
 
 export interface ManagementInsightItem {

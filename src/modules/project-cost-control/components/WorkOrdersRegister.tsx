@@ -39,6 +39,7 @@ import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import {
   calculateWorkOrderRowTotal,
   computeWorkOrderAllocationForTopic,
+  computeWorkOrderExecutionSummary,
   DEFAULT_FREE_FIELD_1_LABEL,
   DEFAULT_FREE_FIELD_2_LABEL,
   formatNumberFaSigned,
@@ -50,6 +51,7 @@ import {
   getEffectiveWorkOrderStageIds,
   getEffectiveWorkOrderStatus,
   normalizeLetterKey,
+  validateTopicAllocations,
 } from '../calculations';
 import {
   COMMON_MEASUREMENT_UNITS,
@@ -61,6 +63,7 @@ import {
   WorkOrderStatus,
   WorkOrderTopicAllocation,
 } from '../types';
+import { WorkOrderExecutionReportsPanel } from './WorkOrderExecutionReportsPanel';
 
 interface WorkOrdersRegisterProps {
   project: Project;
@@ -438,11 +441,16 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
         itemId: tid,
         percent: Math.max(0, parseSignedNum(fAllocPercents[tid] ?? '') ?? 0),
       }));
-      const pctSum = allocs.reduce((s, a) => s + a.percent, 0);
-      if (Math.abs(pctSum - 100) > 0.01) {
+      const totalCalc = calculateWorkOrderRowTotal(qty, unitCost);
+      const check = validateTopicAllocations(totalCalc, allocs);
+      if (!check.valid) {
+        setFeedback({ tone: 'error', text: check.error || 'خطا در تخصیص سهم موضوعات.' });
+        return;
+      }
+      if (Math.abs(check.totalPercent - 100) > 0.01) {
         setFeedback({
           tone: 'error',
-          text: `مجموع درصد تخصیص بین موضوعات باید دقیقاً ۱۰۰٪ باشد (فعلی: ${toPersianDigits(pctSum)}٪).`,
+          text: `مجموع درصد تخصیص بین موضوعات نباید از ۱۰۰٪ بیشتر باشد و باید جمعاً ۱۰۰٪ گردد (فعلی: ${toPersianDigits(check.totalPercent)}٪).`,
         });
         return;
       }
@@ -575,6 +583,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
         .map((id) => stageById.get(id)?.title)
         .filter(Boolean)
         .join('، ');
+      const execSum = computeWorkOrderExecutionSummary(wo, ledger.executionReports ?? []);
       const payload = {
         title: `برگه جزئیات دستورکار — ${wo.title || wo.internalNumber || wo.letterNumber || 'دستورکار'}`,
         subtitle: `پروژه: ${project.code} — ${project.title}`,
@@ -591,7 +600,11 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           { label: 'مسئول / مجری', value: [wo.responsibleName, wo.executorName].filter(Boolean).join(' / ') || '—' },
           { label: 'مقدار و واحد', value: `${formatNumberFaSigned(wo.quantity, 2)} ${wo.unit || 'عدد'}` },
           { label: 'بهای واحد', value: formatRialFaSigned(wo.unitCost) },
-          { label: 'مبلغ کل محاسباتی', value: formatRialFaSigned(total) },
+          { label: 'مبلغ کل اولیه دستورکار', value: formatRialFaSigned(total) },
+          { label: 'تعداد گزارش‌های اجرا', value: `${toPersianDigits(execSum.totalReportsCount)} (تأیید فنی: ${toPersianDigits(execSum.approvedCount)})` },
+          { label: 'کارکرد واقعی ثبت‌شده', value: formatRialFaSigned(execSum.totalRecordedAmount) },
+          { label: 'کارکرد تأییدشده فنی', value: formatRialFaSigned(execSum.approvedAmount) },
+          { label: 'مانده مبلغ نسبت به تأیید فنی', value: formatRialFaSigned(execSum.remainingAmountVsApproved) },
         ],
         headers: ['شرح عملیات', 'توضیحات'],
         rows: [[wo.operationDescription || wo.occasion || '—', wo.notes || '—']],
@@ -844,15 +857,26 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           </div>
         </div>
 
+        {/* Dedicated Work Order Execution Reports Panel */}
+        <WorkOrderExecutionReportsPanel
+          project={project}
+          workOrder={activeWo}
+          ledger={ledger}
+          projectStatements={projectStatements}
+          projectAttachments={projectAttachments}
+          onSaveLedger={onSaveLedger}
+          onPreviewAttachment={onPreviewAttachment}
+        />
+
         {/* Linked Project Statements / Payments Context */}
         {(projectStatements.length > 0 || projectPayments.length > 0) && (
           <div className="rounded-xl border border-[#E2DDD2] bg-white p-4 space-y-2 text-xs">
             <h4 className="text-xs font-bold text-[#1D3250]">
-              سوابق صورت‌وضعیت‌ها و پرداخت‌های پرونده پروژه (مرجع اطلاعاتی)
+              سوابق صورت‌وضعیت‌ها و پرداخت‌های پرونده پروژه (مرجع مستقل)
             </h4>
             <p className="text-[11px] text-[#788290]">
               تعداد {toPersianDigits(projectStatements.length)} صورت‌وضعیت و{' '}
-              {toPersianDigits(projectPayments.length)} سند پرداخت در پرونده این پروژه ثبت شده است. هزینه واقعی دستورکار، صورت‌وضعیت تأییدشده و پرداخت قطعی مستقل از یکدیگر محاسبه می‌شوند.
+              {toPersianDigits(projectPayments.length)} سند پرداخت در پرونده این پروژه ثبت شده است. کارکرد واقعی، صورت‌وضعیت ارائه‌شده، صورت‌وضعیت تأییدشده و پرداخت قطعی کاملاً مستقل محاسبه می‌شوند.
             </p>
           </div>
         )}
@@ -1304,12 +1328,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   return (
     <div className="space-y-4 text-right" dir="rtl">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h3 className="text-base font-bold text-[#1D3250]">دفتر دستورکارهای پروژه</h3>
-          <p className="text-xs text-[#5B6573]">
-            ثبت، پیگیری و مدیریت مستقل دستورکارها (قابل ثبت با موضوع، چند موضوع یا کاملاً بدون موضوع قبلی).
-          </p>
-        </div>
+        <h3 className="text-base font-bold text-[#1D3250]">دفتر دستورکارهای پروژه</h3>
         <button
           type="button"
           onClick={openNewForm}
@@ -1431,21 +1450,13 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           <tbody className="divide-y divide-[#E8E5DE]">
             {visibleWorkOrders.length === 0 ? (
               <tr>
-                <td colSpan={11} className="px-4 py-12 text-center space-y-3">
-                  <ClipboardList className="mx-auto h-8 w-8 text-[#9CA3AF]" />
+                <td colSpan={11} className="px-4 py-12 text-center">
+                  <ClipboardList className="mx-auto mb-2 h-8 w-8 text-[#9CA3AF]" />
                   <div className="text-xs text-[#5B6573]">
                     {ledger.workOrders.length === 0
-                      ? 'هنوز دستورکاری در این پروژه ثبت نشده است. حتی بدون تعریف موضوع قبلی می‌توانید دستورکار جدید ثبت کنید.'
+                      ? 'هنوز دستورکاری در این پروژه ثبت نشده است. برای ثبت از دکمه «ثبت دستورکار جدید» در بالای دفتر استفاده کنید.'
                       : 'هیچ دستورکاری با فیلترهای انتخاب‌شده یافت نشد.'}
                   </div>
-                  <button
-                    type="button"
-                    onClick={openNewForm}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>ثبت دستورکار جدید</span>
-                  </button>
                 </td>
               </tr>
             ) : (

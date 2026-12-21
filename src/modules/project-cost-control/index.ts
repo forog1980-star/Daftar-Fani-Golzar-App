@@ -6,6 +6,7 @@ export { ProjectCostControlModule } from './components/ProjectCostControlModule'
 export { ProjectControlHub } from './components/ProjectControlHub';
 export { CostControlDonutChart } from './components/CostControlDonutChart';
 export { WorkOrdersRegister } from './components/WorkOrdersRegister';
+export { WorkOrderExecutionReportsPanel } from './components/WorkOrderExecutionReportsPanel';
 export { TopicsRegister } from './components/TopicsRegister';
 export {
   ProjectOverviewDashboard,

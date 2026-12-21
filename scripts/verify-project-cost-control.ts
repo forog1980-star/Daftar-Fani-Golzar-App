@@ -2,9 +2,13 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import {
+  calculateExecutionReportAmount,
   computeManagementInsights,
   computeProjectCostControlSummary,
+  computeProjectExecutionSummary,
+  computeWorkOrderExecutionSummary,
   createEmptyCostControlLedger,
+  validateTopicAllocations,
 } from '../src/modules/project-cost-control/calculations';
 import {
   deleteProjectCostControlLedger,
@@ -32,6 +36,7 @@ import type {
   CostControlWorkOrder,
   IntegratedFinancialBreakdown,
   ProjectRelation,
+  WorkOrderExecutionReport,
 } from '../src/modules/project-cost-control/types';
 import type {
   ActionItem,
@@ -912,15 +917,235 @@ async function run() {
     const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
     assert.ok(buf.byteLength > 1000, `XLSX buffer too small/empty for scope ${entry.scope}`);
   }
-  console.log('[13/13] 10-report catalog, comprehensive-dossier TF-2026-21 parity & all-10 XLSX exports passed.');
+  console.log('[13/14] 10-report catalog, comprehensive-dossier TF-2026-21 parity & all-10 XLSX exports passed.');
+
+  // [Scenario 14] Work Order Execution Reports workflow, allocation cap, zero double-counting, backup/restore & 19-stage reorder
+  const execProjId = 'test-exec-reports-proj';
+  const topicA: CostControlItem = {
+    id: 'er-topic-a',
+    projectId: execProjId,
+    title: 'موضوع الف',
+    analysisNote: '',
+    initialQuantity: 10,
+    initialTotalCost: 1_000_000,
+    managementNote: '',
+    freeField1Label: 'فیلد ۱',
+    freeField2Label: 'فیلد ۲',
+    archived: false,
+    order: 1,
+    createdAt: now,
+    updatedAt: now,
+    trackingMode: 'quantity',
+    unit: 'عدد',
+  };
+  const topicB: CostControlItem = {
+    ...topicA,
+    id: 'er-topic-b',
+    title: 'موضوع ب',
+    order: 2,
+  };
+  const woParent: CostControlWorkOrder = {
+    id: 'er-wo-1',
+    projectId: execProjId,
+    itemId: 'er-topic-a',
+    linkedItemIds: ['er-topic-a', 'er-topic-b'],
+    topicAllocations: [
+      { itemId: 'er-topic-a', percent: 40 },
+      { itemId: 'er-topic-b', percent: 60 },
+    ],
+    letterNumber: 'ER-WO-101',
+    orderDate: '2026-07-01',
+    quantity: 10,
+    unit: 'عدد',
+    unitCost: 100_000,
+    occasion: 'اجرای آزمایشی',
+    freeField1: '',
+    freeField2: '',
+    status: 'در حال اجرا',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Allocation cap guard must reject > 100% or > total amount
+  assert.equal(
+    validateTopicAllocations(1_000_000, [
+      { itemId: 'er-topic-a', percent: 60 },
+      { itemId: 'er-topic-b', percent: 50 },
+    ]).valid,
+    false,
+    'Allocation > 100% must be rejected'
+  );
+  assert.equal(
+    validateTopicAllocations(1_000_000, [
+      { itemId: 'er-topic-a', amount: 700_000 },
+      { itemId: 'er-topic-b', amount: 400_000 },
+    ]).valid,
+    false,
+    'Allocation > total work order amount must be rejected'
+  );
+  assert.equal(
+    validateTopicAllocations(1_000_000, woParent.topicAllocations!).valid,
+    true,
+    'Valid 40/60 allocation must pass'
+  );
+
+  const repPending: WorkOrderExecutionReport = {
+    id: 'er-rep-1',
+    projectId: execProjId,
+    workOrderId: woParent.id,
+    reportNumber: 'ER-1',
+    reportDate: '2026-07-05',
+    quantity: 3,
+    unit: 'عدد',
+    unitCost: 100_000,
+    computedAmount: calculateExecutionReportAmount(3, 100_000),
+    description: 'کارکرد اولیه در انتظار بررسی',
+    status: 'در انتظار بررسی',
+    createdAt: now,
+    updatedAt: now,
+  };
+  const repApproved: WorkOrderExecutionReport = {
+    ...repPending,
+    id: 'er-rep-2',
+    reportNumber: 'ER-2',
+    reportDate: '2026-07-10',
+    quantity: 4,
+    computedAmount: calculateExecutionReportAmount(4, 100_000),
+    status: 'تأیید فنی',
+    linkedStatementId: 'st-independent-1',
+  };
+  const repReturned: WorkOrderExecutionReport = {
+    ...repPending,
+    id: 'er-rep-3',
+    reportNumber: 'ER-3',
+    reportDate: '2026-07-12',
+    quantity: 2,
+    computedAmount: calculateExecutionReportAmount(2, 100_000),
+    status: 'برگشت برای اصلاح',
+    supervisorNote: 'نیاز به مستندات تکمیلی',
+  };
+  const repRejected: WorkOrderExecutionReport = {
+    ...repPending,
+    id: 'er-rep-4',
+    reportNumber: 'ER-4',
+    reportDate: '2026-07-15',
+    quantity: 1,
+    computedAmount: calculateExecutionReportAmount(1, 100_000),
+    status: 'ردشده',
+    supervisorNote: 'خارج از محدوده قرارداد',
+  };
+
+  const woExecSum = computeWorkOrderExecutionSummary(woParent, [
+    repPending,
+    repApproved,
+    repReturned,
+    repRejected,
+  ]);
+  assert.equal(woExecSum.totalReportsCount, 4);
+  assert.equal(woExecSum.totalRecordedQuantity, 7, 'Recorded qty must include pending(3)+approved(4), exclude returned(2) & rejected(1)');
+  assert.equal(woExecSum.totalRecordedAmount, 700_000);
+  assert.equal(woExecSum.approvedQuantity, 4, 'Approved qty must strictly include تأیید فنی');
+  assert.equal(woExecSum.approvedAmount, 400_000);
+  assert.equal(woExecSum.remainingQuantityVsApproved, 6);
+  assert.equal(woExecSum.remainingAmountVsApproved, 600_000);
+  assert.equal(woExecSum.returnedCount, 1);
+  assert.equal(woExecSum.rejectedCount, 1);
+
+  // Returning the approved report must immediately remove it from approved total
+  const woExecAfterReturn = computeWorkOrderExecutionSummary(woParent, [
+    repPending,
+    { ...repApproved, status: 'برگشت برای اصلاح' },
+    repReturned,
+    repRejected,
+  ]);
+  assert.equal(woExecAfterReturn.approvedAmount, 0, 'Returning report must remove it from approved sum');
+  assert.equal(woExecAfterReturn.returnedCount, 2);
+
+  // Zero double-counting across 40/60 topics
+  const projExecSum = computeProjectExecutionSummary(
+    execProjId,
+    [topicA, topicB],
+    [woParent],
+    [repPending, repApproved, repReturned, repRejected]
+  );
+  assert.equal(projExecSum.totalApprovedAmount, 400_000);
+  assert.equal(projExecSum.byTopic['er-topic-a'].approvedAmount, 160_000);
+  assert.equal(projExecSum.byTopic['er-topic-b'].approvedAmount, 240_000);
+  assert.equal(
+    projExecSum.byTopic['er-topic-a'].approvedAmount + projExecSum.byTopic['er-topic-b'].approvedAmount,
+    projExecSum.totalApprovedAmount,
+    'Sum of topic execution shares must equal unique project execution total (zero double-count)'
+  );
+  assert.deepEqual(projExecSum.byTopic['er-topic-a'].linkedStatementIds, ['st-independent-1']);
+
+  // Persistence + Backup & Restore round-trip of executionReports
+  await saveProjectCostControlLedger({
+    id: execProjId,
+    projectId: execProjId,
+    schemaVersion: 2,
+    items: [topicA, topicB],
+    workOrders: [woParent],
+    executionReports: [repPending, repApproved, repReturned, repRejected],
+    updatedAt: now,
+  });
+  const exportedWithEr = await exportAllCostControlLedgers();
+  const foundExport = exportedWithEr.find((l) => l.projectId === execProjId);
+  assert.equal(foundExport?.executionReports?.length, 4, 'Backup must include all 4 execution reports');
+  await deleteProjectCostControlLedger(execProjId);
+  await importAllCostControlLedgers(exportedWithEr, 'merge');
+  const restoredEr = await loadProjectCostControlLedger(execProjId);
+  assert.equal(restoredEr.executionReports?.length, 4, 'Restore must bring back all 4 execution reports');
+  assert.equal(restoredEr.executionReports?.find((r) => r.id === 'er-rep-2')?.status, 'تأیید فنی');
+  await deleteProjectCostControlLedger(execProjId);
+
+  // 19-stage reorder identity preservation check
+  const stages19: ProjectStage[] = Array.from({ length: 19 }, (_, idx) => ({
+    id: `stg-19-${idx + 1}`,
+    key: `k-${idx + 1}`,
+    title: `مرحله ${idx + 1}`,
+    order: idx + 1,
+    enabled: true,
+    status: idx === 0 ? 'انجام‌شده' : 'انجام‌نشده',
+    progressPercent: idx === 0 ? 100 : 0,
+    completedDate: idx === 0 ? '2026-04-01' : undefined,
+  }));
+  // Swap 1 and 2
+  const swap12 = [...stages19];
+  const [m1] = swap12.splice(0, 1);
+  swap12.splice(1, 0, m1);
+  const swap12Idx = swap12.map((s, i) => ({ ...s, order: i + 1 }));
+  assert.equal(swap12Idx[1].id, 'stg-19-1');
+  assert.equal(swap12Idx[1].progressPercent, 100);
+  assert.equal(swap12Idx[1].completedDate, '2026-04-01');
+  // Move stage 19 to index 0
+  const moveLastFirst = [...swap12Idx];
+  const [mLast] = moveLastFirst.splice(18, 1);
+  moveLastFirst.splice(0, 0, mLast);
+  const final19 = moveLastFirst.map((s, i) => ({ ...s, order: i + 1 }));
+  assert.equal(final19[0].id, 'stg-19-19');
+  assert.equal(final19.length, 19);
+
+  // Report #5 unambiguous 11-column header check
+  const r5Payload = buildProjectControlExportPayload({
+    project: tfMeta,
+    summary: sM2M,
+    letterhead: dummyLetterhead,
+    scope: 'full-project',
+    context: tfContext,
+  });
+  assert.equal(r5Payload.headers.length, 11);
+  assert.equal(r5Payload.headers.includes('مبلغ دستورکارهای تخصیص‌یافته (ریال)'), true);
+  assert.equal(r5Payload.headers.includes('مانده اعتبار اولیه (ریال)'), true);
+
+  console.log('[14/14] Execution Reports lifecycle, allocation cap, zero double-count, backup/restore, 19-stage reorder & Report #5 clarity passed.');
 
   // Clean teardown
   await deleteProjectCostControlLedger(projA);
   await deleteProjectCostControlLedger(projB);
   await deleteProjectCostControlLedger('legacy-proj');
   await deleteProjectRelation(rel.id);
-  console.log('[9/13] Heterogeneous-unit XLSX guard, v1->v2 migration & cleanup passed.');
-  console.log('ALL INTEGRATED PROJECT CONTROL VERIFICATION CHECKS PASSED (13/13).');
+  console.log('[9/14] Heterogeneous-unit XLSX guard, v1->v2 migration & cleanup passed.');
+  console.log('ALL INTEGRATED PROJECT CONTROL VERIFICATION CHECKS PASSED (14/14).');
 }
 
 run().catch((err) => {

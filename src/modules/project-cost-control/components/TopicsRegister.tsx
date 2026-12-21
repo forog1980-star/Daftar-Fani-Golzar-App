@@ -22,8 +22,11 @@ import {
   AttachmentRecord,
   DocumentItem,
   LetterheadConfig,
+  PaymentRecord,
+  ProgressStatement,
   Project,
 } from '../../../types';
+import { calculateProjectFinancialLedger } from '../../../utils/financialLedger';
 import {
   formatJalaliDate,
   formatJalaliDateTime,
@@ -35,6 +38,7 @@ import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import {
   computeProjectCostControlSummary,
+  computeProjectExecutionSummary,
   computeWorkOrderAllocationForTopic,
   DEFAULT_FREE_FIELD_1_LABEL,
   DEFAULT_FREE_FIELD_2_LABEL,
@@ -64,6 +68,8 @@ interface TopicsRegisterProps {
   ledger: ProjectCostControlLedger;
   projectDocs: DocumentItem[];
   projectAttachments: AttachmentRecord[];
+  projectStatements?: ProgressStatement[];
+  projectPayments?: PaymentRecord[];
   letterhead: LetterheadConfig;
   globalSearchQuery?: string;
   initialSelectedTopicId?: string | null;
@@ -210,6 +216,8 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
   ledger,
   projectDocs,
   projectAttachments,
+  projectStatements,
+  projectPayments,
   letterhead,
   globalSearchQuery = '',
   initialSelectedTopicId,
@@ -1124,6 +1132,79 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
               </div>
             </div>
 
+            {/* 8 Source-Derived Financial Indicators (Read-only, zero duplicate manual entry) */}
+            {(() => {
+              const execSummary = computeProjectExecutionSummary(
+                project.id,
+                ledger.items,
+                ledger.workOrders,
+                ledger.executionReports ?? []
+              );
+              const tExec = execSummary.byTopic[selectedMetric.item.id] ?? {
+                recordedAmount: 0,
+                approvedAmount: 0,
+                recordedQuantity: 0,
+                approvedQuantity: 0,
+                linkedStatementIds: [] as string[],
+              };
+              const finLedger = calculateProjectFinancialLedger(
+                project,
+                undefined,
+                projectStatements ?? [],
+                projectPayments ?? [],
+                []
+              );
+              const linkedStEntries = finLedger.statementLedgers.filter((e) =>
+                tExec.linkedStatementIds.includes(e.statement.id)
+              );
+              const linkedSubmittedSt = linkedStEntries.reduce(
+                (s, e) => s + Number(e.statement.currentStatementAmount ?? e.cumulativeAmount ?? 0),
+                0
+              );
+              const linkedApprovedSt = linkedStEntries
+                .filter((e) => e.isApprovedPayable)
+                .reduce((s, e) => s + e.netPayableAmount, 0);
+              const linkedPaid = linkedStEntries.reduce((s, e) => s + e.confirmedPaidAmount, 0);
+              return (
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs tabular-nums">
+                  <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+                    <div className="text-[10.5px] text-[#64707D]">اعتبار اولیه موضوع</div>
+                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.initialTotalCost)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+                    <div className="text-[10.5px] text-[#64707D]">مبلغ دستورکارهای مرتبط</div>
+                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.consumedTotalCost)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] p-2.5">
+                    <div className="text-[10.5px] text-[#1D3250]">کارکرد واقعی ثبت‌شده</div>
+                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(tExec.recordedAmount)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
+                    <div className="text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
+                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(tExec.approvedAmount)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت ارائه‌شده مرتبط</div>
+                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(linkedSubmittedSt)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت تأییدشده مرتبط</div>
+                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedApprovedSt)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#64707D]">پرداخت قطعی مرتبط</div>
+                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedPaid)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+                    <div className="text-[10.5px] text-[#64707D]">مانده اعتبار / مقدار</div>
+                    <div className={`mt-0.5 font-bold ${selectedMetric.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
+                      {formatRialFaSigned(selectedMetric.remainingTotalCost)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Metadata + Charts */}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2 grid grid-cols-2 gap-3 rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-4 sm:grid-cols-3">
@@ -1468,14 +1549,9 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
       {viewMode === 'list' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs">
-            <div>
-              <h3 className="text-base font-bold text-[#1F2933]">
-                دفتر موضوعات و فعالیت‌های پروژه
-              </h3>
-              <p className="mt-0.5 text-xs text-[#64707D]">
-                مدیریت مستقل موضوعات با سه شیوه پایش (مقدارمحور، مبلغ مقطوع، مرحله‌محور) و صفحه جزئیات اختصاصی هر موضوع.
-              </p>
-            </div>
+            <h3 className="text-base font-bold text-[#1F2933]">
+              دفتر موضوعات و فعالیت‌های پروژه
+            </h3>
             <button
               type="button"
               onClick={openCreateForm}

@@ -60,6 +60,9 @@ function normalizeLedger(
   const workOrders = Array.isArray(raw.workOrders)
     ? raw.workOrders.filter((w) => w && w.projectId === projectId)
     : [];
+  const executionReports = Array.isArray(raw.executionReports)
+    ? raw.executionReports.filter((r) => r && r.projectId === projectId && r.id && r.workOrderId)
+    : [];
   const stageControls = Array.isArray(raw.stageControls) ? raw.stageControls : [];
   const entityLinks = Array.isArray(raw.entityLinks)
     ? raw.entityLinks.filter((l) => l && l.projectId === projectId)
@@ -70,6 +73,7 @@ function normalizeLedger(
     schemaVersion: COST_CONTROL_SCHEMA_VERSION,
     items,
     workOrders,
+    executionReports,
     stageControls,
     entityLinks,
     updatedAt: raw.updatedAt || new Date().toISOString(),
@@ -260,6 +264,7 @@ export async function exportAllCostControlLedgers(): Promise<ProjectCostControlL
     (l) =>
       l.items.length > 0 ||
       l.workOrders.length > 0 ||
+      (l.executionReports?.length ?? 0) > 0 ||
       (l.stageControls?.length ?? 0) > 0 ||
       (l.entityLinks?.length ?? 0) > 0
   );
@@ -322,6 +327,13 @@ export async function importAllCostControlLedgers(
         woMap.set(wo.id, wo);
       }
     }
+    const reportMap = new Map((existing.executionReports ?? []).map((r) => [r.id, r]));
+    for (const rep of inc.executionReports ?? []) {
+      const prev = reportMap.get(rep.id);
+      if (!prev || (rep.updatedAt || '') > (prev.updatedAt || '')) {
+        reportMap.set(rep.id, rep);
+      }
+    }
     const stageMap = new Map((existing.stageControls ?? []).map((s) => [s.stageId, s]));
     for (const sc of inc.stageControls ?? []) {
       const prev = stageMap.get(sc.stageId);
@@ -342,6 +354,7 @@ export async function importAllCostControlLedgers(
       schemaVersion: COST_CONTROL_SCHEMA_VERSION,
       items: Array.from(itemMap.values()),
       workOrders: Array.from(woMap.values()),
+      executionReports: Array.from(reportMap.values()),
       stageControls: Array.from(stageMap.values()),
       entityLinks: Array.from(linkMap.values()),
       updatedAt:

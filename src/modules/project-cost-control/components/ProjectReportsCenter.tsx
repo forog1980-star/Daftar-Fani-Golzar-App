@@ -1275,30 +1275,36 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   <div className="mt-1 text-sm font-bold">{formatRialFaSigned(summary.totalInitialCost)}</div>
                 </div>
                 <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
-                  <div className="text-[11px] text-[#64707D]">جمع هزینه واقعی مصرف‌شده</div>
+                  <div className="text-[11px] text-[#64707D]">مبلغ دستورکارهای تخصیص‌یافته</div>
                   <div className="mt-1 text-sm font-bold text-[#1D3250]">{formatRialFaSigned(summary.totalConsumedCost)}</div>
                 </div>
                 <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
-                  <div className="text-[11px] text-[#64707D]">مانده اعتبار موضوعات</div>
+                  <div className="text-[11px] text-[#64707D]">مانده اعتبار اولیه موضوعات</div>
                   <div className={`mt-1 text-sm font-bold ${summary.totalRemainingCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
                     {formatRialFaSigned(summary.totalRemainingCost)}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
-                  <div className="text-[11px] text-[#64707D]">درصد مصرف مالی</div>
+                  <div className="text-[11px] text-[#64707D]">درصد مصرف مالی موضوعات</div>
                   <div className="mt-1 text-sm font-bold">{formatPercentFa(summary.costConsumedPercent)}</div>
                 </div>
               </div>
-              <CostControlDonutChart
-                title="نمودار مصرف و مانده اعتبار (ریال)"
-                unit="rial"
-                size="sm"
-                initialTotal={summary.totalInitialCost}
-                consumed={summary.totalConsumedCost}
-                remaining={summary.totalRemainingCost}
-                consumedPercent={summary.costConsumedPercent}
-                remainingPercent={summary.costRemainingPercent}
-              />
+              {summary.activeMetrics.length === 0 ? (
+                <div className="flex items-center justify-center rounded-xl border border-dashed border-[#D7D2C6] bg-[#FAF8F3] p-4 text-center text-xs text-[#64707D]">
+                  داده‌ای برای رسم نمودار مصرف و مانده اعتبار ثبت نشده است.
+                </div>
+              ) : (
+                <CostControlDonutChart
+                  title="نمودار مصرف و مانده اعتبار موضوعات (ریال)"
+                  unit="rial"
+                  size="sm"
+                  initialTotal={summary.totalInitialCost}
+                  consumed={summary.totalConsumedCost}
+                  remaining={summary.totalRemainingCost}
+                  consumedPercent={summary.costConsumedPercent}
+                  remainingPercent={summary.costRemainingPercent}
+                />
+              )}
             </div>
 
             {summary.allWarnings.length > 0 && (
@@ -1311,20 +1317,20 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
             )}
 
             <div className="overflow-x-auto rounded-lg border border-[#E3DDD1]">
-              <table className="w-full min-w-[960px] text-right text-xs">
+              <table className="w-full min-w-[1020px] text-right text-xs">
                 <thead>
                   <tr className="border-b border-[#E3DDD1] bg-[#F6F2EA] text-[#425264]">
                     <th className="px-2.5 py-2 font-semibold">ردیف</th>
                     <th className="px-2.5 py-2 font-semibold">موضوع</th>
-                    <th className="px-2.5 py-2 font-semibold">آنالیز</th>
-                    <th className="px-2.5 py-2 font-semibold">مقدار اولیه</th>
-                    <th className="px-2.5 py-2 font-semibold">اعتبار اولیه</th>
-                    <th className="px-2.5 py-2 font-semibold">قیمت واحد</th>
-                    <th className="px-2.5 py-2 font-semibold">مصرف‌شده</th>
-                    <th className="px-2.5 py-2 font-semibold">باقی‌مانده</th>
-                    <th className="px-2.5 py-2 font-semibold">هزینه واقعی</th>
-                    <th className="px-2.5 py-2 font-semibold">مانده اعتبار</th>
-                    <th className="px-2.5 py-2 font-semibold">توضیحات</th>
+                    <th className="px-2.5 py-2 font-semibold">توضیحات آنالیز</th>
+                    <th className="px-2.5 py-2 font-semibold">مقدار اولیه موضوع</th>
+                    <th className="px-2.5 py-2 font-semibold">اعتبار اولیه موضوع (ریال)</th>
+                    <th className="px-2.5 py-2 font-semibold">بهای واحد اولیه (ریال)</th>
+                    <th className="px-2.5 py-2 font-semibold">مقدار تخصیص‌یافته دستورکارها</th>
+                    <th className="px-2.5 py-2 font-semibold">مانده مقدار موضوع</th>
+                    <th className="px-2.5 py-2 font-semibold">مبلغ دستورکارهای تخصیص‌یافته (ریال)</th>
+                    <th className="px-2.5 py-2 font-semibold">مانده اعتبار اولیه (ریال)</th>
+                    <th className="px-2.5 py-2 font-semibold">توضیحات مدیریتی</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECE7DD]">

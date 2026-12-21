@@ -1,6 +1,8 @@
 import {
   ComputedCostItemMetrics,
   ComputedProjectCostSummary,
+  ComputedProjectExecutionSummary,
+  ComputedWorkOrderExecutionSummary,
   ComputedWorkOrderRow,
   CostControlItem,
   CostControlItemStatus,
@@ -11,7 +13,9 @@ import {
   IntegratedFinancialBreakdown,
   ManagementInsightItem,
   ProjectCostControlLedger,
+  WorkOrderExecutionReport,
   WorkOrderStatus,
+  WorkOrderTopicAllocation,
 } from './types';
 import { toPersianDigits } from '../../utils/format';
 
@@ -162,6 +166,7 @@ export function createEmptyCostControlLedger(projectId: string): ProjectCostCont
     schemaVersion: COST_CONTROL_SCHEMA_VERSION,
     items: [],
     workOrders: [],
+    executionReports: [],
     stageControls: [],
     entityLinks: [],
     updatedAt: new Date().toISOString(),
@@ -778,3 +783,256 @@ export function formatRialFaSigned(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return '—';
   return `${formatNumberFaSigned(Math.round(value), 0)} ریال`;
 }
+
+// ==================== WORK ORDER EXECUTION REPORTS (PURE ENGINE) ====================
+
+export function calculateExecutionReportAmount(quantity: number, unitCost: number): number {
+  return safeFiniteNumber(quantity) * safeFiniteNumber(unitCost);
+}
+
+/**
+ * Validates that topic allocations never exceed 100% or the total work order amount.
+ */
+export function validateTopicAllocations(
+  totalAmount: number,
+  allocations: WorkOrderTopicAllocation[]
+): { valid: boolean; error?: string; totalPercent: number; totalAllocatedAmount: number } {
+  let totalPercent = 0;
+  let totalAllocatedAmount = 0;
+  const hasAnyAmount = allocations.some((a) => typeof a.amount === 'number' && Number.isFinite(a.amount));
+  const hasAnyPercent = allocations.some((a) => typeof a.percent === 'number' && Number.isFinite(a.percent));
+
+  for (const a of allocations) {
+    if (typeof a.amount === 'number' && Number.isFinite(a.amount)) {
+      if (a.amount < 0) {
+        return {
+          valid: false,
+          error: 'مبلغ تخصیص‌یافته به هر موضوع نمی‌تواند منفی باشد.',
+          totalPercent: 0,
+          totalAllocatedAmount: 0,
+        };
+      }
+      totalAllocatedAmount += a.amount;
+      if (totalAmount > 0) totalPercent += (a.amount * 100) / totalAmount;
+    } else if (typeof a.percent === 'number' && Number.isFinite(a.percent)) {
+      if (a.percent < 0) {
+        return {
+          valid: false,
+          error: 'درصد سهم هر موضوع نمی‌تواند منفی باشد.',
+          totalPercent: 0,
+          totalAllocatedAmount: 0,
+        };
+      }
+      totalPercent += a.percent;
+      totalAllocatedAmount += (totalAmount * a.percent) / 100;
+    }
+  }
+
+  if (hasAnyPercent && !hasAnyAmount && totalPercent > 100.001) {
+    return {
+      valid: false,
+      error: `مجموع درصدهای تخصیص‌یافته (${toPersianDigits(totalPercent.toFixed(1))}٪) از ۱۰۰٪ بیشتر است.`,
+      totalPercent,
+      totalAllocatedAmount,
+    };
+  }
+
+  if (hasAnyAmount && totalAmount >= 0 && totalAllocatedAmount > totalAmount + 0.5) {
+    return {
+      valid: false,
+      error: `مجموع مبالغ تخصیص‌یافته (${formatRialFaSigned(totalAllocatedAmount)}) از مبلغ کل دستورکار (${formatRialFaSigned(totalAmount)}) بیشتر است.`,
+      totalPercent,
+      totalAllocatedAmount,
+    };
+  }
+
+  return { valid: true, totalPercent, totalAllocatedAmount };
+}
+
+/**
+ * Computes execution report summary strictly for a single parent work order.
+ * - `approved` strictly includes status === 'تأیید فنی'
+ * - `returned` and `rejected` are NEVER included in approved or active recorded sums
+ * - Technical approval NEVER creates progress statements or payments
+ */
+export function computeWorkOrderExecutionSummary(
+  wo: CostControlWorkOrder,
+  allReports: WorkOrderExecutionReport[]
+): ComputedWorkOrderExecutionSummary {
+  const initialQuantity = safeFiniteNumber(wo.quantity);
+  const initialAmount = calculateWorkOrderRowTotal(wo.quantity, wo.unitCost);
+  const reports = allReports
+    .filter((r) => r && r.workOrderId === wo.id && r.projectId === wo.projectId)
+    .slice()
+    .sort((a, b) => {
+      const d = (b.reportDate || '').localeCompare(a.reportDate || '');
+      return d !== 0 ? d : (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+  let totalRecordedQuantity = 0;
+  let totalRecordedAmount = 0;
+  let approvedQuantity = 0;
+  let approvedAmount = 0;
+  let pendingQuantity = 0;
+  let pendingAmount = 0;
+  let returnedAmount = 0;
+  let rejectedAmount = 0;
+  let approvedCount = 0;
+  let pendingCount = 0;
+  let returnedCount = 0;
+  let rejectedCount = 0;
+
+  for (const r of reports) {
+    const qty = safeFiniteNumber(r.quantity);
+    const amt = calculateExecutionReportAmount(qty, r.unitCost);
+    if (r.status === 'تأیید فنی') {
+      approvedCount++;
+      approvedQuantity += qty;
+      approvedAmount += amt;
+      totalRecordedQuantity += qty;
+      totalRecordedAmount += amt;
+    } else if (r.status === 'برگشت برای اصلاح') {
+      returnedCount++;
+      returnedAmount += amt;
+    } else if (r.status === 'ردشده') {
+      rejectedCount++;
+      rejectedAmount += amt;
+    } else {
+      // 'ثبت اولیه گزارش اجرا' or 'در انتظار بررسی'
+      pendingCount++;
+      pendingQuantity += qty;
+      pendingAmount += amt;
+      totalRecordedQuantity += qty;
+      totalRecordedAmount += amt;
+    }
+  }
+
+  return {
+    workOrderId: wo.id,
+    initialQuantity,
+    initialAmount,
+    totalRecordedQuantity,
+    totalRecordedAmount,
+    approvedQuantity,
+    approvedAmount,
+    pendingQuantity,
+    pendingAmount,
+    returnedAmount,
+    rejectedAmount,
+    remainingQuantityVsApproved: initialQuantity - approvedQuantity,
+    remainingAmountVsApproved: initialAmount - approvedAmount,
+    remainingQuantityVsRecorded: initialQuantity - totalRecordedQuantity,
+    remainingAmountVsRecorded: initialAmount - totalRecordedAmount,
+    totalReportsCount: reports.length,
+    approvedCount,
+    pendingCount,
+    returnedCount,
+    rejectedCount,
+    reports,
+  };
+}
+
+/**
+ * Computes project-wide execution report summary strictly by unique report ID
+ * (ZERO double-counting across multi-topic work orders!).
+ * Per-topic shares follow the parent work order's exact allocation ratios.
+ */
+export function computeProjectExecutionSummary(
+  projectId: string,
+  items: CostControlItem[],
+  workOrders: CostControlWorkOrder[],
+  executionReports: WorkOrderExecutionReport[] = []
+): ComputedProjectExecutionSummary {
+  const validItemIds = new Set(
+    items.filter((i) => i.projectId === projectId).map((i) => i.id)
+  );
+  const projectWos = workOrders.filter((w) => w.projectId === projectId);
+  const projectReports = executionReports.filter((r) => r.projectId === projectId);
+
+  const byWorkOrder: Record<string, ComputedWorkOrderExecutionSummary> = {};
+  const byTopic: ComputedProjectExecutionSummary['byTopic'] = {};
+
+  for (const tid of validItemIds) {
+    byTopic[tid] = {
+      recordedAmount: 0,
+      approvedAmount: 0,
+      recordedQuantity: 0,
+      approvedQuantity: 0,
+      linkedStatementIds: [],
+    };
+  }
+
+  let totalRecordedAmount = 0;
+  let totalApprovedAmount = 0;
+  let totalPendingAmount = 0;
+  let totalReturnedAmount = 0;
+  let totalRejectedAmount = 0;
+  let approvedCount = 0;
+  let pendingCount = 0;
+  let returnedCount = 0;
+  let rejectedCount = 0;
+
+  const statementSets = new Map<string, Set<string>>();
+
+  for (const wo of projectWos) {
+    const woSummary = computeWorkOrderExecutionSummary(wo, projectReports);
+    byWorkOrder[wo.id] = woSummary;
+
+    totalRecordedAmount += woSummary.totalRecordedAmount;
+    totalApprovedAmount += woSummary.approvedAmount;
+    totalPendingAmount += woSummary.pendingAmount;
+    totalReturnedAmount += woSummary.returnedAmount;
+    totalRejectedAmount += woSummary.rejectedAmount;
+    approvedCount += woSummary.approvedCount;
+    pendingCount += woSummary.pendingCount;
+    returnedCount += woSummary.returnedCount;
+    rejectedCount += woSummary.rejectedCount;
+
+    const linkedItemIds = getEffectiveWorkOrderItemIds(wo).filter((id) =>
+      validItemIds.has(id)
+    );
+    if (linkedItemIds.length === 0) continue;
+
+    for (const tid of linkedItemIds) {
+      const alloc = computeWorkOrderAllocationForTopic(wo, tid, validItemIds);
+      const ratio = woSummary.initialAmount > 0 ? alloc.allocatedCost / woSummary.initialAmount : alloc.sharePercent / 100;
+      const bucket = byTopic[tid];
+      if (!bucket) continue;
+      bucket.recordedAmount += woSummary.totalRecordedAmount * ratio;
+      bucket.approvedAmount += woSummary.approvedAmount * ratio;
+      bucket.recordedQuantity += woSummary.totalRecordedQuantity * ratio;
+      bucket.approvedQuantity += woSummary.approvedQuantity * ratio;
+      let stSet = statementSets.get(tid);
+      if (!stSet) {
+        stSet = new Set<string>();
+        statementSets.set(tid, stSet);
+      }
+      for (const rep of woSummary.reports) {
+        if (rep.linkedStatementId) stSet.add(rep.linkedStatementId);
+      }
+    }
+  }
+
+  for (const [tid, stSet] of statementSets.entries()) {
+    if (byTopic[tid]) {
+      byTopic[tid].linkedStatementIds = Array.from(stSet);
+    }
+  }
+
+  return {
+    projectId,
+    totalReportsCount: projectReports.length,
+    totalRecordedAmount,
+    totalApprovedAmount,
+    totalPendingAmount,
+    totalReturnedAmount,
+    totalRejectedAmount,
+    approvedCount,
+    pendingCount,
+    returnedCount,
+    rejectedCount,
+    byWorkOrder,
+    byTopic,
+  };
+}
+

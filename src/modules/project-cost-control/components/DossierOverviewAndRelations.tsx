@@ -35,6 +35,7 @@ import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import {
   computeManagementInsights,
   computeProjectCostControlSummary,
+  computeProjectExecutionSummary,
   formatNumberFaSigned,
   formatPercentFa,
   formatRialFaSigned,
@@ -75,6 +76,8 @@ function computeFinancialBreakdown(params: {
   projectEvents: FinancialEvent[];
   estimatedTopicsCredit: number;
   workOrderActualCost: number;
+  executionRecordedTotal: number;
+  executionApprovedTotal: number;
 }): IntegratedFinancialBreakdown {
   const fin = calculateProjectFinancialLedger(
     params.project,
@@ -83,16 +86,24 @@ function computeFinancialBreakdown(params: {
     params.projectPayments,
     params.projectEvents
   );
+  const committedOrContract =
+    fin.committedAmount > 0 ? fin.committedAmount : fin.contractSummary.modifiedContractAmount;
   return {
     approvedCredit: fin.approvedCredit,
     allocatedCredit: fin.allocatedCredit,
     estimatedTopicsCredit: params.estimatedTopicsCredit,
     committedAmount: fin.committedAmount,
     workOrderActualCost: params.workOrderActualCost,
+    workOrderInitialTotal: params.workOrderActualCost,
+    executionRecordedTotal: params.executionRecordedTotal,
+    executionApprovedTotal: params.executionApprovedTotal,
     submittedStatementsAmount: fin.submittedGrossTotal,
     approvedStatementsAmount: fin.approvedPayableTotal,
     confirmedPaidAmount: fin.confirmedPaidTotal,
+    remainingCommitmentAmount: committedOrContract - fin.approvedPayableTotal,
     usableRemainingCredit: fin.usableRemainingCredit,
+    notifiedCredit: fin.notifiedCredit,
+    fundedCredit: fin.fundedCredit,
   };
 }
 
@@ -132,6 +143,17 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     [project.id, ledger.items, ledger.workOrders]
   );
 
+  const execSummary = useMemo(
+    () =>
+      computeProjectExecutionSummary(
+        project.id,
+        ledger.items,
+        ledger.workOrders,
+        ledger.executionReports ?? []
+      ),
+    [project.id, ledger.items, ledger.workOrders, ledger.executionReports]
+  );
+
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
 
   const financial = useMemo(
@@ -144,8 +166,20 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         projectEvents,
         estimatedTopicsCredit: summary.totalInitialCost,
         workOrderActualCost: uniqueWoCost,
+        executionRecordedTotal: execSummary.totalRecordedAmount,
+        executionApprovedTotal: execSummary.totalApprovedAmount,
       }),
-    [project, budget, projectStatements, projectPayments, projectEvents, summary.totalInitialCost, uniqueWoCost]
+    [
+      project,
+      budget,
+      projectStatements,
+      projectPayments,
+      projectEvents,
+      summary.totalInitialCost,
+      uniqueWoCost,
+      execSummary.totalRecordedAmount,
+      execSummary.totalApprovedAmount,
+    ]
   );
 
   const avgStageProgress = useMemo(() => {
@@ -235,15 +269,18 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
   };
 
   const financialCards = [
-    { label: 'اعتبار مصوب', value: financial.approvedCredit },
-    { label: 'اعتبار تخصیص‌یافته', value: financial.allocatedCredit },
-    { label: 'برآورد اعتبار موضوعات', value: financial.estimatedTopicsCredit },
-    { label: 'مبلغ تعهدشده', value: financial.committedAmount },
-    { label: 'هزینه واقعی دستورکار (یکتا)', value: financial.workOrderActualCost },
-    { label: 'صورت‌وضعیت ارائه‌شده', value: financial.submittedStatementsAmount },
-    { label: 'صورت‌وضعیت تأییدشده', value: financial.approvedStatementsAmount },
-    { label: 'پرداخت‌شده قطعی', value: financial.confirmedPaidAmount },
-    { label: 'مانده قابل استفاده', value: financial.usableRemainingCredit, highlight: true },
+    { label: 'اعتبار مصوب', source: 'بودجه پروژه', value: financial.approvedCredit },
+    { label: 'اعتبار تخصیص‌یافته', source: 'بودجه پروژه', value: financial.allocatedCredit },
+    { label: 'اعتبار اولیه موضوعات', source: 'دفتر موضوعات', value: financial.estimatedTopicsCredit },
+    { label: 'مبلغ تعهدشده', source: 'بودجه / قرارداد', value: financial.committedAmount },
+    { label: 'مبلغ اولیه دستورکارها', source: 'دستورکارهای یکتا', value: financial.workOrderInitialTotal ?? financial.workOrderActualCost },
+    { label: 'کارکرد واقعی ثبت‌شده', source: 'گزارش‌های اجرا', value: financial.executionRecordedTotal ?? 0 },
+    { label: 'کارکرد تأییدشده فنی', source: 'تأیید فنی گزارش اجرا', value: financial.executionApprovedTotal ?? 0 },
+    { label: 'صورت‌وضعیت ارائه‌شده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.submittedStatementsAmount },
+    { label: 'صورت‌وضعیت تأییدشده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.approvedStatementsAmount },
+    { label: 'پرداخت قطعی با سند', source: 'دفتر پرداخت‌ها', value: financial.confirmedPaidAmount },
+    { label: 'مانده تعهدات', source: 'تعهد منهای تأییدشده', value: financial.remainingCommitmentAmount ?? 0 },
+    { label: 'مانده اعتبار قابل استفاده', source: 'دفتر کل مالی', value: financial.usableRemainingCredit, highlight: true },
   ];
 
   const woStats = summary.workOrdersByStatus ?? {
@@ -259,14 +296,14 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     <div className="space-y-4">
       {/* Quick Jump Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3.5 shadow-xs">
-        <div className="text-xs font-semibold text-[#526071]">
-          نمای مدیریتی یکپارچه پرونده (بدون دوباره‌شماری مالی یا ادغام پروژه‌های مرتبط)
+        <div className="text-xs font-bold text-[#1F2933]">
+          داشبورد وضعیت کلی پروژه
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => onJumpRegister('work-orders')}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#243B5A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D3250]"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#243B5A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
           >
             <ClipboardList className="h-3.5 w-3.5" />
             دفتر دستورکارها
@@ -274,22 +311,22 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
           <button
             type="button"
             onClick={() => onJumpRegister('topics')}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6]"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6] cursor-pointer"
           >
             موضوعات و فعالیت‌ها
           </button>
           <button
             type="button"
             onClick={() => onJumpRegister('stages')}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6]"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6] cursor-pointer"
           >
             <Layers className="h-3.5 w-3.5" />
-            مراحل ۱۸گانه
+            مراحل ({toPersianDigits(project.stages.length)})
           </button>
           <button
             type="button"
             onClick={onJumpExports}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-1.5 text-xs font-semibold text-[#1E4D38] hover:bg-[#DFEFE5]"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-1.5 text-xs font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] cursor-pointer"
           >
             <FileDown className="h-3.5 w-3.5" />
             مرکز گزارش‌ها
@@ -392,18 +429,13 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
 
       {/* Three Independent Progress Indicators + Financial Consumption */}
       <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-[#1F2933]">
-            شاخص‌های مستقل پیشرفت (تفکیک مراحل، موضوعات، دستورکارها و مالی)
-          </h3>
-          <span className="text-[11px] text-[#64707D]">
-            تغییر هر شاخص به‌طور مستقل ثبت می‌شود و بر سایر شاخص‌ها بازنویسی نمی‌گردد.
-          </span>
-        </div>
+        <h3 className="text-sm font-bold text-[#1F2933]">
+          شاخص‌های مستقل پیشرفت
+        </h3>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
             <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-              <span>میانگین پیشرفت مراحل ۱۸گانه</span>
+              <span>میانگین پیشرفت مراحل ({toPersianDigits(project.stages.length)})</span>
               <span className="tabular-nums text-[#1D3250]">{formatPercentFa(avgStageProgress, 0)}</span>
             </div>
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
@@ -469,15 +501,10 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         </div>
       </div>
 
-      {/* 9 Separated Financial Indicators */}
+      {/* 12 Separated Financial Indicators with Explicit Source Labels */}
       <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-[#1F2933]">۹ شاخص تفکیک‌شده مالی پروژه</h3>
-          <span className="text-[11px] text-[#64707D]">
-            بر اساس پرونده مالی، قرارداد، صورت‌وضعیت‌ها، پرداخت‌ها و دستورکارهای غیرلغو
-          </span>
-        </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        <h3 className="text-sm font-bold text-[#1F2933]">۱۲ شاخص تفکیک‌شده مالی پروژه</h3>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           {financialCards.map((card) => (
             <div
               key={card.label}
@@ -489,7 +516,10 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                   : 'border-[#E3DDD1] bg-[#FBF9F5]'
               }`}
             >
-              <div className="text-[11px] text-[#526071]">{card.label}</div>
+              <div className="flex items-center justify-between gap-1 text-[11px] text-[#526071]">
+                <span>{card.label}</span>
+                <span className="text-[9.5px] text-[#788290]">{card.source}</span>
+              </div>
               <div
                 className={`mt-1 text-sm font-bold tabular-nums ${
                   card.highlight && card.value < 0
@@ -683,22 +713,76 @@ export const ProjectRelationsPanel: React.FC<ProjectRelationsPanelProps> = ({
     setShowForm(true);
   };
 
+  const isDirectionalType = (t: ProjectRelationType) =>
+    t === 'مادر و زیرپروژه' || t === 'وابسته' || t === 'ادامه‌دهنده / فاز بعدی';
+
+  const wouldCreateCycle = (src: string, tgt: string, relType: ProjectRelationType): boolean => {
+    if (!isDirectionalType(relType)) return false;
+    // Check if there is already a directed path tgt -> ... -> src among relations of this type
+    const adj = new Map<string, string[]>();
+    for (const r of relations) {
+      if (editingId && r.id === editingId) continue;
+      if (r.type !== relType) continue;
+      const list = adj.get(r.sourceProjectId) ?? [];
+      list.push(r.targetProjectId);
+      adj.set(r.sourceProjectId, list);
+    }
+    const visited = new Set<string>();
+    const stack = [tgt];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === src) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!visited.has(nxt)) stack.push(nxt);
+      }
+    }
+    return false;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetProjectId) {
-      setError('انتخاب پروژه مرتبط الزامی است.');
+      setError('انتخاب پروژه مقصد الزامی است.');
       return;
     }
+    if (targetProjectId === project.id) {
+      setError('پروژه نمی‌تواند با خودش ارتباط داشته باشد.');
+      return;
+    }
+
     const existing = editingId ? relations.find((r) => r.id === editingId) : undefined;
+    const finalSource = existing ? existing.sourceProjectId : project.id;
+    const finalTarget = existing
+      ? existing.sourceProjectId === project.id
+        ? targetProjectId
+        : existing.targetProjectId
+      : targetProjectId;
+
+    // Duplicate guard (unordered pair + same relation type)
+    const duplicate = relations.find((r) => {
+      if (existing && r.id === existing.id) return false;
+      const samePair =
+        (r.sourceProjectId === finalSource && r.targetProjectId === finalTarget) ||
+        (r.sourceProjectId === finalTarget && r.targetProjectId === finalSource);
+      return samePair && r.type === type;
+    });
+    if (duplicate) {
+      setError('این ارتباط با همین نوع بین دو پروژه قبلاً ثبت شده است.');
+      return;
+    }
+
+    if (wouldCreateCycle(finalSource, finalTarget, type)) {
+      setError('ثبت این ارتباط موجب ایجاد حلقه نامعتبر در زنجیره پروژه‌ها می‌شود.');
+      return;
+    }
+
     const now = new Date().toISOString();
     const record: ProjectRelation = {
       id: existing?.id || generateId('proj_rel'),
-      sourceProjectId: existing ? existing.sourceProjectId : project.id,
-      targetProjectId: existing
-        ? existing.sourceProjectId === project.id
-          ? targetProjectId
-          : existing.targetProjectId
-        : targetProjectId,
+      sourceProjectId: finalSource,
+      targetProjectId: finalTarget,
       type,
       status,
       registeredDate: registeredDate || todayIsoDate(),
@@ -714,29 +798,35 @@ export const ProjectRelationsPanel: React.FC<ProjectRelationsPanelProps> = ({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs">
-        <div>
-          <h3 className="flex items-center gap-1.5 text-base font-bold text-[#1F2933]">
-            <Link2 className="h-4 w-4 text-[#243B5A]" />
-            پروژه‌های مرتبط (دوطرفه)
-          </h3>
-          <p className="mt-0.5 text-xs text-[#64707D]">
-            ارتباطات بین پرونده‌ها صرفاً پیوند اطلاعاتی هستند و هیچ ادغام داده یا دوباره‌شماری مالی ایجاد نمی‌کنند.
-          </p>
-        </div>
+        <h3 className="flex items-center gap-1.5 text-base font-bold text-[#1F2933]">
+          <Link2 className="h-4 w-4 text-[#243B5A]" />
+          پروژه‌های مرتبط ({toPersianDigits(relations.length)})
+        </h3>
         <button
           type="button"
-          disabled={otherProjects.length === 0}
           onClick={() => {
             setEditingId(null);
+            setError('');
+            if (otherProjects.length === 0) {
+              setError('برای ایجاد ارتباط جدید، لازم است حداقل یک پروژه دیگر در سامانه ثبت شده باشد.');
+              setShowForm(false);
+              return;
+            }
             setTargetProjectId(otherProjects[0]?.id || '');
             setShowForm(true);
           }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#243B5A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D3250] disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#243B5A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
         >
           <Plus className="h-4 w-4" />
           ثبت ارتباط جدید
         </button>
       </div>
+
+      {!showForm && error && (
+        <div className="rounded-xl border border-[#E6D3A7] bg-[#FDF8EC] px-4 py-3 text-xs text-[#785616]">
+          {error}
+        </div>
+      )}
 
       {showForm && (
         <form
@@ -987,6 +1077,17 @@ export const UnifiedDossierExportsPanel: React.FC<UnifiedDossierExportsPanelProp
     [project.id, ledger.items, ledger.workOrders]
   );
 
+  const executionSummary = useMemo(
+    () =>
+      computeProjectExecutionSummary(
+        project.id,
+        ledger.items,
+        ledger.workOrders,
+        ledger.executionReports ?? []
+      ),
+    [project.id, ledger.items, ledger.workOrders, ledger.executionReports]
+  );
+
   const financial = useMemo(
     () =>
       computeFinancialBreakdown({
@@ -997,8 +1098,10 @@ export const UnifiedDossierExportsPanel: React.FC<UnifiedDossierExportsPanelProp
         projectEvents,
         estimatedTopicsCredit: summary.totalInitialCost,
         workOrderActualCost: summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost,
+        executionRecordedTotal: executionSummary.totalRecordedAmount,
+        executionApprovedTotal: executionSummary.totalApprovedAmount,
       }),
-    [project, budget, projectStatements, projectPayments, projectEvents, summary]
+    [project, budget, projectStatements, projectPayments, projectEvents, summary, executionSummary]
   );
 
   const exportContext: ProjectControlExportContext = useMemo(

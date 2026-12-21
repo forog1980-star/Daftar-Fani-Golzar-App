@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   ClipboardList,
   Download,
@@ -10,6 +12,7 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FileText,
+  GripVertical,
   History,
   Image as ImageIcon,
   Layers,
@@ -212,7 +215,17 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     setRelations(updated);
   };
 
+  // Guard against parent activeTab echo overwriting internal registers (root-cause fix for 1st-click bug!)
+  const prevProjectIdRef = useRef<string>(projectId);
+  const lastSelfEmittedTabRef = useRef<ProjectDetailTab | undefined>(activeTab);
+
   useEffect(() => {
+    const projectChanged = prevProjectIdRef.current !== projectId;
+    prevProjectIdRef.current = projectId;
+    if (!projectChanged && activeTab === lastSelfEmittedTabRef.current) {
+      return;
+    }
+    lastSelfEmittedTabRef.current = activeTab;
     const mapped = mapLegacyTabToSectionAndRegister(activeTab);
     setPrimarySection(mapped.section);
     setActiveRegister(mapped.register);
@@ -221,6 +234,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   useEffect(() => {
     if (externalOpenStatementKey > 0) {
+      lastSelfEmittedTabRef.current = 'minutes';
       setPrimarySection('manage');
       setActiveRegister('minutes');
       setTab('minutes');
@@ -231,28 +245,24 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const handleSelectRegister = (next: DossierRegisterId, docMode?: 'letters' | 'attachments') => {
     setPrimarySection('manage');
     setActiveRegister(next);
+    let legacy: ProjectDetailTab = 'control-hub';
     if (next === 'correspondence') {
-      const legacy: ProjectDetailTab = docMode === 'attachments' ? 'attachments' : 'correspondence';
-      setTab(legacy);
-      onTabChange?.(legacy);
+      legacy = docMode === 'attachments' ? 'attachments' : 'correspondence';
     } else if (next === 'stages') {
-      setTab('stages');
-      onTabChange?.('stages');
+      legacy = 'stages';
     } else if (next === 'contracts') {
-      setTab('contracts');
-      onTabChange?.('contracts');
+      legacy = 'contracts';
     } else if (next === 'minutes') {
-      setTab('minutes');
-      onTabChange?.('minutes');
+      legacy = 'minutes';
     } else if (next === 'actions') {
-      setTab('actions');
-      onTabChange?.('actions');
+      legacy = 'actions';
     } else if (next === 'work-orders') {
-      setTab('cost-control');
-      onTabChange?.('cost-control');
-    } else {
-      setTab('control-hub');
-      onTabChange?.('control-hub');
+      legacy = 'cost-control';
+    }
+    setTab(legacy);
+    if (legacy !== lastSelfEmittedTabRef.current) {
+      lastSelfEmittedTabRef.current = legacy;
+      onTabChange?.(legacy);
     }
   };
 
@@ -261,13 +271,52 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     setPrimarySection(mapped.section);
     setActiveRegister(mapped.register);
     setTab(next);
+    lastSelfEmittedTabRef.current = next;
     onTabChange?.(next);
+  };
+
+  const [stageFilter, setStageFilter] = useState<StageFilterMode>('همه');
+  const [stageSelectKey, setStageSelectKey] = useState<string>('همه');
+  const [draggingStageId, setDraggingStageId] = useState<string | null>(null);
+  const [dragOverStageId, setDragOverStageId] = useState<string | null>(null);
+  const topStageScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableStageScrollRef = useRef<HTMLDivElement | null>(null);
+  const stageScrollSyncingRef = useRef<'top' | 'table' | null>(null);
+  const [stageTableScrollWidth, setStageTableScrollWidth] = useState<number>(1300);
+
+  useEffect(() => {
+    if (primarySection !== 'manage' || activeRegister !== 'stages') return;
+    const tableEl = tableStageScrollRef.current;
+    if (!tableEl) return;
+    const updateWidth = () => {
+      setStageTableScrollWidth(tableEl.scrollWidth);
+    };
+    updateWidth();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : null;
+    if (ro) ro.observe(tableEl);
+    window.addEventListener('resize', updateWidth);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateWidth);
+    };
+  }, [primarySection, activeRegister, project?.stages.length ?? 0, stageFilter, stageSelectKey]);
+
+  const handleStageScrollSync = (source: 'top' | 'table') => {
+    if (stageScrollSyncingRef.current && stageScrollSyncingRef.current !== source) return;
+    const from = source === 'top' ? topStageScrollRef.current : tableStageScrollRef.current;
+    const to = source === 'top' ? tableStageScrollRef.current : topStageScrollRef.current;
+    if (!from || !to) return;
+    stageScrollSyncingRef.current = source;
+    if (Math.abs(to.scrollLeft - from.scrollLeft) > 1) {
+      to.scrollLeft = from.scrollLeft;
+    }
+    requestAnimationFrame(() => {
+      stageScrollSyncingRef.current = null;
+    });
   };
 
   const [editingProject, setEditingProject] = useState(false);
   const [newStageTitle, setNewStageTitle] = useState('');
-  const [stageFilter, setStageFilter] = useState<StageFilterMode>('همه');
-  const [stageSelectKey, setStageSelectKey] = useState<string>('همه');
   const [showScheduleHistory, setShowScheduleHistory] = useState(false);
 
   const [quickDocCat, setQuickDocCat] = useState<DocumentCategory | null>(null);
@@ -559,6 +608,54 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       },
       false
     );
+  };
+
+  const reorderStagesArray = async (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= project.stages.length ||
+      toIndex >= project.stages.length
+    ) {
+      return;
+    }
+    const next = [...project.stages];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    const reindexed = next.map((s, idx) => ({ ...s, order: idx + 1 }));
+    const entry: ProjectScheduleHistoryEntry = {
+      id: generateId('sch'),
+      timestamp: new Date().toISOString(),
+      stageId: moved.id,
+      stageTitle: moved.title,
+      fieldChanged: 'ترتیب نمایشی مرحله',
+      previousValue: String(fromIndex + 1),
+      newValue: String(toIndex + 1),
+    };
+    await store.saveProject(
+      {
+        ...project,
+        stages: reindexed,
+        scheduleHistory: [...(project.scheduleHistory ?? []), entry].slice(-120),
+      },
+      false
+    );
+  };
+
+  const handleMoveStage = async (stageId: string, direction: 'up' | 'down') => {
+    const fromIdx = project.stages.findIndex((s) => s.id === stageId);
+    if (fromIdx < 0) return;
+    const toIdx = direction === 'up' ? fromIdx - 1 : fromIdx + 1;
+    await reorderStagesArray(fromIdx, toIdx);
+  };
+
+  const handleReorderStageByIds = async (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    const fromIdx = project.stages.findIndex((s) => s.id === fromId);
+    const toIdx = project.stages.findIndex((s) => s.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    await reorderStagesArray(fromIdx, toIdx);
   };
 
   const addCustomStage = async () => {
@@ -1295,24 +1392,21 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           )}
         </div>
 
-        {/* Clean 3 Primary Sections Bar */}
+        {/* Clean 3 Primary Sections Bar (Titles only — zero redundant subtitles) */}
         <div className="grid grid-cols-1 gap-2 border-t border-[#E8E5DE] pt-3 sm:grid-cols-3">
           {(
             [
               {
                 key: 'manage' as PrimaryDossierSection,
                 label: 'مدیریت پروژه',
-                sub: 'داشبورد و ۹ دفتر تخصصی مستقل',
               },
               {
                 key: 'reports' as PrimaryDossierSection,
                 label: 'گزارش‌ها و خروجی پرونده',
-                sub: 'مشاهده و بررسی ۱۰ گزارش پرونده',
               },
               {
                 key: 'details' as PrimaryDossierSection,
                 label: 'ویرایش و مشخصات پرونده',
-                sub: 'اطلاعات پایه، تصویر، گالری و دفتر کل مالی',
               },
             ]
           ).map((sec) => {
@@ -1322,20 +1416,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 key={sec.key}
                 type="button"
                 onClick={() => setPrimarySection(sec.key)}
-                className={`flex flex-col items-start rounded-xl px-4 py-2.5 text-right transition-colors cursor-pointer ${
+                className={`flex items-center justify-center rounded-xl px-4 py-3 text-center transition-colors cursor-pointer ${
                   isActive
                     ? 'border border-[#243B5A] bg-[#243B5A] text-white shadow-xs'
                     : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#263448] hover:bg-[#F2EEE6]'
                 }`}
               >
                 <span className="text-xs font-bold">{sec.label}</span>
-                <span
-                  className={`mt-0.5 text-[11px] ${
-                    isActive ? 'text-white/80' : 'text-[#64707D]'
-                  }`}
-                >
-                  {sec.sub}
-                </span>
               </button>
             );
           })}
@@ -1373,14 +1460,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {primarySection === 'details' && (
         <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8E5DE] pb-4">
-            <div>
-              <h3 className="text-base font-bold text-[#1F2933]">
-                مشخصات پایه، تصویر شاخص و دفتر کل مالی پرونده
-              </h3>
-              <p className="mt-0.5 text-xs text-[#64707D]">
-                برای ویرایش نام، کد، پیمانکار، تاریخ‌ها یا اطلاعات قرارداد از دکمه مقابل استفاده کنید.
-              </p>
-            </div>
+            <h3 className="text-base font-bold text-[#1F2933]">
+              مشخصات پایه، تصویر شاخص و دفتر کل مالی پرونده
+            </h3>
             <button
               type="button"
               onClick={() => setEditingProject(true)}
@@ -1635,6 +1717,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 ledger={costLedger}
                 projectDocs={projectDocs}
                 projectAttachments={projectAttachments}
+                projectStatements={projectStatements}
+                projectPayments={payments}
                 letterhead={store.settings.letterhead}
                 globalSearchQuery={activeDossierQuery}
                 initialSelectedTopicId={jumpTopicId}
@@ -1789,12 +1873,26 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               </div>
             </div>
 
-            <div className="w-full overflow-x-auto rounded-lg border border-[#E2DDD2]">
-              <table className="w-full min-w-[1200px] border-collapse text-right text-xs">
+            {/* Top Synchronized Horizontal Scrollbar */}
+            <div
+              ref={topStageScrollRef}
+              onScroll={() => handleStageScrollSync('top')}
+              className="w-full overflow-x-auto rounded-t-lg border border-b-0 border-[#E2DDD2] bg-[#FAF8F3]"
+              aria-label="نوار پیمایش افقی بالای جدول مراحل"
+            >
+              <div style={{ width: `${stageTableScrollWidth}px`, height: '14px' }} />
+            </div>
+
+            <div
+              ref={tableStageScrollRef}
+              onScroll={() => handleStageScrollSync('table')}
+              className="w-full overflow-x-auto rounded-b-lg border border-[#E2DDD2]"
+            >
+              <table className="w-full min-w-[1280px] border-collapse text-right text-xs">
                 <thead>
                   <tr className="border-b border-[#E2DDD2] bg-[#FAF8F3] text-[#5B6573]">
-                    <th className="sticky right-0 z-10 w-[220px] min-w-[190px] border-l border-[#E2DDD2] bg-[#FAF8F3] px-3.5 py-3 font-semibold text-[#243B5A]">
-                      مرحله اجرایی
+                    <th className="sticky right-0 z-10 w-[290px] min-w-[260px] border-l border-[#E2DDD2] bg-[#FAF8F3] px-3 py-3 font-semibold text-[#243B5A]">
+                      ترتیب و مرحله اجرایی
                     </th>
                     <th className="w-[56px] px-2 py-3 text-center font-medium">فعال</th>
                     <th className="w-[130px] px-2 py-3 font-medium">وضعیت اجرا</th>
@@ -1818,19 +1916,87 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   ) : (
                     filteredStages.map((st) => {
                       const originalIndex = project.stages.findIndex((x) => x.id === st.id);
+                      const isFirst = originalIndex <= 0;
+                      const isLast = originalIndex >= project.stages.length - 1;
+                      const isDragOver = dragOverStageId === st.id && draggingStageId !== st.id;
                       return (
                         <tr
                           key={st.id}
-                          className={st.enabled ? 'bg-[#FFFFFF] hover:bg-[#FAF8F3]' : 'bg-[#FAF8F3] opacity-65'}
+                          draggable
+                          onDragStart={(e) => {
+                            const tag = (e.target as HTMLElement)?.tagName;
+                            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') {
+                              e.preventDefault();
+                              return;
+                            }
+                            setDraggingStageId(st.id);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', st.id);
+                          }}
+                          onDragOver={(e) => {
+                            if (!draggingStageId) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverStageId !== st.id) setDragOverStageId(st.id);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverStageId === st.id) setDragOverStageId(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const sourceId = e.dataTransfer.getData('text/plain') || draggingStageId;
+                            setDraggingStageId(null);
+                            setDragOverStageId(null);
+                            if (sourceId && sourceId !== st.id) {
+                              void handleReorderStageByIds(sourceId, st.id);
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDraggingStageId(null);
+                            setDragOverStageId(null);
+                          }}
+                          className={`${
+                            st.enabled ? 'bg-[#FFFFFF] hover:bg-[#FAF8F3]' : 'bg-[#FAF8F3] opacity-65'
+                          } ${isDragOver ? 'ring-2 ring-inset ring-[#243B5A] bg-[#EEF3F9]' : ''}`}
                         >
-                          <td className="sticky right-0 z-10 border-l border-[#E2DDD2] bg-inherit px-3.5 py-3 font-medium text-[#263448]">
-                            <div className="flex items-center justify-between gap-2">
-                              <span>
-                                {toPersianDigits(originalIndex + 1)}. {st.title}
-                              </span>
-                              {st.enabled && st.status === 'انجام‌شده' && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-[#4F7765]" />
-                              )}
+                          <td className="sticky right-0 z-10 border-l border-[#E2DDD2] bg-inherit px-2.5 py-2.5 font-medium text-[#263448]">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1 min-w-0">
+                                <span
+                                  className="cursor-grab text-[#94A3B8] hover:text-[#243B5A]"
+                                  title="برای تغییر ترتیب بکشید و رها کنید"
+                                >
+                                  <GripVertical className="h-3.5 w-3.5 shrink-0" />
+                                </span>
+                                <span className="truncate">
+                                  {toPersianDigits(originalIndex + 1)}. {st.title}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                {st.enabled && st.status === 'انجام‌شده' && (
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-[#4F7765] ml-0.5" />
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isFirst}
+                                  onClick={() => void handleMoveStage(st.id, 'up')}
+                                  title="انتقال به بالا"
+                                  aria-label={`انتقال مرحله ${st.title} به بالا`}
+                                  className="rounded border border-[#D7D2C6] bg-white p-0.5 text-[#243B5A] hover:bg-[#EEF3F9] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isLast}
+                                  onClick={() => void handleMoveStage(st.id, 'down')}
+                                  title="انتقال به پایین"
+                                  aria-label={`انتقال مرحله ${st.title} به پایین`}
+                                  className="rounded border border-[#D7D2C6] bg-white p-0.5 text-[#243B5A] hover:bg-[#EEF3F9] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                              </div>
                             </div>
                           </td>
                           <td className="px-2 py-3 text-center">
@@ -2007,14 +2173,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           <div className="space-y-6">
             <div className="rounded-xl border border-[#D4CEBF] bg-[#FAF8F3] p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#243B5A]">
-                    مدیریت الحاقیه‌ها، افزایش/کاهش مبلغ و تمدید مدت قرارداد
-                  </h3>
-                  <p className="text-[11px] text-[#5B6573]">
-                    مبلغ اولیه قرارداد ثابت باقی می‌ماند و الحاقیه‌های مصوب مبلغ اصلاح‌شده قرارداد را محاسبه می‌کنند.
-                  </p>
-                </div>
+                <h3 className="text-sm font-semibold text-[#243B5A]">
+                  مدیریت الحاقیه‌ها، افزایش/کاهش مبلغ و تمدید مدت قرارداد
+                </h3>
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 text-xs tabular-nums">
@@ -2402,14 +2563,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           <div className="space-y-4">
             <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#243B5A]">
-                    بارگذاری و شناسنامه‌دار کردن فایل‌های پیوست پرونده
-                  </h3>
-                  <p className="mt-0.5 text-xs text-[#5B6573]">
-                    فرمت‌های مجاز: تصویر، PDF، Word، Excel و سایر فایل‌ها (ذخیره‌سازی محلی بدون تکرار فایل)
-                  </p>
-                </div>
+                <h3 className="text-sm font-semibold text-[#243B5A]">
+                  بارگذاری و شناسنامه‌دار کردن فایل‌های پیوست پرونده
+                </h3>
                 <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
                   <span>افزودن فایل پیوست</span>

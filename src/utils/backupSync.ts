@@ -19,8 +19,13 @@ import { saveBinaryFile, SaveFileOutcome, syncAttachmentToDesktopDisk } from './
 import {
   exportAllCostControlLedgers,
   importAllCostControlLedgers,
+  importAllProjectRelations,
+  loadAllProjectRelations,
 } from '../modules/project-cost-control/storage';
-import type { ProjectCostControlLedger } from '../modules/project-cost-control/types';
+import type {
+  ProjectCostControlLedger,
+  ProjectRelation,
+} from '../modules/project-cost-control/types';
 
 const SYNC_STORES: SyncEntityStore[] = [
   'projects',
@@ -83,6 +88,7 @@ export async function buildFullZipBackupBlob(
   const projectImages = await db.getAll('projectImages');
   const settings = await db.get('settings', 'app-settings');
   const costControlLedgers = await exportAllCostControlLedgers();
+  const projectRelations = await loadAllProjectRelations();
 
   const attachments = await db.getAll('attachments');
   const attachmentsManifest = [];
@@ -127,6 +133,7 @@ export async function buildFullZipBackupBlob(
       golzarImages,
       projectImages,
       costControlLedgers,
+      projectRelations,
     },
     officialLogoDataUrl: settings?.officialLogoDataUrl,
     attachments: attachmentsManifest,
@@ -223,6 +230,12 @@ export async function restoreFullZipBackup(
         'replace'
       )
     : 0;
+  const restoredProjectRelationsCount = Array.isArray(parsed.data.projectRelations)
+    ? await importAllProjectRelations(
+        parsed.data.projectRelations as ProjectRelation[],
+        'replace'
+      )
+    : 0;
 
   // Mirror restored attachments physically into D:\Daftar-Fani-Golzar\Attachments\ on Windows Desktop
   for (const att of restoredAttachments) {
@@ -250,6 +263,7 @@ export async function restoreFullZipBackup(
       attachments: restoreData.attachments.length,
       images: (restoreData.golzarImages?.length ?? 0) + (restoreData.projectImages?.length ?? 0),
       costControlLedgers: restoredCostControlCount,
+      projectRelations: restoredProjectRelationsCount,
     },
   };
 }
@@ -328,6 +342,10 @@ export async function buildSyncPackage(
   const costControlLedgers = allCostControlLedgers.filter(
     (l) => !sampleProjectIds.has(l.projectId)
   );
+  const allProjectRelations = await loadAllProjectRelations();
+  const projectRelations = allProjectRelations.filter(
+    (r) => !sampleProjectIds.has(r.sourceProjectId) && !sampleProjectIds.has(r.targetProjectId)
+  );
 
   return convertDatesToJalaliDeep({
     schemaVersion: 3,
@@ -338,9 +356,13 @@ export async function buildSyncPackage(
     golzarImages,
     projectImages,
     costControlLedgers,
+    projectRelations,
     officialLogoDataUrl: includeMedia ? settings?.officialLogoDataUrl : undefined,
     attachmentsMeta,
-  } as SyncPackage & { costControlLedgers?: ProjectCostControlLedger[] });
+  } as SyncPackage & {
+    costControlLedgers?: ProjectCostControlLedger[];
+    projectRelations?: ProjectRelation[];
+  });
 }
 
 export interface SyncAnalysisResult {
@@ -355,6 +377,7 @@ export interface SyncAnalysisResult {
   newGolzarImages: GolzarImageRecord[];
   newProjectImages: ProjectImageRecord[];
   incomingCostControlLedgers?: ProjectCostControlLedger[];
+  incomingProjectRelations?: ProjectRelation[];
   incomingLogoDataUrl?: string;
 }
 
@@ -491,10 +514,25 @@ export async function analyzeIncomingSyncPackage(rawPkg: SyncPackage): Promise<S
   });
 
   const rawCostControl = (
-    pkg as SyncPackage & { costControlLedgers?: ProjectCostControlLedger[] }
+    pkg as SyncPackage & {
+      costControlLedgers?: ProjectCostControlLedger[];
+      projectRelations?: ProjectRelation[];
+    }
   ).costControlLedgers;
   const incomingCostControlLedgers = Array.isArray(rawCostControl)
     ? rawCostControl.filter((l) => l && !skippedSampleProjectIds.has(l.projectId || l.id))
+    : undefined;
+
+  const rawRelations = (
+    pkg as SyncPackage & { projectRelations?: ProjectRelation[] }
+  ).projectRelations;
+  const incomingProjectRelations = Array.isArray(rawRelations)
+    ? rawRelations.filter(
+        (r) =>
+          r &&
+          !skippedSampleProjectIds.has(r.sourceProjectId) &&
+          !skippedSampleProjectIds.has(r.targetProjectId)
+      )
     : undefined;
 
   return {
@@ -509,6 +547,7 @@ export async function analyzeIncomingSyncPackage(rawPkg: SyncPackage): Promise<S
     newGolzarImages,
     newProjectImages,
     incomingCostControlLedgers,
+    incomingProjectRelations,
     incomingLogoDataUrl: pkg.officialLogoDataUrl,
   };
 }
@@ -548,6 +587,12 @@ export async function applyApprovedSyncDecisions(
       analysis.incomingCostControlLedgers.length > 0
     ) {
       await importAllCostControlLedgers(analysis.incomingCostControlLedgers, 'merge');
+    }
+    if (
+      analysis.incomingProjectRelations &&
+      analysis.incomingProjectRelations.length > 0
+    ) {
+      await importAllProjectRelations(analysis.incomingProjectRelations, 'merge');
     }
   }
 

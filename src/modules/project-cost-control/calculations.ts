@@ -3,13 +3,18 @@ import {
   ComputedProjectCostSummary,
   ComputedWorkOrderRow,
   CostControlItem,
+  CostControlItemStatus,
+  CostControlTrackingMode,
+  CostControlUnitSummary,
   CostControlWarning,
   CostControlWorkOrder,
+  IntegratedFinancialBreakdown,
+  ManagementInsightItem,
   ProjectCostControlLedger,
 } from './types';
 import { toPersianDigits } from '../../utils/format';
 
-export const COST_CONTROL_SCHEMA_VERSION = 1;
+export const COST_CONTROL_SCHEMA_VERSION = 2;
 export const DEFAULT_FREE_FIELD_1_LABEL = 'ستون آزاد اول';
 export const DEFAULT_FREE_FIELD_2_LABEL = 'ستون آزاد دوم';
 
@@ -26,6 +31,34 @@ export function normalizeLetterKey(raw: string): string {
     .toLowerCase();
 }
 
+export function getEffectiveTrackingMode(item: CostControlItem): CostControlTrackingMode {
+  if (item.trackingMode === 'lump-sum' || item.trackingMode === 'milestone') {
+    return item.trackingMode;
+  }
+  return 'quantity';
+}
+
+export function getEffectiveUnit(item: CostControlItem): string {
+  const mode = getEffectiveTrackingMode(item);
+  const trimmed = (item.unit ?? '').trim();
+  if (trimmed) return trimmed;
+  if (mode === 'lump-sum') return 'مقطوع';
+  if (mode === 'milestone') return 'مرحله';
+  return 'عدد';
+}
+
+export function getEffectiveItemStatus(item: CostControlItem): CostControlItemStatus {
+  if (item.archived) return 'بایگانی';
+  if (item.status) return item.status;
+  return 'در حال انجام';
+}
+
+export function getTrackingModeLabel(mode: CostControlTrackingMode): string {
+  if (mode === 'lump-sum') return 'مبلغ مقطوع';
+  if (mode === 'milestone') return 'مرحله‌محور';
+  return 'مقدارمحور';
+}
+
 export function createEmptyCostControlLedger(projectId: string): ProjectCostControlLedger {
   return {
     id: projectId,
@@ -33,6 +66,8 @@ export function createEmptyCostControlLedger(projectId: string): ProjectCostCont
     schemaVersion: COST_CONTROL_SCHEMA_VERSION,
     items: [],
     workOrders: [],
+    stageControls: [],
+    entityLinks: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -53,11 +88,13 @@ export function calculateWorkOrderRowTotal(quantity: number, unitCost: number): 
 }
 
 /**
- * Pure single-source-of-truth calculation engine matching the reference Excel workbook:
+ * Pure single-source-of-truth calculation engine matching both v1 reference Excel
+ * and v2 Integrated Project Control:
  * - Zero hardcoded sample records.
  * - Real negative values are NEVER clamped or hidden.
  * - Remaining cost = Initial total cost - ACTUAL consumed cost (never remainingQty * initialUnitCost).
- * - Division by zero returns null + explicit warning.
+ * - Heterogeneous units (e.g. جلد / ساعت / مترمربع) are aggregated separately in `unitSummaries`.
+ * - Division by zero returns null + explicit warning (only where meaningful for trackingMode).
  */
 export function computeProjectCostControlSummary(
   projectId: string,
@@ -115,6 +152,12 @@ export function computeProjectCostControlSummary(
       return a.createdAt.localeCompare(b.createdAt);
     });
 
+    const trackingMode = getEffectiveTrackingMode(item);
+    const unitLabel = getEffectiveUnit(item);
+    const statusLabel = getEffectiveItemStatus(item);
+    const executionProgress = Math.max(0, Math.min(100, safeFiniteNumber(item.executionProgress ?? 0)));
+    const isQtyTracked = trackingMode === 'quantity';
+
     const itemWarnings: CostControlWarning[] = [];
     const hasEmptyQty =
       item.initialQuantity === null ||
@@ -128,28 +171,30 @@ export function computeProjectCostControlSummary(
     const initialQuantity = hasEmptyQty ? 0 : safeFiniteNumber(item.initialQuantity);
     const initialTotalCost = hasEmptyCost ? 0 : safeFiniteNumber(item.initialTotalCost);
     const initialUnitCost =
-      initialQuantity > 0 ? initialTotalCost / initialQuantity : null;
+      isQtyTracked && initialQuantity > 0 ? initialTotalCost / initialQuantity : null;
 
-    if (hasEmptyQty) {
-      itemWarnings.push({
-        id: `${item.id}-empty-qty`,
-        code: 'EMPTY_INITIAL_QTY',
-        severity: 'warning',
-        scope: 'item',
-        itemId: item.id,
-        itemTitle: item.title,
-        message: `تعداد اولیه برای موضوع «${item.title}» وارد نشده است.`,
-      });
-    } else if (initialQuantity === 0) {
-      itemWarnings.push({
-        id: `${item.id}-div-zero-qty`,
-        code: 'DIVIDE_BY_ZERO_QTY',
-        severity: 'warning',
-        scope: 'item',
-        itemId: item.id,
-        itemTitle: item.title,
-        message: `تعداد اولیه موضوع «${item.title}» صفر است؛ محاسبه قیمت واحد و درصد مصرف تعدادی امکان‌پذیر نیست (جلوگیری از تقسیم بر صفر).`,
-      });
+    if (isQtyTracked) {
+      if (hasEmptyQty) {
+        itemWarnings.push({
+          id: `${item.id}-empty-qty`,
+          code: 'EMPTY_INITIAL_QTY',
+          severity: 'warning',
+          scope: 'item',
+          itemId: item.id,
+          itemTitle: item.title,
+          message: `مقدار اولیه برای موضوع «${item.title}» وارد نشده است.`,
+        });
+      } else if (initialQuantity === 0) {
+        itemWarnings.push({
+          id: `${item.id}-div-zero-qty`,
+          code: 'DIVIDE_BY_ZERO_QTY',
+          severity: 'warning',
+          scope: 'item',
+          itemId: item.id,
+          itemTitle: item.title,
+          message: `مقدار اولیه موضوع «${item.title}» صفر است؛ محاسبه قیمت واحد و درصد مصرف تعدادی امکان‌پذیر نیست (جلوگیری از تقسیم بر صفر).`,
+        });
+      }
     }
 
     if (hasEmptyCost) {
@@ -160,7 +205,7 @@ export function computeProjectCostControlSummary(
         scope: 'item',
         itemId: item.id,
         itemTitle: item.title,
-        message: `قیمت کل اولیه (ریال) برای موضوع «${item.title}» وارد نشده است.`,
+        message: `اعتبار اولیه (ریال) برای موضوع «${item.title}» وارد نشده است.`,
       });
     } else if (initialTotalCost === 0) {
       itemWarnings.push({
@@ -170,7 +215,7 @@ export function computeProjectCostControlSummary(
         scope: 'item',
         itemId: item.id,
         itemTitle: item.title,
-        message: `قیمت کل اولیه موضوع «${item.title}» صفر است؛ محاسبه درصد مصرف مالی امکان‌پذیر نیست (جلوگیری از تقسیم بر صفر).`,
+        message: `اعتبار اولیه موضوع «${item.title}» صفر است؛ محاسبه درصد مصرف مالی امکان‌پذیر نیست (جلوگیری از تقسیم بر صفر).`,
       });
     }
 
@@ -198,7 +243,7 @@ export function computeProjectCostControlSummary(
           itemTitle: item.title,
           workOrderId: wo.id,
           letterNumber: wo.letterNumber,
-          message: `در موضوع «${item.title}» دستورکار «${wo.letterNumber || 'بدون شماره'}» دارای تعداد مصرفی منفی (${toPersianDigits(qty)}) است.`,
+          message: `در موضوع «${item.title}» دستورکار «${wo.letterNumber || 'بدون شماره'}» دارای مقدار مصرفی منفی (${toPersianDigits(qty)}) است.`,
         });
       }
       if (hasNegativeUnitCost) {
@@ -243,14 +288,18 @@ export function computeProjectCostControlSummary(
     const remainingQuantity = initialQuantity - consumedQuantity;
     const remainingTotalCost = initialTotalCost - consumedTotalCost;
 
-    const qtyConsumedPercent = computePercent(consumedQuantity, initialQuantity);
-    const qtyRemainingPercent = computePercent(remainingQuantity, initialQuantity);
+    const qtyConsumedPercent = isQtyTracked
+      ? computePercent(consumedQuantity, initialQuantity)
+      : null;
+    const qtyRemainingPercent = isQtyTracked
+      ? computePercent(remainingQuantity, initialQuantity)
+      : null;
 
     const costConsumedPercent = computePercent(consumedTotalCost, initialTotalCost);
     const costRemainingPercent = computePercent(remainingTotalCost, initialTotalCost);
 
     // Separate warnings for quantity overrun vs budget overrun
-    if (initialQuantity > 0 && consumedQuantity > initialQuantity) {
+    if (isQtyTracked && initialQuantity > 0 && consumedQuantity > initialQuantity) {
       itemWarnings.push({
         id: `${item.id}-qty-exceeded`,
         code: 'QTY_EXCEEDED_INITIAL',
@@ -258,10 +307,10 @@ export function computeProjectCostControlSummary(
         scope: 'item',
         itemId: item.id,
         itemTitle: item.title,
-        message: `هشدار تعدادی: مصرف موضوع «${item.title}» (${toPersianDigits(consumedQuantity)}) از تعداد اولیه (${toPersianDigits(initialQuantity)}) بیشتر شده است.`,
+        message: `هشدار مقداری: مصرف موضوع «${item.title}» (${toPersianDigits(consumedQuantity)} ${unitLabel}) از مقدار اولیه (${toPersianDigits(initialQuantity)} ${unitLabel}) بیشتر شده است.`,
       });
     }
-    if (remainingQuantity < 0) {
+    if (isQtyTracked && remainingQuantity < 0) {
       itemWarnings.push({
         id: `${item.id}-neg-rem-qty`,
         code: 'NEGATIVE_REMAINING_QTY',
@@ -269,7 +318,7 @@ export function computeProjectCostControlSummary(
         scope: 'item',
         itemId: item.id,
         itemTitle: item.title,
-        message: `مانده تعداد موضوع «${item.title}» منفی است (${toPersianDigits(remainingQuantity)}).`,
+        message: `مانده مقدار موضوع «${item.title}» منفی است (${toPersianDigits(remainingQuantity)} ${unitLabel}).`,
       });
     }
     if (qtyConsumedPercent !== null && qtyConsumedPercent > 100) {
@@ -280,7 +329,7 @@ export function computeProjectCostControlSummary(
         scope: 'item',
         itemId: item.id,
         itemTitle: item.title,
-        message: `درصد مصرف تعدادی موضوع «${item.title}» از ۱۰۰٪ عبور کرده است (${toPersianDigits(qtyConsumedPercent.toFixed(1))}٪).`,
+        message: `درصد مصرف مقداری موضوع «${item.title}» از ۱۰۰٪ عبور کرده است (${toPersianDigits(qtyConsumedPercent.toFixed(1))}٪).`,
       });
     }
 
@@ -322,6 +371,10 @@ export function computeProjectCostControlSummary(
     itemMetrics.push({
       item,
       workOrders: computedWos,
+      trackingMode,
+      unitLabel,
+      executionProgress,
+      statusLabel,
       initialQuantity,
       initialTotalCost,
       initialUnitCost,
@@ -339,21 +392,54 @@ export function computeProjectCostControlSummary(
 
   const activeMetrics = itemMetrics.filter((m) => !m.item.archived);
   const archivedMetrics = itemMetrics.filter((m) => m.item.archived);
+  const completedItemsCount = activeMetrics.filter((m) => m.statusLabel === 'تکمیل‌شده').length;
 
-  // Project totals aggregate strictly active (non-archived) items
-  const totalInitialQuantity = activeMetrics.reduce((s, m) => s + m.initialQuantity, 0);
-  const totalConsumedQuantity = activeMetrics.reduce((s, m) => s + m.consumedQuantity, 0);
-  const totalRemainingQuantity = activeMetrics.reduce((s, m) => s + m.remainingQuantity, 0);
+  // Group quantity totals strictly by unit so heterogeneous units are NEVER mixed
+  const unitMap = new Map<string, { itemsCount: number; init: number; cons: number; rem: number }>();
+  for (const m of activeMetrics) {
+    if (m.trackingMode !== 'quantity') continue;
+    const key = m.unitLabel || 'عدد';
+    const prev = unitMap.get(key) ?? { itemsCount: 0, init: 0, cons: 0, rem: 0 };
+    prev.itemsCount += 1;
+    prev.init += m.initialQuantity;
+    prev.cons += m.consumedQuantity;
+    prev.rem += m.remainingQuantity;
+    unitMap.set(key, prev);
+  }
+  const unitSummaries: CostControlUnitSummary[] = Array.from(unitMap.entries()).map(
+    ([unit, vals]) => ({
+      unit,
+      itemsCount: vals.itemsCount,
+      initialQuantity: vals.init,
+      consumedQuantity: vals.cons,
+      remainingQuantity: vals.rem,
+      consumedPercent: computePercent(vals.cons, vals.init),
+    })
+  );
+  const hasHeterogeneousUnits = unitSummaries.length > 1;
+  const isSingleQuantityUnit = unitSummaries.length === 1;
+
+  // Legacy-compatible totals (aggregate active quantity items strictly; financial totals include ALL active topics)
+  const qtyActiveMetrics = activeMetrics.filter((m) => m.trackingMode === 'quantity');
+  const totalInitialQuantity = qtyActiveMetrics.reduce((s, m) => s + m.initialQuantity, 0);
+  const totalConsumedQuantity = qtyActiveMetrics.reduce((s, m) => s + m.consumedQuantity, 0);
+  const totalRemainingQuantity = qtyActiveMetrics.reduce((s, m) => s + m.remainingQuantity, 0);
 
   const totalInitialCost = activeMetrics.reduce((s, m) => s + m.initialTotalCost, 0);
   const totalConsumedCost = activeMetrics.reduce((s, m) => s + m.consumedTotalCost, 0);
   const totalRemainingCost = totalInitialCost - totalConsumedCost;
 
   const weightedAverageUnitCost =
-    totalInitialQuantity > 0 ? totalInitialCost / totalInitialQuantity : null;
+    isSingleQuantityUnit && totalInitialQuantity > 0
+      ? qtyActiveMetrics.reduce((s, m) => s + m.initialTotalCost, 0) / totalInitialQuantity
+      : null;
 
-  const qtyConsumedPercent = computePercent(totalConsumedQuantity, totalInitialQuantity);
-  const qtyRemainingPercent = computePercent(totalRemainingQuantity, totalInitialQuantity);
+  const qtyConsumedPercent = isSingleQuantityUnit
+    ? computePercent(totalConsumedQuantity, totalInitialQuantity)
+    : null;
+  const qtyRemainingPercent = isSingleQuantityUnit
+    ? computePercent(totalRemainingQuantity, totalInitialQuantity)
+    : null;
 
   const costConsumedPercent = computePercent(totalConsumedCost, totalInitialCost);
   const costRemainingPercent = computePercent(totalRemainingCost, totalInitialCost);
@@ -361,6 +447,7 @@ export function computeProjectCostControlSummary(
   return {
     projectId,
     activeItemsCount: activeMetrics.length,
+    completedItemsCount,
     archivedItemsCount: archivedMetrics.length,
     totalItemsCount: itemMetrics.length,
     totalWorkOrdersCount: scopedWorkOrders.length,
@@ -378,9 +465,131 @@ export function computeProjectCostControlSummary(
     qtyRemainingPercent,
     costConsumedPercent,
     costRemainingPercent,
+    unitSummaries,
+    hasHeterogeneousUnits,
+    isSingleQuantityUnit,
     allWarnings,
     duplicateLetterNumbers,
   };
+}
+
+/**
+ * Generates data-backed Management Insights strictly from real records (never fabricates warnings).
+ */
+export function computeManagementInsights(params: {
+  summary: ComputedProjectCostSummary;
+  financial: IntegratedFinancialBreakdown;
+  delayedStagesCount: number;
+  stagesAverageProgress: number;
+  overdueActionsCount: number;
+  pendingDocsCount: number;
+}): ManagementInsightItem[] {
+  const {
+    summary,
+    financial,
+    delayedStagesCount,
+    stagesAverageProgress,
+    overdueActionsCount,
+    pendingDocsCount,
+  } = params;
+  const insights: ManagementInsightItem[] = [];
+
+  if (delayedStagesCount > 0) {
+    insights.push({
+      id: 'stage-delay',
+      category: 'stage-delay',
+      severity: 'danger',
+      title: `${toPersianDigits(delayedStagesCount)} مرحله دارای تأخیر زمانی`,
+      detail: 'بررسی علت تأخیر و ثبت اقدام اصلاحی در تب «مراحل اجرایی» توصیه می‌شود.',
+      targetTab: 'stages',
+    });
+  }
+
+  const overrunTopics = summary.activeMetrics.filter((m) => m.remainingTotalCost < 0);
+  if (overrunTopics.length > 0) {
+    insights.push({
+      id: 'cost-overrun',
+      category: 'cost-overrun',
+      severity: 'danger',
+      title: `${toPersianDigits(overrunTopics.length)} موضوع با هزینه مازاد بر اعتبار`,
+      detail: `موضوعات: ${overrunTopics.map((m) => m.item.title).slice(0, 3).join('، ')}`,
+      targetTab: 'cost-control',
+    });
+  }
+
+  const noWoTopics = summary.activeMetrics.filter(
+    (m) => m.workOrders.length === 0 && m.initialTotalCost > 0
+  );
+  if (noWoTopics.length > 0) {
+    insights.push({
+      id: 'no-wo',
+      category: 'no-work-order',
+      severity: 'info',
+      title: `${toPersianDigits(noWoTopics.length)} موضوع دارای اعتبار بدون دستورکار`,
+      detail: `هنوز دستورکار مصرفی برای ${noWoTopics.map((m) => m.item.title).slice(0, 3).join('، ')} ثبت نشده است.`,
+      targetTab: 'cost-control',
+    });
+  }
+
+  const lowProgressTopics = summary.activeMetrics.filter(
+    (m) => m.statusLabel === 'در حال انجام' && m.executionProgress > 0 && m.executionProgress < 30
+  );
+  if (lowProgressTopics.length > 0) {
+    insights.push({
+      id: 'low-progress',
+      category: 'low-progress',
+      severity: 'warning',
+      title: `${toPersianDigits(lowProgressTopics.length)} موضوع با پیشرفت اجرایی کمتر از ۳۰٪`,
+      detail: `پایش اجرایی برای ${lowProgressTopics.map((m) => m.item.title).slice(0, 3).join('، ')} پیشنهاد می‌شود.`,
+      targetTab: 'topics',
+    });
+  }
+
+  if (overdueActionsCount > 0) {
+    insights.push({
+      id: 'action-overdue',
+      category: 'action-overdue',
+      severity: 'danger',
+      title: `${toPersianDigits(overdueActionsCount)} اقدام سررسیدگذشته`,
+      detail: 'نیازمند پیگیری فوری و تعیین تکلیف مهلت در تب «اقدامات و پیگیری‌ها».',
+      targetTab: 'actions',
+    });
+  }
+
+  if (pendingDocsCount > 0) {
+    insights.push({
+      id: 'correspondence-pending',
+      category: 'correspondence-pending',
+      severity: 'warning',
+      title: `${toPersianDigits(pendingDocsCount)} مکاتبه یا سند نیازمند پیگیری`,
+      detail: 'بررسی وضعیت پاسخ و ارجاعات در تب «مکاتبات و مستندات مرتبط».',
+      targetTab: 'correspondence',
+    });
+  }
+
+  // Only detect physical-vs-financial divergence when BOTH sides have real positive baselines
+  if (
+    summary.costConsumedPercent !== null &&
+    financial.estimatedTopicsCredit > 0 &&
+    stagesAverageProgress > 0
+  ) {
+    const gap = summary.costConsumedPercent - stagesAverageProgress;
+    if (Math.abs(gap) >= 20) {
+      insights.push({
+        id: 'divergence',
+        category: 'divergence',
+        severity: gap > 0 ? 'warning' : 'info',
+        title: `اختلاف ${toPersianDigits(Math.abs(Math.round(gap)))}٪ بین مصرف مالی و پیشرفت مراحل`,
+        detail:
+          gap > 0
+            ? `مصرف مالی (${formatPercentFa(summary.costConsumedPercent)}) جلوتر از میانگین پیشرفت مراحل (${formatPercentFa(stagesAverageProgress)}) است.`
+            : `میانگین پیشرفت مراحل (${formatPercentFa(stagesAverageProgress)}) جلوتر از مصرف مالی (${formatPercentFa(summary.costConsumedPercent)}) است.`,
+        targetTab: 'dashboard',
+      });
+    }
+  }
+
+  return insights;
 }
 
 export function formatPercentFa(value: number | null, decimals = 1): string {

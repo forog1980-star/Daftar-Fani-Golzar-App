@@ -20,7 +20,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { LetterheadConfig } from '../../../types';
+import {
+  ActionItem,
+  ContractAmendment,
+  DocumentItem,
+  LetterheadConfig,
+  ProjectStage,
+} from '../../../types';
 import { formatJalaliDate, generateId, todayIsoDate, toPersianDigits } from '../../../utils/format';
 import { indexableDateText, matchesPersianSearch } from '../../../utils/searchEngine';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
@@ -38,17 +44,23 @@ import {
   formatNumberFaSigned,
   formatPercentFa,
   formatRialFaSigned,
+  getEffectiveTrackingMode,
+  getEffectiveUnit,
+  getTrackingModeLabel,
 } from '../calculations';
-import { exportCostControlReport } from '../exports';
+import { exportCostControlReport, ProjectControlExportContext } from '../exports';
 import {
   loadProjectCostControlLedger,
   saveProjectCostControlLedger,
 } from '../storage';
 import {
+  COMMON_MEASUREMENT_UNITS,
   CostControlExportFormat,
   CostControlExportScope,
   CostControlItem,
+  CostControlItemStatus,
   CostControlSubTab,
+  CostControlTrackingMode,
   CostControlWorkOrder,
   ProjectCostControlLedger,
   ProjectMetaForCostControl,
@@ -59,6 +71,13 @@ interface ProjectCostControlModuleProps {
   project: ProjectMetaForCostControl;
   letterhead: LetterheadConfig;
   searchQuery?: string;
+  projectStages?: ProjectStage[];
+  projectDocuments?: DocumentItem[];
+  projectActions?: ActionItem[];
+  projectAmendments?: ContractAmendment[];
+  exportContext?: ProjectControlExportContext;
+  externalRefreshKey?: number;
+  onLedgerChange?: (ledger: ProjectCostControlLedger) => void;
 }
 
 type WorkOrderSortKey =
@@ -87,6 +106,12 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   project,
   letterhead,
   searchQuery = '',
+  projectStages = [],
+  projectDocuments = [],
+  projectAmendments = [],
+  exportContext,
+  externalRefreshKey = 0,
+  onLedgerChange,
 }) => {
   const [ledger, setLedger] = useState<ProjectCostControlLedger>(() =>
     createEmptyCostControlLedger(project.id)
@@ -112,6 +137,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   const [itemNote, setItemNote] = useState('');
   const [itemFree1Label, setItemFree1Label] = useState(DEFAULT_FREE_FIELD_1_LABEL);
   const [itemFree2Label, setItemFree2Label] = useState(DEFAULT_FREE_FIELD_2_LABEL);
+  const [itemUnit, setItemUnit] = useState('عدد');
+  const [itemTrackingMode, setItemTrackingMode] = useState<CostControlTrackingMode>('quantity');
+  const [itemProgress, setItemProgress] = useState('0');
+  const [itemStatus, setItemStatus] = useState<CostControlItemStatus>('در حال انجام');
 
   // Work order form state
   const [editingWoId, setEditingWoId] = useState<string | null>(null);
@@ -122,6 +151,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   const [woOccasion, setWoOccasion] = useState('');
   const [woFree1, setWoFree1] = useState('');
   const [woFree2, setWoFree2] = useState('');
+  const [woLinkedStageId, setWoLinkedStageId] = useState('');
+  const [woLinkedDocumentId, setWoLinkedDocumentId] = useState('');
+  const [woLinkedAmendmentId, setWoLinkedAmendmentId] = useState('');
+  const [woExecutorName, setWoExecutorName] = useState('');
 
   // Inline custom column label editor on Work Orders tab
   const [editingLabels, setEditingLabels] = useState(false);
@@ -169,7 +202,7 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     return () => {
       active = false;
     };
-  }, [project.id]);
+  }, [project.id, externalRefreshKey]);
 
   const summary = useMemo(
     () => computeProjectCostControlSummary(project.id, ledger.items, ledger.workOrders),
@@ -207,8 +240,9 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
       projectId: project.id,
     });
     setLedger(saved);
+    onLedgerChange?.(saved);
     return saved;
-  }, [project.id]);
+  }, [project.id, onLedgerChange]);
 
   // Item CRUD
   const openNewItemForm = () => {
@@ -220,6 +254,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setItemNote('');
     setItemFree1Label(DEFAULT_FREE_FIELD_1_LABEL);
     setItemFree2Label(DEFAULT_FREE_FIELD_2_LABEL);
+    setItemUnit('عدد');
+    setItemTrackingMode('quantity');
+    setItemProgress('0');
+    setItemStatus('در حال انجام');
     setItemFormOpen(true);
     setSubTab('items');
   };
@@ -233,6 +271,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setItemNote(item.managementNote);
     setItemFree1Label(item.freeField1Label || DEFAULT_FREE_FIELD_1_LABEL);
     setItemFree2Label(item.freeField2Label || DEFAULT_FREE_FIELD_2_LABEL);
+    setItemUnit(getEffectiveUnit(item));
+    setItemTrackingMode(getEffectiveTrackingMode(item));
+    setItemProgress(String(item.executionProgress ?? 0));
+    setItemStatus(item.status || 'در حال انجام');
     setItemFormOpen(true);
     setSubTab('items');
   };
@@ -252,6 +294,12 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     let nextItems: CostControlItem[];
     let focusId = editingItemId || '';
 
+    const parsedProgress = Math.max(
+      0,
+      Math.min(100, parseSignedNumericInput(itemProgress) ?? 0)
+    );
+    const cleanedUnit = itemUnit.trim() || (itemTrackingMode === 'lump-sum' ? 'مقطوع' : itemTrackingMode === 'milestone' ? 'مرحله' : 'عدد');
+
     if (editingItemId) {
       nextItems = ledger.items.map((it) =>
         it.id === editingItemId
@@ -264,6 +312,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               managementNote: itemNote.trim(),
               freeField1Label: itemFree1Label.trim() || DEFAULT_FREE_FIELD_1_LABEL,
               freeField2Label: itemFree2Label.trim() || DEFAULT_FREE_FIELD_2_LABEL,
+              unit: cleanedUnit,
+              trackingMode: itemTrackingMode,
+              executionProgress: parsedProgress,
+              status: itemStatus,
               updatedAt: now,
             }
           : it
@@ -280,6 +332,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
         managementNote: itemNote.trim(),
         freeField1Label: itemFree1Label.trim() || DEFAULT_FREE_FIELD_1_LABEL,
         freeField2Label: itemFree2Label.trim() || DEFAULT_FREE_FIELD_2_LABEL,
+        unit: cleanedUnit,
+        trackingMode: itemTrackingMode,
+        executionProgress: parsedProgress,
+        status: itemStatus,
         archived: false,
         order: ledger.items.length,
         createdAt: now,
@@ -289,10 +345,12 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
       focusId = newItem.id;
       setFeedback({
         tone:
-          parsedQty === null || parsedCost === null ? 'warning' : 'success',
+          (itemTrackingMode === 'quantity' && parsedQty === null) || parsedCost === null
+            ? 'warning'
+            : 'success',
         text:
-          parsedQty === null || parsedCost === null
-            ? `موضوع «${trimmedTitle}» ثبت شد. توجه: تعداد یا اعتبار اولیه خالی است و در محاسبات هشدار نمایش داده می‌شود.`
+          (itemTrackingMode === 'quantity' && parsedQty === null) || parsedCost === null
+            ? `موضوع «${trimmedTitle}» ثبت شد. توجه: مقدار یا اعتبار اولیه خالی است و در محاسبات هشدار نمایش داده می‌شود.`
             : `موضوع «${trimmedTitle}» با موفقیت به دفتر کنترل مصرف این پروژه افزوده شد.`,
       });
     }
@@ -344,6 +402,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setWoOccasion('');
     setWoFree1('');
     setWoFree2('');
+    setWoLinkedStageId('');
+    setWoLinkedDocumentId('');
+    setWoLinkedAmendmentId('');
+    setWoExecutorName('');
   };
 
   const handleSaveCustomLabels = async () => {
@@ -396,6 +458,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               occasion: woOccasion.trim(),
               freeField1: woFree1.trim(),
               freeField2: woFree2.trim(),
+              linkedStageId: woLinkedStageId || undefined,
+              linkedDocumentId: woLinkedDocumentId || undefined,
+              linkedAmendmentId: woLinkedAmendmentId || undefined,
+              executorName: woExecutorName.trim() || undefined,
               updatedAt: now,
             }
           : wo
@@ -412,6 +478,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
         occasion: woOccasion.trim(),
         freeField1: woFree1.trim(),
         freeField2: woFree2.trim(),
+        linkedStageId: woLinkedStageId || undefined,
+        linkedDocumentId: woLinkedDocumentId || undefined,
+        linkedAmendmentId: woLinkedAmendmentId || undefined,
+        executorName: woExecutorName.trim() || undefined,
         createdAt: now,
         updatedAt: now,
       };
@@ -442,6 +512,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setWoOccasion(wo.occasion);
     setWoFree1(wo.freeField1);
     setWoFree2(wo.freeField2);
+    setWoLinkedStageId(wo.linkedStageId || '');
+    setWoLinkedDocumentId(wo.linkedDocumentId || '');
+    setWoLinkedAmendmentId(wo.linkedAmendmentId || '');
+    setWoExecutorName(wo.executorName || '');
   };
 
   const handleConfirmDeleteWorkOrder = async () => {
@@ -536,6 +610,7 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
         scope,
         format,
         selectedMetric: targetMetric,
+        context: exportContext,
       });
       if (!outcome.ok) {
         setFeedback({ tone: 'error', text: outcome.error || 'تولید فایل خروجی ناموفق بود.' });
@@ -732,7 +807,9 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
             {formatNumberFaSigned(Math.round(summary.totalInitialCost), 0)}
           </div>
           <div className="mt-0.5 text-[10.5px] text-[#526071]">
-            تعداد اولیه: {formatNumberFaSigned(summary.totalInitialQuantity, 2)}
+            {summary.hasHeterogeneousUnits
+              ? `واحدهای ترکیبی (${toPersianDigits(summary.unitSummaries.length)} واحد)`
+              : `مقدار اولیه: ${formatNumberFaSigned(summary.totalInitialQuantity, 2)}${summary.unitSummaries[0] ? ` ${summary.unitSummaries[0].unit}` : ''}`}
           </div>
         </div>
         <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3">
@@ -760,7 +837,9 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
             {formatNumberFaSigned(Math.round(summary.totalRemainingCost), 0)}
           </div>
           <div className="mt-0.5 text-[10.5px] text-[#526071]">
-            مانده تعداد: {formatNumberFaSigned(summary.totalRemainingQuantity, 2)}
+            {summary.hasHeterogeneousUnits
+              ? 'تفکیک بر اساس واحد در داشبورد'
+              : `مانده مقدار: ${formatNumberFaSigned(summary.totalRemainingQuantity, 2)}`}
           </div>
         </div>
         <div className="col-span-2 lg:col-span-1 rounded-xl border border-[#E2DDD2] bg-[#FFFFFF] p-3">
@@ -874,7 +953,8 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                           {m.item.analysisNote || '—'}
                         </td>
                         <td className="px-2.5 py-2.5 text-center font-medium">
-                          {formatNumberFaSigned(m.initialQuantity, 2)}
+                          {formatNumberFaSigned(m.initialQuantity, 2)}{' '}
+                          <span className="text-[10px] text-[#788290]">{m.unitLabel}</span>
                         </td>
                         <td className="px-2.5 py-2.5 text-center bg-[#EDF4F8] font-medium text-[#1D3250]">
                           {formatNumberFaSigned(Math.round(m.initialTotalCost), 0)}
@@ -919,7 +999,9 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                     جمع کل ({toPersianDigits(summary.activeItemsCount)} موضوع فعال)
                   </td>
                   <td className="px-2.5 py-2.5 text-center">
-                    {formatNumberFaSigned(summary.totalInitialQuantity, 2)}
+                    {summary.hasHeterogeneousUnits
+                      ? 'ترکیبی'
+                      : formatNumberFaSigned(summary.totalInitialQuantity, 2)}
                   </td>
                   <td className="px-2.5 py-2.5 text-center">
                     {formatNumberFaSigned(Math.round(summary.totalInitialCost), 0)}
@@ -928,22 +1010,30 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                     className="px-2.5 py-2.5 text-center text-[11px]"
                     title="میانگین وزنی قیمت واحد = مجموع اعتبار اولیه ÷ مجموع تعداد اولیه"
                   >
-                    {formatNumberFaSigned(
-                      summary.weightedAverageUnitCost !== null
-                        ? Math.round(summary.weightedAverageUnitCost)
-                        : null,
-                      0
-                    )}
+                    {summary.hasHeterogeneousUnits
+                      ? '—'
+                      : formatNumberFaSigned(
+                          summary.weightedAverageUnitCost !== null
+                            ? Math.round(summary.weightedAverageUnitCost)
+                            : null,
+                          0
+                        )}
                   </td>
                   <td className="px-2.5 py-2.5 text-center">
-                    {formatNumberFaSigned(summary.totalConsumedQuantity, 2)}
+                    {summary.hasHeterogeneousUnits
+                      ? 'ترکیبی'
+                      : formatNumberFaSigned(summary.totalConsumedQuantity, 2)}
                   </td>
                   <td
                     className={`px-2.5 py-2.5 text-center ${
-                      summary.totalRemainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'
+                      !summary.hasHeterogeneousUnits && summary.totalRemainingQuantity < 0
+                        ? 'text-[#9E3B3B]'
+                        : 'text-[#1E4D38]'
                     }`}
                   >
-                    {formatNumberFaSigned(summary.totalRemainingQuantity, 2)}
+                    {summary.hasHeterogeneousUnits
+                      ? 'ترکیبی'
+                      : formatNumberFaSigned(summary.totalRemainingQuantity, 2)}
                   </td>
                   <td className="px-2.5 py-2.5 text-center">
                     {formatNumberFaSigned(Math.round(summary.totalConsumedCost), 0)}
@@ -1103,6 +1193,67 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                     className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs focus:border-[#243B5A] focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                    شیوه پایش موضوع
+                  </label>
+                  <select
+                    value={itemTrackingMode}
+                    onChange={(e) => setItemTrackingMode(e.target.value as CostControlTrackingMode)}
+                    className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 text-xs focus:border-[#243B5A] focus:outline-none"
+                  >
+                    <option value="quantity">مقدارمحور</option>
+                    <option value="lump-sum">مبلغ مقطوع</option>
+                    <option value="milestone">مرحله‌محور</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                    واحد اندازه‌گیری (انتخابی یا آزاد)
+                  </label>
+                  <input
+                    type="text"
+                    list="cc-common-units-list"
+                    value={itemUnit}
+                    onChange={(e) => setItemUnit(e.target.value)}
+                    placeholder="عدد، جلد، ساعت..."
+                    className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs focus:border-[#243B5A] focus:outline-none"
+                  />
+                  <datalist id="cc-common-units-list">
+                    {COMMON_MEASUREMENT_UNITS.map((u) => (
+                      <option key={u} value={u} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                    پیشرفت اجرایی مستقل (۰ تا ۱۰۰٪)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    dir="ltr"
+                    value={itemProgress}
+                    onChange={(e) => setItemProgress(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-3 text-xs text-left font-mono focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                    وضعیت موضوع
+                  </label>
+                  <select
+                    value={itemStatus}
+                    onChange={(e) => setItemStatus(e.target.value as CostControlItemStatus)}
+                    className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 text-xs focus:border-[#243B5A] focus:outline-none"
+                  >
+                    <option value="برنامه‌ریزی">برنامه‌ریزی</option>
+                    <option value="در حال انجام">در حال انجام</option>
+                    <option value="متوقف">متوقف</option>
+                    <option value="تکمیل‌شده">تکمیل‌شده</option>
+                  </select>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -1156,12 +1307,20 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="font-semibold text-[#1D3250]">{m.item.title}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[#788290]">
+                          <span>{getTrackingModeLabel(m.trackingMode)}</span>
+                          <span>·</span>
+                          <span>واحد: {m.unitLabel}</span>
+                          <span>·</span>
+                          <span>پیشرفت اجرایی: {formatPercentFa(m.executionProgress, 0)}</span>
+                        </div>
                         {m.item.analysisNote && (
                           <div className="text-[11px] text-[#788290]">{m.item.analysisNote}</div>
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-center">
-                        {formatNumberFaSigned(m.item.initialQuantity, 2)}
+                        {formatNumberFaSigned(m.item.initialQuantity, 2)}{' '}
+                        <span className="text-[10px] text-[#788290]">{m.unitLabel}</span>
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         {formatNumberFaSigned(
@@ -1505,6 +1664,75 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                           className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 text-xs focus:border-[#243B5A] focus:outline-none"
                         />
                       </div>
+                      {(projectStages.length > 0 || projectDocuments.length > 0 || projectAmendments.length > 0) && (
+                        <>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#263448]">
+                              پیوند به مرحله اجرایی (اختیاری)
+                            </label>
+                            <select
+                              value={woLinkedStageId}
+                              onChange={(e) => setWoLinkedStageId(e.target.value)}
+                              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2 text-xs text-[#1D3250]"
+                            >
+                              <option value="">بدون پیوند</option>
+                              {projectStages.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#263448]">
+                              پیوند به مکاتبه / سند (اختیاری)
+                            </label>
+                            <select
+                              value={woLinkedDocumentId}
+                              onChange={(e) => setWoLinkedDocumentId(e.target.value)}
+                              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2 text-xs text-[#1D3250]"
+                            >
+                              <option value="">بدون پیوند</option>
+                              {projectDocuments.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {d.documentNumber ? `${d.documentNumber} — ` : ''}
+                                  {d.subject}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#263448]">
+                              پیوند به الحاقیه قرارداد (اختیاری)
+                            </label>
+                            <select
+                              value={woLinkedAmendmentId}
+                              onChange={(e) => setWoLinkedAmendmentId(e.target.value)}
+                              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2 text-xs text-[#1D3250]"
+                            >
+                              <option value="">بدون پیوند</option>
+                              {projectAmendments.map((am) => (
+                                <option key={am.id} value={am.id}>
+                                  {am.amendmentNumber ? `${am.amendmentNumber} — ` : ''}
+                                  {am.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#263448]">
+                              مجری / تحویل‌گیرنده (اختیاری)
+                            </label>
+                            <input
+                              type="text"
+                              value={woExecutorName}
+                              onChange={(e) => setWoExecutorName(e.target.value)}
+                              placeholder="نام مجری یا واحد..."
+                              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FFFFFF] px-2.5 text-xs focus:border-[#243B5A] focus:outline-none"
+                            />
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex justify-end gap-2">
@@ -1703,16 +1931,59 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               consumedPercent={summary.costConsumedPercent}
               remainingPercent={summary.costRemainingPercent}
             />
-            <CostControlDonutChart
-              title="وضعیت مصرف تعدادی کل پروژه"
-              subtitle="مجموع تعداد مصرف‌شده در مقایسه با مجموع تعداد اولیه موضوعات فعال"
-              unit="qty"
-              initialTotal={summary.totalInitialQuantity}
-              consumed={summary.totalConsumedQuantity}
-              remaining={summary.totalRemainingQuantity}
-              consumedPercent={summary.qtyConsumedPercent}
-              remainingPercent={summary.qtyRemainingPercent}
-            />
+            {summary.hasHeterogeneousUnits ? (
+              <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-3">
+                <div>
+                  <h4 className="text-xs font-bold text-[#1D3250]">
+                    جمع‌بندی مقداری به تفکیک واحد اندازه‌گیری
+                  </h4>
+                  <p className="mt-0.5 text-[11px] text-[#5B6573]">
+                    چون واحدهای اندازه‌گیری موضوعات متفاوت هستند، از جمع‌زدن نادرست آن‌ها در یک نمودار جلوگیری شده است.
+                  </p>
+                </div>
+                <div className="space-y-2.5">
+                  {summary.unitSummaries.map((u) => {
+                    const pct = Math.max(0, Math.min(100, u.consumedPercent ?? 0));
+                    return (
+                      <div key={u.unit} className="rounded-lg border border-[#E2DDD2] bg-white p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#1D3250]">
+                            واحد «{u.unit}» ({toPersianDigits(u.itemsCount)} موضوع)
+                          </span>
+                          <span className="font-bold text-[#243B5A] tabular-nums">
+                            {formatPercentFa(u.consumedPercent)}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[#ECE7DC]">
+                          <div
+                            className={`h-full rounded-full ${
+                              (u.consumedPercent ?? 0) > 100 ? 'bg-[#9E3B3B]' : 'bg-[#243B5A]'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="flex justify-between text-[10.5px] text-[#5B6573] tabular-nums">
+                          <span>مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)}</span>
+                          <span>مانده: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
+                          <span>اولیه: {formatNumberFaSigned(u.initialQuantity, 2)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <CostControlDonutChart
+                title="وضعیت مصرف تعدادی کل پروژه"
+                subtitle="مجموع تعداد مصرف‌شده در مقایسه با مجموع تعداد اولیه موضوعات فعال"
+                unit="qty"
+                initialTotal={summary.totalInitialQuantity}
+                consumed={summary.totalConsumedQuantity}
+                remaining={summary.totalRemainingQuantity}
+                consumedPercent={summary.qtyConsumedPercent}
+                remainingPercent={summary.qtyRemainingPercent}
+              />
+            )}
           </div>
 
           {summary.allWarnings.length > 0 && (
@@ -1811,15 +2082,37 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               consumedPercent={summary.costConsumedPercent}
               remainingPercent={summary.costRemainingPercent}
             />
-            <CostControlDonutChart
-              title="نمودار کلی مصرف و مانده تعدادی پروژه"
-              unit="qty"
-              initialTotal={summary.totalInitialQuantity}
-              consumed={summary.totalConsumedQuantity}
-              remaining={summary.totalRemainingQuantity}
-              consumedPercent={summary.qtyConsumedPercent}
-              remainingPercent={summary.qtyRemainingPercent}
-            />
+            {summary.hasHeterogeneousUnits ? (
+              <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-2.5">
+                <h4 className="text-xs font-bold text-[#1D3250]">
+                  خلاصه مقداری به تفکیک واحد اندازه‌گیری
+                </h4>
+                <div className="space-y-2">
+                  {summary.unitSummaries.map((u) => (
+                    <div
+                      key={u.unit}
+                      className="flex items-center justify-between rounded-lg border border-[#E2DDD2] bg-white px-3 py-2 text-xs tabular-nums"
+                    >
+                      <span className="font-semibold text-[#1D3250]">{u.unit}</span>
+                      <span className="text-[#5B6573]">
+                        مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)} از{' '}
+                        {formatNumberFaSigned(u.initialQuantity, 2)} ({formatPercentFa(u.consumedPercent)})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <CostControlDonutChart
+                title="نمودار کلی مصرف و مانده تعدادی پروژه"
+                unit="qty"
+                initialTotal={summary.totalInitialQuantity}
+                consumed={summary.totalConsumedQuantity}
+                remaining={summary.totalRemainingQuantity}
+                consumedPercent={summary.qtyConsumedPercent}
+                remainingPercent={summary.qtyRemainingPercent}
+              />
+            )}
           </div>
 
           {reportMetric && (

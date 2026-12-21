@@ -3,22 +3,25 @@ import {
   COST_CONTROL_SCHEMA_VERSION,
   createEmptyCostControlLedger,
 } from './calculations';
-import { ProjectCostControlLedger } from './types';
+import { ProjectCostControlLedger, ProjectRelation } from './types';
 
 /**
- * ISOLATED Local-First storage engine for «کنترل مصرف و هزینه پروژه».
- * - Dedicated IndexedDB database: `daftar_fani_project_cost_control_v1` (schema v1).
- * - Strictly keyed by `projectId` (`id = projectId`) so projects NEVER leak data into each other.
- * - Safe localStorage fallback (`daftar_fani_cost_control_fallback_v1`) when IndexedDB is unavailable.
+ * ISOLATED Local-First storage engine for Integrated Project Control & Cost Control.
+ * - Dedicated IndexedDB database: `daftar_fani_project_cost_control_v1` (non-destructive v2 upgrade!).
+ * - Store `ledgers`: strictly keyed by `id = projectId` (zero cross-project leakage).
+ * - Store `projectRelations`: bidirectional cross-project relations (never merges project data!).
+ * - Safe localStorage fallback when IndexedDB is unavailable.
  * - Zero changes to main app database (`daftar-fani-golzar-db`, DB_VERSION = 4) or Supabase.
  */
 export const COST_CONTROL_DB_NAME = 'daftar_fani_project_cost_control_v1';
-export const COST_CONTROL_DB_VERSION = 1;
+export const COST_CONTROL_DB_VERSION = 2;
 export const COST_CONTROL_FALLBACK_KEY = 'daftar_fani_cost_control_fallback_v1';
+export const PROJECT_RELATIONS_FALLBACK_KEY = 'daftar_fani_project_relations_fallback_v1';
 export const COST_CONTROL_UPDATED_EVENT = 'daftar-fani-cost-control-updated';
 
 interface CostControlDBSchema extends DBSchema {
   ledgers: { key: string; value: ProjectCostControlLedger };
+  projectRelations: { key: string; value: ProjectRelation };
 }
 
 let dbPromise: Promise<IDBPDatabase<CostControlDBSchema>> | null = null;
@@ -56,12 +59,18 @@ function normalizeLedger(
   const workOrders = Array.isArray(raw.workOrders)
     ? raw.workOrders.filter((w) => w && w.projectId === projectId && itemIds.has(w.itemId))
     : [];
+  const stageControls = Array.isArray(raw.stageControls) ? raw.stageControls : [];
+  const entityLinks = Array.isArray(raw.entityLinks)
+    ? raw.entityLinks.filter((l) => l && l.projectId === projectId)
+    : [];
   return {
     id: projectId,
     projectId,
-    schemaVersion: raw.schemaVersion || COST_CONTROL_SCHEMA_VERSION,
+    schemaVersion: COST_CONTROL_SCHEMA_VERSION,
     items,
     workOrders,
+    stageControls,
+    entityLinks,
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
 }
@@ -83,13 +92,34 @@ function writeFallbackMap(map: Record<string, ProjectCostControlLedger>): void {
   window.localStorage.setItem(COST_CONTROL_FALLBACK_KEY, JSON.stringify(map));
 }
 
+function readFallbackRelations(): Record<string, ProjectRelation> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(PROJECT_RELATIONS_FALLBACK_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ProjectRelation>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFallbackRelations(map: Record<string, ProjectRelation>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  window.localStorage.setItem(PROJECT_RELATIONS_FALLBACK_KEY, JSON.stringify(map));
+}
+
 async function getCostControlDB(): Promise<IDBPDatabase<CostControlDBSchema> | null> {
   if (typeof indexedDB === 'undefined') return null;
   if (!dbPromise) {
     dbPromise = openDB<CostControlDBSchema>(COST_CONTROL_DB_NAME, COST_CONTROL_DB_VERSION, {
       upgrade(db) {
+        // Strictly non-destructive upgrade: keeps every existing v1 ledger untouched
         if (!db.objectStoreNames.contains('ledgers')) {
           db.createObjectStore('ledgers', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('projectRelations')) {
+          db.createObjectStore('projectRelations', { keyPath: 'id' });
         }
       },
       blocking() {
@@ -120,7 +150,6 @@ export async function loadProjectCostControlLedger(
       if (record) {
         return normalizeLedger(record, projectId);
       }
-      // Check fallback map in case earlier write happened when IndexedDB was temporarily blocked
       const fallback = readFallbackMap()[projectId];
       if (fallback) {
         const normalized = normalizeLedger(fallback, projectId);
@@ -157,13 +186,12 @@ export async function saveProjectCostControlLedger(
     const db = await getCostControlDB();
     if (db) {
       await db.put('ledgers', prepared);
-      // Also mirror safely in fallback only if small enough; ignore quota errors
       try {
         const map = readFallbackMap();
         map[projectId] = prepared;
         writeFallbackMap(map);
       } catch {
-        // IndexedDB succeeded, fallback quota error is non-fatal
+        // non-fatal fallback mirror error
       }
       notifyCostControlUpdated(projectId);
       return prepared;
@@ -228,15 +256,14 @@ export async function exportAllCostControlLedgers(): Promise<ProjectCostControlL
   }
 
   return Array.from(byProject.values()).filter(
-    (l) => l.items.length > 0 || l.workOrders.length > 0
+    (l) =>
+      l.items.length > 0 ||
+      l.workOrders.length > 0 ||
+      (l.stageControls?.length ?? 0) > 0 ||
+      (l.entityLinks?.length ?? 0) > 0
   );
 }
 
-/**
- * Safely restores or merges exported cost-control ledgers without losing existing projects.
- * - `replace`: overwrites only ledgers included in backup (and replaces cost-control store cleanly).
- * - `merge`: merges items & work orders by ID while keeping newer `updatedAt` and preserving strict `projectId`.
- */
 export async function importAllCostControlLedgers(
   incoming: ProjectCostControlLedger[] | undefined | null,
   mode: 'replace' | 'merge' = 'merge'
@@ -277,7 +304,6 @@ export async function importAllCostControlLedgers(
     return validIncoming.length;
   }
 
-  // Merge mode: never deletes unrelated projects or records
   let affected = 0;
   for (const inc of validIncoming) {
     const existing = await loadProjectCostControlLedger(inc.projectId);
@@ -295,17 +321,170 @@ export async function importAllCostControlLedgers(
         woMap.set(wo.id, wo);
       }
     }
+    const stageMap = new Map((existing.stageControls ?? []).map((s) => [s.stageId, s]));
+    for (const sc of inc.stageControls ?? []) {
+      const prev = stageMap.get(sc.stageId);
+      if (!prev || (sc.updatedAt || '') > (prev.updatedAt || '')) {
+        stageMap.set(sc.stageId, sc);
+      }
+    }
+    const linkMap = new Map((existing.entityLinks ?? []).map((l) => [l.id, l]));
+    for (const lnk of inc.entityLinks ?? []) {
+      const prev = linkMap.get(lnk.id);
+      if (!prev || (lnk.updatedAt || '') > (prev.updatedAt || '')) {
+        linkMap.set(lnk.id, lnk);
+      }
+    }
     const merged: ProjectCostControlLedger = {
       id: inc.projectId,
       projectId: inc.projectId,
       schemaVersion: COST_CONTROL_SCHEMA_VERSION,
       items: Array.from(itemMap.values()),
       workOrders: Array.from(woMap.values()),
+      stageControls: Array.from(stageMap.values()),
+      entityLinks: Array.from(linkMap.values()),
       updatedAt:
         inc.updatedAt > existing.updatedAt ? inc.updatedAt : new Date().toISOString(),
     };
     await saveProjectCostControlLedger(merged);
     affected++;
+  }
+  return affected;
+}
+
+// ==================== CROSS-PROJECT RELATIONS STORAGE ====================
+
+export async function loadAllProjectRelations(): Promise<ProjectRelation[]> {
+  const byId = new Map<string, ProjectRelation>();
+  try {
+    const db = await getCostControlDB();
+    if (db && db.objectStoreNames.contains('projectRelations')) {
+      const all = await db.getAll('projectRelations');
+      for (const rel of all) {
+        if (rel?.id) byId.set(rel.id, rel);
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  const fallback = readFallbackRelations();
+  for (const [id, rel] of Object.entries(fallback)) {
+    const prev = byId.get(id);
+    if (!prev || (rel?.updatedAt || '') > (prev.updatedAt || '')) {
+      byId.set(id, rel);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    (b.registeredDate || '').localeCompare(a.registeredDate || '')
+  );
+}
+
+export async function loadProjectRelations(projectId: string): Promise<ProjectRelation[]> {
+  if (!projectId) return [];
+  const all = await loadAllProjectRelations();
+  return all.filter(
+    (r) => r.sourceProjectId === projectId || r.targetProjectId === projectId
+  );
+}
+
+export async function saveProjectRelation(relation: ProjectRelation): Promise<ProjectRelation> {
+  if (!relation.id || !relation.sourceProjectId || !relation.targetProjectId) {
+    throw new Error('مشخصات پروژه مبدأ و مقصد برای ثبت ارتباط الزامی است.');
+  }
+  if (relation.sourceProjectId === relation.targetProjectId) {
+    throw new Error('پروژه نمی‌تواند با خودش ارتباط داشته باشد.');
+  }
+  const prepared: ProjectRelation = {
+    ...relation,
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    const db = await getCostControlDB();
+    if (db && db.objectStoreNames.contains('projectRelations')) {
+      await db.put('projectRelations', prepared);
+    }
+  } catch {
+    // Fallback mirror below
+  }
+  try {
+    const map = readFallbackRelations();
+    map[prepared.id] = prepared;
+    writeFallbackRelations(map);
+  } catch {
+    // non-fatal
+  }
+  notifyCostControlUpdated(prepared.sourceProjectId);
+  return prepared;
+}
+
+export async function deleteProjectRelation(id: string): Promise<void> {
+  if (!id) return;
+  try {
+    const db = await getCostControlDB();
+    if (db && db.objectStoreNames.contains('projectRelations')) {
+      await db.delete('projectRelations', id);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const map = readFallbackRelations();
+    if (id in map) {
+      delete map[id];
+      writeFallbackRelations(map);
+    }
+  } catch {
+    // ignore
+  }
+  notifyCostControlUpdated();
+}
+
+export async function importAllProjectRelations(
+  incoming: ProjectRelation[] | undefined | null,
+  mode: 'replace' | 'merge' = 'merge'
+): Promise<number> {
+  if (!Array.isArray(incoming)) return 0;
+  const valid = incoming.filter(
+    (r) => r && r.id && r.sourceProjectId && r.targetProjectId && r.sourceProjectId !== r.targetProjectId
+  );
+
+  if (mode === 'replace') {
+    const fallbackMap: Record<string, ProjectRelation> = {};
+    try {
+      const db = await getCostControlDB();
+      if (db && db.objectStoreNames.contains('projectRelations')) {
+        const tx = db.transaction('projectRelations', 'readwrite');
+        await tx.store.clear();
+        for (const rel of valid) {
+          await tx.store.put(rel);
+          fallbackMap[rel.id] = rel;
+        }
+        await tx.done;
+      }
+    } catch {
+      for (const rel of valid) {
+        fallbackMap[rel.id] = rel;
+      }
+    }
+    try {
+      writeFallbackRelations(fallbackMap);
+    } catch {
+      // non-fatal
+    }
+    notifyCostControlUpdated();
+    return valid.length;
+  }
+
+  let affected = 0;
+  const existing = await loadAllProjectRelations();
+  const existingMap = new Map(existing.map((r) => [r.id, r]));
+  for (const rel of valid) {
+    const prev = existingMap.get(rel.id);
+    if (!prev || (rel.updatedAt || '') > (prev.updatedAt || '')) {
+      await saveProjectRelation(rel);
+      affected++;
+    }
   }
   return affected;
 }

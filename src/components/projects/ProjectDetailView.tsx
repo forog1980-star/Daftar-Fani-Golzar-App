@@ -55,7 +55,7 @@ import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectImageUploader } from './ProjectImageUploader';
 import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
 import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
-import { ProjectCostControlModule } from '../../modules/project-cost-control';
+import { ProjectControlHub, ProjectCostControlModule } from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { exportToExcelXlsx, exportToPdfFile, exportToWordDocx } from '../../utils/exportEngine';
@@ -77,6 +77,7 @@ const formatProjectAmount = (amount: number | undefined | null): string =>
 
 export type ProjectDetailTab =
   | 'overview'
+  | 'control-hub'
   | 'stages'
   | 'actions'
   | 'cost-control'
@@ -790,8 +791,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       label: 'مشخصات و تصویر',
     },
     {
-      key: 'stages',
-      matchTabs: ['stages', 'actions', 'cost-control'],
+      key: 'control-hub',
+      matchTabs: ['control-hub', 'stages', 'actions', 'cost-control'],
       label: `کنترل پروژه و مراحل (${toPersianDigits(projectActions.length)})`,
     },
     {
@@ -1412,8 +1413,19 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         )}
 
         {/* Sub-Switcher for Project Control, Stages & Actions Group */}
-        {(tab === 'stages' || tab === 'actions' || tab === 'cost-control') && (
+        {(tab === 'control-hub' || tab === 'stages' || tab === 'actions' || tab === 'cost-control') && (
           <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-[#ECE7DC] pb-3">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('control-hub')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                tab === 'control-hub'
+                  ? 'border border-[#1D3250] bg-[#1D3250] text-[#FAF8F3]'
+                  : 'border border-[#CAD6E6] bg-[#EEF3F9] text-[#1D3250] hover:bg-[#E1E9F4]'
+              }`}
+            >
+              داشبورد و کنترل یکپارچه پروژه
+            </button>
             <button
               type="button"
               onClick={() => handleSelectTab('stages')}
@@ -1450,6 +1462,24 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
         )}
 
+        {tab === 'control-hub' && (
+          <ProjectControlHub
+            project={project}
+            allProjects={store.projects}
+            budget={budget}
+            payments={payments}
+            statements={projectStatements}
+            financialEvents={projectEvents}
+            projectActions={projectActions}
+            projectDocs={projectDocs}
+            letterhead={store.settings.letterhead}
+            searchQuery={activeDossierQuery}
+            onOpenStagesEditor={() => handleSelectTab('stages')}
+            onOpenActionsTab={() => handleSelectTab('actions')}
+            onOpenProject={(pid) => onNavigate('project-detail', { projectId: pid })}
+          />
+        )}
+
         {tab === 'cost-control' && (
           <ProjectCostControlModule
             project={{
@@ -1465,6 +1495,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             }}
             letterhead={store.settings.letterhead}
             searchQuery={activeDossierQuery}
+            projectStages={project.stages}
+            projectDocuments={projectDocs}
+            projectActions={projectActions}
+            projectAmendments={project.contractAmendments ?? []}
           />
         )}
 

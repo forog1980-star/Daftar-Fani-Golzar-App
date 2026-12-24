@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -28,6 +28,7 @@ import { exportToPdfFile, exportToWordDocx, exportToExcelXlsx } from '../../../u
 import {
   formatJalaliDate,
   formatJalaliDateTime,
+  formatTomanNumericFromRial,
   generateId,
   todayIsoDate,
   todayJalaliFileStamp,
@@ -35,10 +36,14 @@ import {
 } from '../../../utils/format';
 import { indexableDateText, matchesPersianSearch } from '../../../utils/searchEngine';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
+import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   calculateWorkOrderRowTotal,
+  computeReviewDossierExpenseDocsTotal,
   computeWorkOrderAllocationForTopic,
+  computeWorkOrderApprovedProgress,
   computeWorkOrderExecutionSummary,
   DEFAULT_FREE_FIELD_1_LABEL,
   DEFAULT_FREE_FIELD_2_LABEL,
@@ -83,10 +88,14 @@ interface WorkOrdersRegisterProps {
   onOpenTopicDetail?: (topicId: string) => void;
   onOpenReviewDossier?: (dossierId: string) => void;
   onCreateReviewDossierForWorkOrder?: (workOrderId: string) => void;
+  onOpenStatementsRegister?: () => void;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
 }
 
 type ViewMode = 'list' | 'form' | 'detail';
+type WoDetailView = 'overview' | 'exec-reports' | 'review-dossiers';
 
 function parseSignedNum(raw: string): number | null {
   const normalized = String(raw ?? '')
@@ -150,9 +159,17 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   onOpenTopicDetail,
   onOpenReviewDossier,
   onCreateReviewDossierForWorkOrder,
+  onOpenStatementsRegister,
   onPreviewAttachment,
+  onDirtyChange,
+  saveHandlerRef,
 }) => {
   const [mode, setMode] = useState<ViewMode>('list');
+  const [detailView, setDetailView] = useState<WoDetailView>('overview');
+  const [execReportAutoOpenKey, setExecReportAutoOpenKey] = useState(0);
+  const [execReportDirty, setExecReportDirty] = useState(false);
+  const execSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
+  const [pendingBackAction, setPendingBackAction] = useState<(() => void) | null>(null);
   const [activeWoId, setActiveWoId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | WorkOrderStatus>('all');
@@ -160,6 +177,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<CostControlWorkOrder | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
+  const formSnapshotRef = useRef<string>('');
 
   // Form fields
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -181,7 +199,6 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   const [fStartDate, setFStartDate] = useState('');
   const [fEndDate, setFEndDate] = useState('');
   const [fStatus, setFStatus] = useState<WorkOrderStatus>('باز');
-  const [fProgress, setFProgress] = useState(0);
   const [fNotes, setFNotes] = useState('');
   const [fLinkedDocIds, setFLinkedDocIds] = useState<string[]>([]);
   const [fLinkedAttIds, setFLinkedAttIds] = useState<string[]>([]);
@@ -315,11 +332,34 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     setFStartDate('');
     setFEndDate('');
     setFStatus('باز');
-    setFProgress(0);
     setFNotes('');
     setFLinkedDocIds([]);
     setFLinkedAttIds([]);
     setQuickTopicOpen(false);
+    setDetailView('overview');
+    formSnapshotRef.current = JSON.stringify({
+      internalNumber: `WO-${project.code}-${toPersianDigits(String(nextSeq).padStart(3, '0'))}`,
+      letterNumber: '',
+      orderDate: todayIsoDate(),
+      title: '',
+      description: '',
+      linkedItemIds: [],
+      allocationMode: 'equal',
+      allocPercents: {},
+      linkedStageIds: [],
+      linkedAmendmentId: '',
+      unit: 'عدد',
+      qty: '',
+      unitCost: '',
+      responsible: '',
+      executor: '',
+      startDate: '',
+      endDate: '',
+      status: 'باز',
+      notes: '',
+      linkedDocIds: [],
+      linkedAttIds: [],
+    });
     setMode('form');
     setFeedback(null);
   };
@@ -328,6 +368,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     if (initialSelectedWorkOrderId) {
       if (ledger.workOrders.some((w) => w.id === initialSelectedWorkOrderId)) {
         setActiveWoId(initialSelectedWorkOrderId);
+        setDetailView('overview');
         setMode('detail');
       }
       onClearInitialTarget?.();
@@ -374,13 +415,107 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     setFStartDate(wo.expectedStartDate || '');
     setFEndDate(wo.expectedEndDate || '');
     setFStatus(getEffectiveWorkOrderStatus(wo));
-    setFProgress(wo.executionProgress ?? 0);
     setFNotes(wo.notes || '');
     setFLinkedDocIds(docs);
     setFLinkedAttIds(wo.linkedAttachmentIds ?? []);
     setQuickTopicOpen(false);
+    formSnapshotRef.current = JSON.stringify({
+      internalNumber: wo.internalNumber || '',
+      letterNumber: wo.letterNumber || '',
+      orderDate: wo.orderDate || todayIsoDate(),
+      title: wo.title || wo.occasion || '',
+      description: wo.operationDescription || wo.occasion || '',
+      linkedItemIds: items,
+      allocationMode: hasCustomAlloc ? 'custom' : 'equal',
+      allocPercents: allocDraft,
+      linkedStageIds: stages,
+      linkedAmendmentId: wo.linkedAmendmentId || '',
+      unit: wo.unit || (primaryItem ? getEffectiveUnit(primaryItem) : 'عدد'),
+      qty: String(wo.quantity ?? ''),
+      unitCost: String(wo.unitCost ?? ''),
+      responsible: wo.responsibleName || '',
+      executor: wo.executorName || '',
+      startDate: wo.expectedStartDate || '',
+      endDate: wo.expectedEndDate || '',
+      status: getEffectiveWorkOrderStatus(wo),
+      notes: wo.notes || '',
+      linkedDocIds: docs,
+      linkedAttIds: wo.linkedAttachmentIds ?? [],
+    });
     setMode('form');
     setFeedback(null);
+  };
+
+  const currentFormSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        internalNumber: fInternalNumber,
+        letterNumber: fLetterNumber,
+        orderDate: fOrderDate,
+        title: fTitle,
+        description: fDescription,
+        linkedItemIds: fLinkedItemIds,
+        allocationMode: fAllocationMode,
+        allocPercents: fAllocPercents,
+        linkedStageIds: fLinkedStageIds,
+        linkedAmendmentId: fLinkedAmendmentId,
+        unit: fUnit,
+        qty: fQty,
+        unitCost: fUnitCost,
+        responsible: fResponsible,
+        executor: fExecutor,
+        startDate: fStartDate,
+        endDate: fEndDate,
+        status: fStatus,
+        notes: fNotes,
+        linkedDocIds: fLinkedDocIds,
+        linkedAttIds: fLinkedAttIds,
+      }),
+    [
+      fInternalNumber,
+      fLetterNumber,
+      fOrderDate,
+      fTitle,
+      fDescription,
+      fLinkedItemIds,
+      fAllocationMode,
+      fAllocPercents,
+      fLinkedStageIds,
+      fLinkedAmendmentId,
+      fUnit,
+      fQty,
+      fUnitCost,
+      fResponsible,
+      fExecutor,
+      fStartDate,
+      fEndDate,
+      fStatus,
+      fNotes,
+      fLinkedDocIds,
+      fLinkedAttIds,
+    ]
+  );
+
+  const isFormDirty =
+    mode === 'form' && Boolean(formSnapshotRef.current) && currentFormSnapshot !== formSnapshotRef.current;
+
+  useEffect(() => {
+    onDirtyChange?.(isFormDirty || execReportDirty);
+  }, [isFormDirty, execReportDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const requestGuardedAction = (dirty: boolean, action: () => void) => {
+    if (dirty) {
+      setPendingBackAction(() => action);
+      return;
+    }
+    action();
   };
 
   const toggleId = (arr: string[], id: string) =>
@@ -431,13 +566,12 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       ? calculateWorkOrderRowTotal(previewQty, previewUnitCost)
       : null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSave = async (): Promise<boolean> => {
     const qty = parseSignedNum(fQty);
     const unitCost = parseSignedNum(fUnitCost);
     if (qty === null || unitCost === null) {
       setFeedback({ tone: 'error', text: 'وارد کردن مقدار و بهای واحد عددی معتبر الزامی است.' });
-      return;
+      return false;
     }
 
     let topicAllocations: WorkOrderTopicAllocation[] | undefined;
@@ -450,14 +584,14 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       const check = validateTopicAllocations(totalCalc, allocs);
       if (!check.valid) {
         setFeedback({ tone: 'error', text: check.error || 'خطا در تخصیص سهم موضوعات.' });
-        return;
+        return false;
       }
       if (Math.abs(check.totalPercent - 100) > 0.01) {
         setFeedback({
           tone: 'error',
           text: `مجموع درصد تخصیص بین موضوعات نباید از ۱۰۰٪ بیشتر باشد و باید جمعاً ۱۰۰٪ گردد (فعلی: ${toPersianDigits(check.totalPercent)}٪).`,
         });
-        return;
+        return false;
       }
       topicAllocations = allocs;
     }
@@ -499,7 +633,6 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
               expectedStartDate: fStartDate || undefined,
               expectedEndDate: fEndDate || undefined,
               status: fStatus,
-              executionProgress: Math.max(0, Math.min(100, Math.round(fProgress))),
               notes: fNotes.trim() || undefined,
               changeHistory: appendHistory(
                 wo.changeHistory,
@@ -539,7 +672,6 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
         expectedStartDate: fStartDate || undefined,
         expectedEndDate: fEndDate || undefined,
         status: fStatus,
-        executionProgress: Math.max(0, Math.min(100, Math.round(fProgress))),
         notes: fNotes.trim() || undefined,
         changeHistory: appendHistory(
           [],
@@ -553,7 +685,9 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     }
 
     await onSaveLedger({ ...ledger, workOrders: nextWorkOrders });
+    formSnapshotRef.current = '';
     setActiveWoId(savedId);
+    setDetailView('overview');
     setMode('detail');
     setFeedback({
       tone: 'success',
@@ -561,12 +695,33 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
         ? 'تغییرات دستورکار با موفقیت ذخیره شد.'
         : 'دستورکار جدید با موفقیت ثبت شد و در محاسبات مالی و گزارش‌ها منظور گردید.',
     });
+    return true;
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSave();
+  };
+
+  useEffect(() => {
+    if (!saveHandlerRef) return;
+    if (mode === 'form' && isFormDirty) {
+      saveHandlerRef.current = executeSave;
+    } else if (mode === 'detail' && detailView === 'exec-reports' && execReportDirty) {
+      saveHandlerRef.current = () =>
+        execSaveHandlerRef.current ? execSaveHandlerRef.current() : Promise.resolve(false);
+    } else {
+      saveHandlerRef.current = null;
+    }
+    return () => {
+      if (saveHandlerRef) saveHandlerRef.current = null;
+    };
+  });
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     const nextWos = ledger.workOrders.filter((w) => w.id !== deleteTarget.id);
-    await onSaveLedger({ ...ledger, workOrders: nextWos });
+    await runWithConfirmBypass(() => onSaveLedger({ ...ledger, workOrders: nextWos }));
     setDeleteTarget(null);
     if (activeWoId === deleteTarget.id) {
       setActiveWoId(null);
@@ -589,6 +744,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
         .filter(Boolean)
         .join('، ');
       const execSum = computeWorkOrderExecutionSummary(wo, ledger.executionReports ?? []);
+      const approvedProgress = computeWorkOrderApprovedProgress(wo, ledger.executionReports ?? []);
       const payload = {
         title: `برگه جزئیات دستورکار — ${wo.title || wo.internalNumber || wo.letterNumber || 'دستورکار'}`,
         subtitle: `پروژه: ${project.code} — ${project.title}`,
@@ -599,16 +755,17 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           { label: 'شماره داخلی دستورکار', value: wo.internalNumber || '—' },
           { label: 'شماره نامه رسمی', value: wo.letterNumber || '—' },
           { label: 'تاریخ دستورکار', value: formatJalaliDate(wo.orderDate) },
-          { label: 'وضعیت / پیشرفت مستقل', value: `${getEffectiveWorkOrderStatus(wo)} · ${formatPercentFa(wo.executionProgress ?? 0, 0)}` },
+          { label: 'وضعیت / پیشرفت محاسباتی تأییدشده فنی', value: `${getEffectiveWorkOrderStatus(wo)} · ${approvedProgress.statusLabel}` },
           { label: 'موضوعات مرتبط', value: linkedTopics || 'ثبت مستقل (بدون موضوع)' },
           { label: 'مراحل مرتبط', value: linkedStages || '—' },
           { label: 'مسئول / مجری', value: [wo.responsibleName, wo.executorName].filter(Boolean).join(' / ') || '—' },
           { label: 'مقدار و واحد', value: `${formatNumberFaSigned(wo.quantity, 2)} ${wo.unit || 'عدد'}` },
           { label: 'بهای واحد', value: formatRialFaSigned(wo.unitCost) },
           { label: 'مبلغ کل اولیه دستورکار', value: formatRialFaSigned(total) },
-          { label: 'تعداد گزارش‌های اجرا', value: `${toPersianDigits(execSum.totalReportsCount)} (تأیید فنی: ${toPersianDigits(execSum.approvedCount)})` },
-          { label: 'کارکرد واقعی ثبت‌شده', value: formatRialFaSigned(execSum.totalRecordedAmount) },
+          { label: 'تعداد گزارش‌های اجرا', value: `${toPersianDigits(execSum.totalReportsCount)} (تأیید فنی: ${toPersianDigits(execSum.approvedCount)} · در انتظار: ${toPersianDigits(execSum.pendingCount)})` },
+          { label: 'کارکرد ثبت‌شده (شامل در انتظار بررسی)', value: formatRialFaSigned(execSum.totalRecordedAmount) },
           { label: 'کارکرد تأییدشده فنی', value: formatRialFaSigned(execSum.approvedAmount) },
+          { label: 'مانده مقدار نسبت به تأیید فنی', value: `${formatNumberFaSigned(approvedProgress.remainingQuantity, 2)} ${wo.unit || 'عدد'}` },
           { label: 'مانده مبلغ نسبت به تأیید فنی', value: formatRialFaSigned(execSum.remainingAmountVsApproved) },
         ],
         headers: ['شرح عملیات', 'توضیحات'],
@@ -635,19 +792,161 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       .filter(Boolean) as AttachmentRecord[];
     const linkedAmendment = amendments.find((a) => a.id === activeWo.linkedAmendmentId);
     const status = getEffectiveWorkOrderStatus(activeWo);
+    const execSum = computeWorkOrderExecutionSummary(activeWo, ledger.executionReports ?? []);
+    const approvedProg = computeWorkOrderApprovedProgress(activeWo, ledger.executionReports ?? []);
+    const linkedDossiers = (ledger.reviewDossiers ?? []).filter((d) => d.workOrderId === activeWo.id);
+    const expenseDocsAmount = linkedDossiers.reduce(
+      (sum, d) => sum + computeReviewDossierExpenseDocsTotal(d.documents ?? []),
+      0
+    );
+    const linkedStmtIds = new Set<string>();
+    for (const rep of execSum.reports) {
+      if (rep.linkedStatementId) linkedStmtIds.add(rep.linkedStatementId);
+    }
+    for (const d of linkedDossiers) {
+      for (const sid of d.linkedStatementIds ?? []) linkedStmtIds.add(sid);
+    }
+    const relatedPayments = projectPayments.filter(
+      (p) =>
+        p.paymentStatus !== 'باطل‌شده' &&
+        p.hasValidVoucher !== false &&
+        Boolean(String(p.voucherNumber || '').trim()) &&
+        (p.statementId ? linkedStmtIds.has(p.statementId) : false)
+    );
+    const relatedPaidTotal = relatedPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const woDisplayTitle = activeWo.title || activeWo.internalNumber || activeWo.letterNumber || 'دستورکار';
+
+    if (detailView === 'exec-reports') {
+      return (
+        <div className="space-y-4 text-right" dir="rtl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DDD2] pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  requestGuardedAction(execReportDirty, () => {
+                    setExecReportDirty(false);
+                    setDetailView('overview');
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-1.5 text-xs font-medium text-[#1D3250] hover:bg-[#EFECE4] cursor-pointer"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span>بازگشت به پرونده دستورکار</span>
+              </button>
+              <span className="text-[11px] text-[#64707D]">
+                دفتر دستورکارها ← {woDisplayTitle} ← <strong className="text-[#1D3250]">گزارش‌های انجام کار</strong>
+              </span>
+            </div>
+            <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusBadgeClass(status)}`}>
+              {status}
+            </span>
+          </div>
+
+          <WorkOrderExecutionReportsPanel
+            project={project}
+            workOrder={activeWo}
+            ledger={ledger}
+            projectStatements={projectStatements}
+            projectAttachments={projectAttachments}
+            onSaveLedger={onSaveLedger}
+            onPreviewAttachment={onPreviewAttachment}
+            autoOpenCreateKey={execReportAutoOpenKey}
+            onDirtyChange={setExecReportDirty}
+            saveHandlerRef={execSaveHandlerRef}
+          />
+
+          <ConfirmDialog
+            open={Boolean(pendingBackAction)}
+            title="تغییرات ذخیره‌نشده"
+            message="تغییرات شما هنوز ثبت نشده‌اند. مایل هستید چه کاری انجام دهید؟"
+            confirmLabel="خروج بدون ذخیره"
+            cancelLabel="ادامه ویرایش"
+            danger
+            secondaryAction={
+              execSaveHandlerRef.current
+                ? {
+                    label: 'ثبت تغییرات',
+                    onClick: async () => {
+                      const fn = pendingBackAction;
+                      const ok = await execSaveHandlerRef.current?.();
+                      if (ok) {
+                        setPendingBackAction(null);
+                        fn?.();
+                      } else {
+                        setPendingBackAction(null);
+                      }
+                    },
+                  }
+                : undefined
+            }
+            onCancel={() => setPendingBackAction(null)}
+            onConfirm={() => {
+              const fn = pendingBackAction;
+              setPendingBackAction(null);
+              fn?.();
+            }}
+          />
+        </div>
+      );
+    }
+
+    if (detailView === 'review-dossiers') {
+      return (
+        <div className="space-y-4 text-right" dir="rtl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DDD2] pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDetailView('overview')}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-1.5 text-xs font-medium text-[#1D3250] hover:bg-[#EFECE4] cursor-pointer"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span>بازگشت به پرونده دستورکار</span>
+              </button>
+              <span className="text-[11px] text-[#64707D]">
+                دفتر دستورکارها ← {woDisplayTitle} ← <strong className="text-[#1D3250]">سوابق و پرونده‌های رسیدگی</strong>
+              </span>
+            </div>
+            <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusBadgeClass(status)}`}>
+              {status}
+            </span>
+          </div>
+
+          {onOpenReviewDossier && onCreateReviewDossierForWorkOrder ? (
+            <WorkOrderReviewQuickPanel
+              workOrder={activeWo}
+              ledger={ledger}
+              onCreateNewForWorkOrder={onCreateReviewDossierForWorkOrder}
+              onOpenDossier={onOpenReviewDossier}
+            />
+          ) : (
+            <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 text-xs text-[#64707D]">
+              بخش پرونده‌های رسیدگی برای این نما در دسترس نیست.
+            </div>
+          )}
+        </div>
+      );
+    }
 
     return (
       <div className="space-y-4 text-right" dir="rtl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DDD2] pb-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setMode('list')}
+              onClick={() => {
+                setDetailView('overview');
+                setMode('list');
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-1.5 text-xs font-medium text-[#1D3250] hover:bg-[#EFECE4] cursor-pointer"
             >
               <ArrowRight className="h-3.5 w-3.5" />
               <span>بازگشت به دفتر دستورکارها</span>
             </button>
+            <span className="hidden text-[11px] text-[#64707D] sm:inline">
+              دفتر دستورکارها ← <strong className="text-[#1D3250]">{woDisplayTitle}</strong>
+            </span>
             <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusBadgeClass(status)}`}>
               {status}
             </span>
@@ -724,36 +1023,148 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           )}
         </div>
 
-        {/* Financial & Progress Summary */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
-          <div className="rounded-xl border border-[#E2DDD2] bg-white p-3.5">
-            <div className="text-[11px] text-[#5B6573]">مقدار و واحد</div>
+        {/* Single Clear Action Entry Point */}
+        <div className="rounded-xl border border-[#243B5A]/25 bg-[#F4F7FB] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-[#1D3250]">ثبت عملیات جدید برای این دستورکار</h4>
+            <span className="text-[10.5px] text-[#526071]">
+              مسیرهای استاندارد ثبت بدون دوباره‌کاری
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <button
+              type="button"
+              onClick={() => {
+                setExecReportAutoOpenKey((k) => k + 1);
+                setDetailView('exec-reports');
+              }}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-2 text-xs font-semibold text-[#1E4D38] hover:bg-[#E1F0E7] cursor-pointer"
+            >
+              <span>۱. ثبت گزارش انجام کار</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (linkedDossiers.length > 0 && onOpenReviewDossier) {
+                  onOpenReviewDossier(linkedDossiers[0].id);
+                } else {
+                  onCreateReviewDossierForWorkOrder?.(activeWo.id);
+                }
+              }}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3 py-2 text-xs font-semibold text-[#785616] hover:bg-[#F7EED6] cursor-pointer"
+            >
+              <span>۲. ثبت فاکتور یا سند هزینه</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenStatementsRegister?.()}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-[#CAD6E6] bg-white px-3 py-2 text-xs font-semibold text-[#1D3250] hover:bg-[#EEF3F9] cursor-pointer"
+            >
+              <span>۳. ثبت صورت‌وضعیت یا صورت‌جلسه</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailView('review-dossiers')}
+              className="flex items-center justify-center gap-1.5 rounded-lg bg-[#243B5A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#354F73] cursor-pointer"
+            >
+              <span>۴. مشاهده سوابق، رسیدگی و ادامه پرونده</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Separated Financial & Execution Summary Cards */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 tabular-nums">
+          <div className="rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] p-3">
+            <div className="text-[10.5px] text-[#526071]">مبلغ اولیه دستورکار</div>
+            <div className={`mt-1 text-sm font-bold ${total < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'}`}>
+              {formatRialFaSigned(total)}
+            </div>
+            <div className="text-[10px] font-medium text-[#2D6A4F]">
+              معادل: {formatTomanNumericFromRial(total)}
+            </div>
+            <div className="mt-0.5 text-[10px] text-[#64707D]">
+              نرخ واحد: {formatRialFaSigned(activeWo.unitCost)} ({formatTomanNumericFromRial(activeWo.unitCost)})
+            </div>
+          </div>
+          <div className="rounded-xl border border-[#E2DDD2] bg-white p-3">
+            <div className="text-[10.5px] text-[#5B6573]">مقدار اولیه</div>
             <div className="mt-1 text-sm font-bold text-[#1D3250]">
               {formatNumberFaSigned(activeWo.quantity, 2)} {activeWo.unit || 'عدد'}
             </div>
           </div>
-          <div className="rounded-xl border border-[#E2DDD2] bg-white p-3.5">
-            <div className="text-[11px] text-[#5B6573]">بهای واحد (ریال)</div>
+          <div className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-3">
+            <div className="text-[10.5px] text-[#5B6573]">گزارش‌های ثبت‌شده (کل فعال)</div>
             <div className="mt-1 text-sm font-bold text-[#1D3250]">
-              {formatRialFaSigned(activeWo.unitCost)}
+              {formatNumberFaSigned(approvedProg.recordedQuantity, 2)} {activeWo.unit || 'عدد'}
+            </div>
+            <div className="text-[10px] text-[#64707D]">
+              {toPersianDigits(execSum.totalReportsCount)} گزارش · {formatRialFaSigned(execSum.totalRecordedAmount)}
             </div>
           </div>
-          <div className="rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] p-3.5">
-            <div className="text-[11px] text-[#526071]">مبلغ کل محاسباتی (مقدار × بهای واحد)</div>
-            <div className={`mt-1 text-sm font-bold ${total < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'}`}>
-              {formatRialFaSigned(total)}
+          <div className="rounded-xl border border-[#E6D3A7] bg-[#FDF8EC] p-3">
+            <div className="text-[10.5px] text-[#785616]">در انتظار بررسی فنی</div>
+            <div className="mt-1 text-sm font-bold text-[#785616]">
+              {formatNumberFaSigned(approvedProg.pendingQuantity + approvedProg.draftQuantity, 2)} {activeWo.unit || 'عدد'}
+            </div>
+            <div className="text-[10px] text-[#785616]">
+              {toPersianDigits(execSum.pendingCount)} گزارش · {formatRialFaSigned(execSum.pendingAmount)}
             </div>
           </div>
-          <div className="rounded-xl border border-[#E2DDD2] bg-white p-3.5 space-y-1.5">
-            <div className="flex justify-between text-[11px] text-[#5B6573]">
-              <span>پیشرفت مستقل دستورکار</span>
-              <span className="font-bold text-[#1D3250]">{formatPercentFa(activeWo.executionProgress ?? 0, 0)}</span>
+          <div className="rounded-xl border border-[#B6D1C2] bg-[#EEF6F1] p-3">
+            <div className="text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
+            <div className="mt-1 text-sm font-bold text-[#1E4D38]">
+              {formatNumberFaSigned(approvedProg.approvedQuantity, 2)} {activeWo.unit || 'عدد'}
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-[#ECE7DC]">
-              <div
-                className="h-full rounded-full bg-[#243B5A]"
-                style={{ width: `${Math.max(0, Math.min(100, activeWo.executionProgress ?? 0))}%` }}
-              />
+            <div className="text-[10px] text-[#2D6A4F]">
+              {toPersianDigits(execSum.approvedCount)} گزارش · {formatRialFaSigned(execSum.approvedAmount)}
+            </div>
+          </div>
+          <div className="rounded-xl border border-[#E2DDD2] bg-white p-3">
+            <div className="text-[10.5px] text-[#5B6573]">مانده مقدار (نسبت به تأیید فنی)</div>
+            <div className={`mt-1 text-sm font-bold ${approvedProg.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'}`}>
+              {formatNumberFaSigned(approvedProg.remainingQuantity, 2)} {activeWo.unit || 'عدد'}
+            </div>
+            {approvedProg.overageQuantity > 0 && (
+              <div className="text-[10px] font-semibold text-[#9E3B3B]">
+                مازاد اجرا: {formatNumberFaSigned(approvedProg.overageQuantity, 2)} {activeWo.unit || 'عدد'}
+              </div>
+            )}
+          </div>
+          <div className="rounded-xl border border-[#CAD6E6] bg-white p-3 space-y-1.5">
+            <div className="flex justify-between gap-1 text-[10.5px] text-[#5B6573]">
+              <span>درصد پیشرفت تأییدشده</span>
+              <span className="font-bold text-[#1D3250]">
+                {approvedProg.isCalculable && approvedProg.percentCapped !== null
+                  ? formatPercentFa(approvedProg.percentCapped, 1)
+                  : 'غیرقابل محاسبه'}
+              </span>
+            </div>
+            {approvedProg.isCalculable && approvedProg.percentCapped !== null ? (
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[#ECE7DC]">
+                <div
+                  className={`h-full rounded-full ${approvedProg.overageQuantity > 0 ? 'bg-[#B45309]' : 'bg-[#2D6A4F]'}`}
+                  style={{ width: `${approvedProg.percentCapped}%` }}
+                />
+              </div>
+            ) : (
+              <div className="text-[10px] text-[#785616]">{approvedProg.statusLabel}</div>
+            )}
+            <div className="text-[9.5px] text-[#64707D]">
+              محاسبه خودکار از گزارش‌های «تأیید فنی»
+              {typeof activeWo.executionProgress === 'number' &&
+              activeWo.executionProgress > 0 &&
+              approvedProg.approvedReportsCount === 0
+                ? ` · مقدار دستی قدیمی (سابقه): ${formatPercentFa(activeWo.executionProgress, 0)}`
+                : ''}
+            </div>
+          </div>
+          <div className="rounded-xl border border-[#E2DDD2] bg-white p-3">
+            <div className="text-[10.5px] text-[#5B6573]">اسناد هزینه / پرونده‌های رسیدگی</div>
+            <div className="mt-1 text-sm font-bold text-[#1D3250]">
+              {expenseDocsAmount > 0 ? formatRialFaSigned(expenseDocsAmount) : 'ثبت‌نشده'}
+            </div>
+            <div className="text-[10px] text-[#64707D]">
+              سوابق رسیدگی: {toPersianDigits(linkedDossiers.length)} پرونده · صورت‌وضعیت متصل: {toPersianDigits(linkedStmtIds.size)} · پرداخت مرتبط: {relatedPaidTotal > 0 ? formatRialFaSigned(relatedPaidTotal) : 'ثبت‌نشده'}
             </div>
           </div>
         </div>
@@ -862,26 +1273,43 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           </div>
         </div>
 
-        {/* Dedicated Work Order Execution Reports Panel */}
-        <WorkOrderExecutionReportsPanel
-          project={project}
-          workOrder={activeWo}
-          ledger={ledger}
-          projectStatements={projectStatements}
-          projectAttachments={projectAttachments}
-          onSaveLedger={onSaveLedger}
-          onPreviewAttachment={onPreviewAttachment}
-        />
-
-        {/* Shared 7-Stage Work Order Review Dossiers Panel (Single Source of Truth) */}
-        {onOpenReviewDossier && onCreateReviewDossierForWorkOrder && (
-          <WorkOrderReviewQuickPanel
-            workOrder={activeWo}
-            ledger={ledger}
-            onCreateNewForWorkOrder={onCreateReviewDossierForWorkOrder}
-            onOpenDossier={onOpenReviewDossier}
-          />
-        )}
+        {/* Quick Entry Cards to Separated Operational Subviews (No Stacked Inline Panels) */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setDetailView('exec-reports')}
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#B6D1C2] bg-[#FAFDFB] p-3.5 text-right transition-colors hover:bg-[#EEF6F1] cursor-pointer"
+          >
+            <div>
+              <div className="text-xs font-bold text-[#1E4D38]">
+                گزارش‌های انجام کار ({toPersianDigits(execSum.totalReportsCount)})
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#526071]">
+                تأیید فنی: {toPersianDigits(execSum.approvedCount)} · در انتظار: {toPersianDigits(execSum.pendingCount)}
+              </div>
+            </div>
+            <span className="shrink-0 rounded-lg border border-[#B6D1C2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E4D38]">
+              مشاهده مستقل
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDetailView('review-dossiers')}
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#CAD6E6] bg-[#F8FAFD] p-3.5 text-right transition-colors hover:bg-[#EEF3F9] cursor-pointer"
+          >
+            <div>
+              <div className="text-xs font-bold text-[#1D3250]">
+                پرونده‌های رسیدگی و کنترل فنی ({toPersianDigits(linkedDossiers.length)})
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#526071]">
+                اسناد هزینه: {expenseDocsAmount > 0 ? formatRialFaSigned(expenseDocsAmount) : 'ثبت‌نشده'}
+              </div>
+            </div>
+            <span className="shrink-0 rounded-lg border border-[#CAD6E6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1D3250]">
+              مشاهده مستقل
+            </span>
+          </button>
+        </div>
 
         {/* Linked Project Statements / Payments Context */}
         {(projectStatements.length > 0 || projectPayments.length > 0) && (
@@ -942,7 +1370,13 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setMode(activeWoId && editingId ? 'detail' : 'list')}
+              onClick={() =>
+                requestGuardedAction(isFormDirty, () => {
+                  formSnapshotRef.current = '';
+                  setDetailView('overview');
+                  setMode(activeWoId && editingId ? 'detail' : 'list');
+                })
+              }
               className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-2.5 py-1.5 text-xs font-medium text-[#1D3250] cursor-pointer"
             >
               <ArrowRight className="h-3.5 w-3.5" />
@@ -1051,26 +1485,30 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[#263448]">مقدار *</label>
-            <input
-              type="text"
-              dir="ltr"
+            <CleanNumericInput
+              allowDecimal
+              allowNegative
               required
+              showWords={false}
               value={fQty}
-              onChange={(e) => setFQty(e.target.value)}
-              placeholder="مثلاً: 10"
-              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs text-left font-mono"
+              onValueChange={(_, clean) => setFQty(clean)}
+              placeholder="مثلاً: ۱۰"
+              ariaLabel="مقدار دستورکار"
+              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs"
             />
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-medium text-[#263448]">بهای واحد (ریال) *</label>
-            <input
-              type="text"
-              dir="ltr"
+            <MoneyInput
+              unit="ریال"
+              allowNegative
               required
+              showNumericToman
               value={fUnitCost}
-              onChange={(e) => setFUnitCost(e.target.value)}
-              placeholder="مثلاً: 50000"
-              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs text-left font-mono"
+              onValueChange={(_, clean) => setFUnitCost(clean)}
+              placeholder="مثلاً: ۱۵۰٬۰۰۰٬۰۰۰"
+              ariaLabel="بهای واحد (ریال)"
+              className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs"
             />
           </div>
           <div>
@@ -1079,6 +1517,9 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
             </label>
             <div className="flex h-9 items-center rounded-lg border border-[#B9C8DC] bg-[#E5EBF2] px-3 text-xs font-bold text-[#1D3250] tabular-nums">
               {formatRialFaSigned(previewTotal)}
+            </div>
+            <div className="mt-1 text-[11px] font-semibold text-[#2D6A4F] tabular-nums">
+              معادل: {formatTomanNumericFromRial(previewTotal)}
             </div>
           </div>
         </div>
@@ -1131,15 +1572,20 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
                 placeholder="واحد (عدد، جلد...)"
                 className="h-8 rounded-md border border-[#A7C4B5] bg-white px-2 text-xs"
               />
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={qtBudget}
-                  onChange={(e) => setQtBudget(e.target.value)}
-                  placeholder="برآورد (ریال)"
-                  className="h-8 flex-1 min-w-0 rounded-md border border-[#A7C4B5] bg-white px-2 text-xs text-left font-mono"
-                />
+              <div className="flex gap-1.5 items-start">
+                <div className="flex-1 min-w-0">
+                  <MoneyInput
+                    unit="ریال"
+                    compact
+                    showWords={false}
+                    showNumericToman
+                    value={qtBudget}
+                    onValueChange={(_, clean) => setQtBudget(clean)}
+                    placeholder="برآورد (ریال)"
+                    ariaLabel="برآورد موضوع جدید (ریال)"
+                    className="h-8 w-full rounded-md border border-[#A7C4B5] bg-white px-2 text-xs"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => void handleQuickCreateTopic()}
@@ -1252,18 +1698,28 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
               ))}
             </select>
           </div>
-          <div className="md:col-span-2">
-            <label className="mb-1 block text-[11px] font-medium">
-              پیشرفت مستقل دستورکار: {formatPercentFa(fProgress, 0)}
-            </label>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={fProgress}
-              onChange={(e) => setFProgress(Number(e.target.value))}
-              className="w-full accent-[#243B5A]"
-            />
+          <div className="md:col-span-2 rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] px-3 py-2 text-[11px] text-[#1D3250]">
+            <div className="font-semibold">پیشرفت دستورکار به‌صورت خودکار محاسبه می‌شود</div>
+            <div className="mt-0.5 text-[10.5px] text-[#526071]">
+              درصد پیشرفت فقط از نسبت «مقدار تأییدشده فنی» به «مقدار اولیه» محاسبه می‌شود و ورود دستی ندارد.
+              {editingId &&
+              (() => {
+                const existingWo = ledger.workOrders.find((w) => w.id === editingId);
+                if (!existingWo) return null;
+                const calc = computeWorkOrderApprovedProgress(existingWo, ledger.executionReports ?? []);
+                return (
+                  <span className="mr-1 font-semibold">
+                    (مقدار فعلی: {calc.statusLabel}
+                    {typeof existingWo.executionProgress === 'number' &&
+                    existingWo.executionProgress > 0 &&
+                    calc.approvedReportsCount === 0
+                      ? ` · سابقه دستی قدیمی: ${formatPercentFa(existingWo.executionProgress, 0)}`
+                      : ''}
+                    )
+                  </span>
+                );
+              })()}
+            </div>
           </div>
           <div className="md:col-span-2 lg:col-span-4">
             <label className="mb-1 block text-[11px] font-medium">توضیحات تکمیلی</label>
@@ -1335,6 +1791,29 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
             </div>
           </div>
         </div>
+        <ConfirmDialog
+          open={Boolean(pendingBackAction)}
+          title="تغییرات ذخیره‌نشده"
+          message="تغییرات شما هنوز ثبت نشده‌اند. مایل هستید چه کاری انجام دهید؟"
+          confirmLabel="خروج بدون ذخیره"
+          cancelLabel="ادامه ویرایش"
+          danger
+          secondaryAction={{
+            label: 'ثبت تغییرات',
+            onClick: async () => {
+              const fn = pendingBackAction;
+              const ok = await executeSave();
+              setPendingBackAction(null);
+              if (ok) fn?.();
+            },
+          }}
+          onCancel={() => setPendingBackAction(null)}
+          onConfirm={() => {
+            const fn = pendingBackAction;
+            setPendingBackAction(null);
+            fn?.();
+          }}
+        />
       </form>
     );
   }
@@ -1457,6 +1936,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
               <th className="px-2.5 py-2.5 text-center">واحد</th>
               <th className="px-2.5 py-2.5 text-center">مقدار</th>
               <th className="px-2.5 py-2.5 text-center">مبلغ (ریال)</th>
+              <th className="px-2.5 py-2.5 text-center">پیشرفت تأییدشده</th>
               <th className="px-2.5 py-2.5 text-center">مسئول / مجری</th>
               <th className="px-2.5 py-2.5 text-center">وضعیت</th>
               <th className="px-2.5 py-2.5 text-center w-24">عملیات</th>
@@ -1465,7 +1945,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           <tbody className="divide-y divide-[#E8E5DE]">
             {visibleWorkOrders.length === 0 ? (
               <tr>
-                <td colSpan={11} className="px-4 py-12 text-center">
+                <td colSpan={12} className="px-4 py-12 text-center">
                   <ClipboardList className="mx-auto mb-2 h-8 w-8 text-[#9CA3AF]" />
                   <div className="text-xs text-[#5B6573]">
                     {ledger.workOrders.length === 0
@@ -1532,6 +2012,32 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
                     <td className={`px-2.5 py-2.5 text-center font-bold ${total < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'}`}>
                       {formatNumberFaSigned(Math.round(total), 0)}
                     </td>
+                    <td className="px-2.5 py-2.5 text-center">
+                      {(() => {
+                        const prog = computeWorkOrderApprovedProgress(wo, ledger.executionReports ?? []);
+                        if (!prog.isCalculable || prog.percentCapped === null) {
+                          return <span className="text-[10.5px] text-[#785616]">غیرقابل محاسبه</span>;
+                        }
+                        return (
+                          <div className="space-y-0.5">
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                prog.overageQuantity > 0
+                                  ? 'text-[#B45309]'
+                                  : prog.percentCapped > 0
+                                    ? 'text-[#1E4D38]'
+                                    : 'text-[#64707D]'
+                              }`}
+                            >
+                              {formatPercentFa(prog.percentCapped, 0)}
+                            </span>
+                            {prog.overageQuantity > 0 && (
+                              <div className="text-[9.5px] text-[#B45309]">مازاد</div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td className="px-2.5 py-2.5 text-center text-[#5B6573]">
                       {[wo.responsibleName, wo.executorName].filter(Boolean).join(' / ') || '—'}
                     </td>
@@ -1579,6 +2085,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           confirmLabel="بله، حذف شود"
           cancelLabel="انصراف"
           danger
+          requireAcknowledge
           onConfirm={() => void handleConfirmDelete()}
           onCancel={() => setDeleteTarget(null)}
         />

@@ -31,6 +31,7 @@ import {
   matchesPersianSearch,
 } from '../../utils/searchEngine';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../utils/globalConfirm';
 import { ProgressStatementModal } from './ProgressStatementModal';
 
 interface ProjectProgressStatementsSectionProps {
@@ -428,10 +429,11 @@ export const ProjectProgressStatementsSection: React.FC<
         message={`آیا از حذف صورت‌وضعیت شماره «${deleting ? toPersianDigits(deleting.statementNumber) : ''}» (${deleting?.statementType ?? ''}) اطمینان دارید؟`}
         confirmLabel="حذف صورت‌وضعیت"
         danger
+        requireAcknowledge
         onCancel={() => setDeleting(null)}
         onConfirm={async () => {
           if (deleting) {
-            await store.deleteProgressStatement(deleting);
+            await runWithConfirmBypass(() => store.deleteProgressStatement(deleting));
             setDeleting(null);
           }
         }}

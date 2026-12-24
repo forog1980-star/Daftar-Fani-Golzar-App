@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { toPersianDigits } from '../../../utils/format';
 import { useBackSubviewLayer } from '../../../utils/modalStack';
+import { requestGlobalConfirm } from '../../../utils/globalConfirm';
 import {
   BUILT_IN_CONTENT_PACKS,
   KNOWLEDGE_DOMAINS,
@@ -416,6 +417,12 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   };
 
   const handleToggleFavoriteLesson = async (lesson: KnowledgeLesson) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید تغییر علاقه‌مندی‌ها',
+      message: `آیا تغییر وضعیت علاقه‌مندی درس «${lesson.title}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() =>
       toggleKnowledgeFavorite({
         id: `lesson:${lesson.contentId}`,
@@ -429,6 +436,12 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   };
 
   const handleToggleFavoriteTerm = async (term: GlossaryTerm) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید تغییر علاقه‌مندی‌ها',
+      message: `آیا تغییر وضعیت علاقه‌مندی اصطلاح «${term.persianTerm}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() =>
       toggleKnowledgeFavorite({
         id: `term:${term.id}`,
@@ -442,6 +455,12 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   };
 
   const handleRemoveFavorite = async (fav: KnowledgeFavorite) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید تغییر علاقه‌مندی‌ها',
+      message: `آیا تغییر وضعیت علاقه‌مندی درس «${fav.title}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() => toggleKnowledgeFavorite(fav).then(() => undefined));
   };
 
@@ -450,6 +469,12 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
     sectionAnchor: string,
     sectionLabel: string
   ) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'create',
+      title: 'تأیید ثبت نشانک مطالعه',
+      message: `آیا ثبت نشانک در بخش «${sectionLabel}» از درس «${lesson.title}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() =>
       saveKnowledgeBookmark({
         lessonContentId: lesson.contentId,
@@ -463,26 +488,65 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
   };
 
   const handleDeleteBookmark = async (lessonContentId: string) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'delete',
+      title: 'تأیید حذف نشانک',
+      message: 'آیا از حذف این نشانک مطالعه اطمینان دارید؟',
+      danger: true,
+    });
+    if (!ok) return;
     await runStorageAction(() => deleteKnowledgeBookmark(lessonContentId));
   };
 
   const handleSaveNote = async (note: KnowledgeUserNote) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید ثبت یادداشت',
+      message: `آیا ذخیره یادداشت «${note.title || note.lessonTitle || 'یادداشت مطالعه'}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() => saveKnowledgeNote(note));
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'delete',
+      title: 'تأیید حذف یادداشت',
+      message: 'آیا از حذف این یادداشت اطمینان دارید؟',
+      danger: true,
+    });
+    if (!ok) return;
     await runStorageAction(() => deleteKnowledgeNote(noteId));
   };
 
   const handleSaveCustomTerm = async (term: GlossaryTerm) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید ثبت اصطلاح تخصصی',
+      message: `آیا ثبت یا ویرایش اصطلاح «${term.persianTerm}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() => saveCustomGlossaryTerm(term));
   };
 
   const handleDeleteCustomTerm = async (termId: string) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'delete',
+      title: 'تأیید حذف اصطلاح تخصصی',
+      message: 'آیا از حذف این اصطلاح شخصی از واژه‌نامه اطمینان دارید؟',
+      danger: true,
+    });
+    if (!ok) return;
     await runStorageAction(() => deleteCustomGlossaryTerm(termId));
   };
 
   const handleInstallPack = async (pack: KnowledgeContentPack) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'create',
+      title: 'تأیید نصب بسته آموزشی',
+      message: `آیا نصب یا به‌روزرسانی بسته آموزشی «${pack.packTitle}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     await runStorageAction(() => saveImportedContentPack(pack));
     // Refresh selectedLesson if it was updated by replacement
     if (selectedLesson) {
@@ -495,6 +559,13 @@ export const KnowledgeCenterView: React.FC<KnowledgeCenterViewProps> = ({ onBack
 
   const handleDeleteImportedPack = async (packId: string) => {
     const packBeingDeleted = importedPacks.find((p) => p.packId === packId);
+    const ok = await requestGlobalConfirm({
+      kind: 'delete',
+      title: 'تأیید حذف بسته آموزشی',
+      message: `آیا از حذف بسته آموزشی «${packBeingDeleted?.packTitle ?? packId}» اطمینان دارید؟`,
+      danger: true,
+    });
+    if (!ok) return;
     const deletedLessonIds = new Set(packBeingDeleted?.lessons.map((l) => l.contentId) ?? []);
 
     await runStorageAction(() => deleteImportedContentPack(packId));

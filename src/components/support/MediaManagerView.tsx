@@ -24,6 +24,7 @@ import { GolzarImageRecord, MediaLibraryCategory } from '../../types';
 import { AppStore } from '../../hooks/useAppStore';
 import { compressImageFile } from '../../utils/imageMedia';
 import { formatFileSize, generateId, toPersianDigits } from '../../utils/format';
+import { confirmBatch } from '../../utils/globalConfirm';
 import { BUILTIN_GOLZAR_GALLERY, OFFICIAL_GOLZAR_LOGO } from '../../utils/officialAssets';
 import { ProjectImageUploader } from '../projects/ProjectImageUploader';
 import { ProjectPhotoGallerySection } from '../projects/ProjectPhotoGallerySection';
@@ -314,8 +315,17 @@ export const MediaManagerView: React.FC<MediaManagerViewProps> = ({ store }) => 
     if (swapIdx < 0 || swapIdx >= list.length) return;
     const current = list[index];
     const other = list[swapIdx];
-    await store.saveGolzarImage({ ...current, order: other.order }, false);
-    await store.saveGolzarImage({ ...other, order: current.order }, false);
+    await confirmBatch(
+      {
+        kind: 'update',
+        title: 'تأیید تغییر ترتیب نمایش تصاویر',
+        message: 'آیا جابه‌جایی ترتیب نمایش این دو تصویر را تأیید می‌کنید؟',
+      },
+      async () => {
+        await store.saveGolzarImage({ ...current, order: other.order }, false);
+        await store.saveGolzarImage({ ...other, order: current.order }, false);
+      }
+    );
   };
 
   const beginEditMeta = (img: GolzarImageRecord) => {

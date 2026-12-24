@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Check,
+  ChevronLeft,
   ClipboardCheck,
   ClipboardList,
   Download,
@@ -75,6 +77,7 @@ import {
   ProjectRelation,
   ProjectRelationsPanel,
   ProjectReportsCenter,
+  ProjectWorkflowBar,
   saveProjectCostControlLedger,
   saveProjectRelation,
   TopicsRegister,
@@ -83,6 +86,12 @@ import {
 } from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import {
+  confirmBatch,
+  isConfirmCancelledError,
+  requestGlobalConfirm,
+  runWithConfirmBypass,
+} from '../../utils/globalConfirm';
 import { exportToExcelXlsx, exportToPdfFile, exportToWordDocx } from '../../utils/exportEngine';
 import { buildProjectDossierExportPayload } from '../../utils/unifiedExportPayloads';
 import { saveBinaryFile } from '../../utils/platformBridge';
@@ -139,37 +148,167 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   );
 
   type PrimaryDossierSection = 'manage' | 'reports' | 'details';
+  type ManageGroupId = 'planning' | 'work-orders' | 'finance' | 'contracts-docs' | 'follow-up';
+
+  const MANAGE_GROUPS: Array<{
+    id: ManageGroupId;
+    title: string;
+    subtitle: string;
+    ids: DossierRegisterId[];
+  }> = [
+    {
+      id: 'planning',
+      title: 'برنامه و کنترل پروژه',
+      subtitle: 'داشبورد، مراحل اجرایی و موضوعات پروژه',
+      ids: ['dashboard', 'stages', 'topics'],
+    },
+    {
+      id: 'work-orders',
+      title: 'دستورکارها و عملیات اجرایی',
+      subtitle: 'دفتر دستورکارها، گزارش‌های انجام کار و سوابق اجرایی',
+      ids: ['work-orders'],
+    },
+    {
+      id: 'finance',
+      title: 'کارکرد، هزینه و صورت‌وضعیت',
+      subtitle: 'دفتر کل و رسیدگی، اسناد هزینه، صورت‌وضعیت‌ها و پرداخت‌ها',
+      ids: ['review-ledger', 'minutes'],
+    },
+    {
+      id: 'contracts-docs',
+      title: 'قراردادها و اسناد پروژه',
+      subtitle: 'قرارداد، الحاقیه‌ها، مکاتبات و آرشیو پیوست‌ها',
+      ids: ['contracts', 'correspondence'],
+    },
+    {
+      id: 'follow-up',
+      title: 'پیگیری و اقدامات',
+      subtitle: 'اقدامات، پیگیری‌ها و پروژه‌های مرتبط',
+      ids: ['actions', 'relations'],
+    },
+  ];
+
+  const getGroupForRegister = (reg: DossierRegisterId): ManageGroupId => {
+    for (const g of MANAGE_GROUPS) {
+      if (g.ids.includes(reg)) return g.id;
+    }
+    return 'planning';
+  };
 
   const mapLegacyTabToSectionAndRegister = (
     incoming?: ProjectDetailTab
-  ): { section: PrimaryDossierSection; register: DossierRegisterId; legacyTab: ProjectDetailTab } => {
+  ): {
+    section: PrimaryDossierSection;
+    register: DossierRegisterId;
+    legacyTab: ProjectDetailTab;
+    openWindow: PrimaryDossierSection | null;
+    group: ManageGroupId | null;
+    subOpen: boolean;
+  } => {
     switch (incoming) {
       case 'stages':
-        return { section: 'manage', register: 'stages', legacyTab: 'stages' };
+        return {
+          section: 'manage',
+          register: 'stages',
+          legacyTab: 'stages',
+          openWindow: 'manage',
+          group: 'planning',
+          subOpen: true,
+        };
       case 'cost-control':
-        return { section: 'manage', register: 'work-orders', legacyTab: 'cost-control' };
+        return {
+          section: 'manage',
+          register: 'work-orders',
+          legacyTab: 'cost-control',
+          openWindow: 'manage',
+          group: 'work-orders',
+          subOpen: true,
+        };
       case 'contracts':
-        return { section: 'manage', register: 'contracts', legacyTab: 'contracts' };
+        return {
+          section: 'manage',
+          register: 'contracts',
+          legacyTab: 'contracts',
+          openWindow: 'manage',
+          group: 'contracts-docs',
+          subOpen: true,
+        };
       case 'minutes':
-        return { section: 'manage', register: 'minutes', legacyTab: 'minutes' };
+        return {
+          section: 'manage',
+          register: 'minutes',
+          legacyTab: 'minutes',
+          openWindow: 'manage',
+          group: 'finance',
+          subOpen: true,
+        };
       case 'correspondence':
-        return { section: 'manage', register: 'correspondence', legacyTab: 'correspondence' };
+        return {
+          section: 'manage',
+          register: 'correspondence',
+          legacyTab: 'correspondence',
+          openWindow: 'manage',
+          group: 'contracts-docs',
+          subOpen: true,
+        };
       case 'attachments':
-        return { section: 'manage', register: 'correspondence', legacyTab: 'attachments' };
+        return {
+          section: 'manage',
+          register: 'correspondence',
+          legacyTab: 'attachments',
+          openWindow: 'manage',
+          group: 'contracts-docs',
+          subOpen: true,
+        };
       case 'actions':
-        return { section: 'manage', register: 'actions', legacyTab: 'actions' };
+        return {
+          section: 'manage',
+          register: 'actions',
+          legacyTab: 'actions',
+          openWindow: 'manage',
+          group: 'follow-up',
+          subOpen: true,
+        };
       case 'control-hub':
       case 'overview':
       default:
-        return { section: 'manage', register: 'dashboard', legacyTab: 'control-hub' };
+        return {
+          section: 'manage',
+          register: 'dashboard',
+          legacyTab: 'control-hub',
+          openWindow: null,
+          group: null,
+          subOpen: false,
+        };
     }
   };
 
   const initialNav = mapLegacyTabToSectionAndRegister(activeTab);
-  const [primarySection, setPrimarySection] = useState<PrimaryDossierSection>(initialNav.section);
+  const [activeWindow, setActiveWindow] = useState<PrimaryDossierSection | null>(
+    initialNav.openWindow
+  );
+  const [manageGroup, setManageGroup] = useState<ManageGroupId | null>(initialNav.group);
+  const [manageSubViewOpen, setManageSubViewOpen] = useState<boolean>(initialNav.subOpen);
   const [activeRegister, setActiveRegister] = useState<DossierRegisterId>(initialNav.register);
   const [tab, setTab] = useState<ProjectDetailTab>(initialNav.legacyTab);
   const [autoOpenStatementKey, setAutoOpenStatementKey] = useState(externalOpenStatementKey);
+  const [woDirty, setWoDirty] = useState(false);
+  const [topicsDirty, setTopicsDirty] = useState(false);
+  const [reviewDirty, setReviewDirty] = useState(false);
+  const woSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
+  const topicsSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
+  const reviewSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
+  const [registerReturnStack, setRegisterReturnStack] = useState<
+    Array<{
+      manageGroup: ManageGroupId | null;
+      manageSubViewOpen: boolean;
+      activeRegister: DossierRegisterId;
+      tab: ProjectDetailTab;
+      preserveWorkOrders?: boolean;
+    }>
+  >([]);
+  const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
+  const [pendingNavSaveFn, setPendingNavSaveFn] = useState<(() => Promise<boolean>) | null>(null);
 
   // Single shared source of truth for Project Control ledger & bidirectional relations
   const [costLedger, setCostLedger] = useState<ProjectCostControlLedger>(() =>
@@ -203,17 +342,36 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   }, [projectId]);
 
   const handleSaveCostLedger = async (next: ProjectCostControlLedger) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید ثبت تغییرات دفتر کنترل پروژه',
+      message: `آیا اعمال و ثبت این تغییرات در دفتر کنترل پروژه «${project?.title ?? ''}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return;
     const saved = await saveProjectCostControlLedger(next);
     setCostLedger(saved);
   };
 
   const handleSaveRelation = async (rel: ProjectRelation) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'create',
+      title: 'تأیید ثبت ارتباط پروژه',
+      message: 'آیا ثبت ارتباط بین این دو پروژه را تأیید می‌کنید؟',
+    });
+    if (!ok) return;
     await saveProjectRelation(rel);
     const updated = await loadProjectRelations(projectId);
     setRelations(updated);
   };
 
   const handleDeleteRelation = async (relId: string) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'delete',
+      title: 'تأیید حذف ارتباط پروژه',
+      message: 'آیا از حذف ارتباط ثبت‌شده بین این دو پروژه اطمینان دارید؟',
+      danger: true,
+    });
+    if (!ok) return;
     await deleteProjectRelation(relId);
     const updated = await loadProjectRelations(projectId);
     setRelations(updated);
@@ -231,7 +389,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     }
     lastSelfEmittedTabRef.current = activeTab;
     const mapped = mapLegacyTabToSectionAndRegister(activeTab);
-    setPrimarySection(mapped.section);
+    setActiveWindow(mapped.openWindow);
+    setManageGroup(mapped.group);
+    setManageSubViewOpen(mapped.subOpen);
     setActiveRegister(mapped.register);
     setTab(mapped.legacyTab);
   }, [activeTab, projectId]);
@@ -239,15 +399,38 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   useEffect(() => {
     if (externalOpenStatementKey > 0) {
       lastSelfEmittedTabRef.current = 'minutes';
-      setPrimarySection('manage');
+      setRegisterReturnStack([]);
+      setActiveWindow('manage');
+      setManageGroup('finance');
+      setManageSubViewOpen(true);
       setActiveRegister('minutes');
       setTab('minutes');
       setAutoOpenStatementKey(externalOpenStatementKey);
     }
   }, [externalOpenStatementKey]);
 
-  const handleSelectRegister = (next: DossierRegisterId, docMode?: 'letters' | 'attachments') => {
-    setPrimarySection('manage');
+  const handleSelectRegister = (
+    next: DossierRegisterId,
+    docMode?: 'letters' | 'attachments',
+    options?: { pushReturnFromWorkOrders?: boolean }
+  ) => {
+    if (options?.pushReturnFromWorkOrders) {
+      setRegisterReturnStack((prev) => [
+        ...prev,
+        {
+          manageGroup,
+          manageSubViewOpen,
+          activeRegister,
+          tab,
+          preserveWorkOrders: activeRegister === 'work-orders',
+        },
+      ]);
+    } else if (next !== activeRegister) {
+      setRegisterReturnStack([]);
+    }
+    setActiveWindow('manage');
+    setManageGroup(getGroupForRegister(next));
+    setManageSubViewOpen(true);
     setActiveRegister(next);
     let legacy: ProjectDetailTab = 'control-hub';
     if (next === 'correspondence') {
@@ -272,7 +455,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   const handleSelectTab = (next: ProjectDetailTab) => {
     const mapped = mapLegacyTabToSectionAndRegister(next);
-    setPrimarySection(mapped.section);
+    setActiveWindow(mapped.openWindow ?? 'manage');
+    setManageGroup(mapped.group ?? getGroupForRegister(mapped.register));
+    setManageSubViewOpen(true);
     setActiveRegister(mapped.register);
     setTab(next);
     lastSelfEmittedTabRef.current = next;
@@ -289,7 +474,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [stageTableScrollWidth, setStageTableScrollWidth] = useState<number>(1300);
 
   useEffect(() => {
-    if (primarySection !== 'manage' || activeRegister !== 'stages') return;
+    if (activeWindow !== 'manage' || !manageSubViewOpen || activeRegister !== 'stages') return;
     const tableEl = tableStageScrollRef.current;
     if (!tableEl) return;
     const updateWidth = () => {
@@ -303,7 +488,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       ro?.disconnect();
       window.removeEventListener('resize', updateWidth);
     };
-  }, [primarySection, activeRegister, project?.stages.length ?? 0, stageFilter, stageSelectKey]);
+  }, [activeWindow, manageSubViewOpen, activeRegister, project?.stages.length ?? 0, stageFilter, stageSelectKey]);
 
   const handleStageScrollSync = (source: 'top' | 'table') => {
     if (stageScrollSyncingRef.current && stageScrollSyncingRef.current !== source) return;
@@ -348,6 +533,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   } | null>(null);
   const [deletingAtt, setDeletingAtt] = useState<AttachmentRecord | null>(null);
   const [editingAttMeta, setEditingAttMeta] = useState<AttachmentRecord | null>(null);
+  const quickDocSnapshotRef = useRef<string>('');
   const [exportFeedback, setExportFeedback] = useState<{
     kind: 'error' | 'info';
     message: string;
@@ -771,6 +957,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       setDocParty(existing.senderOrReceiver ?? '');
       setDocSummary(existing.summary ?? '');
       setDocExistingAttIds(existing.attachmentIds ?? []);
+      quickDocSnapshotRef.current = JSON.stringify({
+        cat,
+        docNumber: existing.documentNumber ?? '',
+        docDate: existing.date || todayIsoDate(),
+        docSubject: existing.subject ?? '',
+        docParty: existing.senderOrReceiver ?? '',
+        docSummary: existing.summary ?? '',
+        attIds: existing.attachmentIds ?? [],
+      });
     } else {
       setDocSystemNumber(computeQuickDocAutoCode(cat));
       setDocSystemCodeManual(false);
@@ -780,108 +975,167 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       setDocParty('');
       setDocSummary('');
       setDocExistingAttIds([]);
+      quickDocSnapshotRef.current = JSON.stringify({
+        cat,
+        docNumber: '',
+        docDate: todayIsoDate(),
+        docSubject: '',
+        docParty: '',
+        docSummary: '',
+        attIds: [],
+      });
     }
     setDocPendingFiles([]);
   };
 
   const closeQuickDocModal = () => {
+    quickDocSnapshotRef.current = '';
     setQuickDocCat(null);
     setEditingQuickDoc(null);
     setDocPendingFiles([]);
     setDocExistingAttIds([]);
   };
 
-  const handleQuickDocSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickDocCat || !docSubject.trim()) return;
-    const now = new Date().toISOString();
-    const isNewDoc = !editingQuickDoc;
-    const docId = editingQuickDoc?.id ?? generateId('doc');
-    const finalSystemCode =
-      docSystemNumber.trim() || computeQuickDocAutoCode(quickDocCat, docId);
+  const isQuickDocDirty =
+    Boolean(quickDocCat) &&
+    Boolean(quickDocSnapshotRef.current) &&
+    (docPendingFiles.length > 0 ||
+      JSON.stringify({
+        cat: quickDocCat,
+        docNumber,
+        docDate,
+        docSubject,
+        docParty,
+        docSummary,
+        attIds: docExistingAttIds,
+      }) !== quickDocSnapshotRef.current);
 
-    const nextAttIds = new Set<string>(docExistingAttIds);
-    for (const file of docPendingFiles) {
-      const savedAtt = await store.addAttachment(file, {
-        projectId: project.id,
-        documentId: docId,
-        documentType: quickDocCat,
-        documentNumber: finalSystemCode || docNumber.trim() || undefined,
-        documentDate: docDate,
-        senderOrIssuer: docParty.trim() || undefined,
-      });
-      nextAttIds.add(savedAtt.id);
+  const requestCloseQuickDoc = () => {
+    if (isQuickDocDirty) {
+      setPendingNavSaveFn(() => () => executeQuickDocSave());
+      setPendingNavAction(() => () => closeQuickDocModal());
+      return;
     }
+    closeQuickDocModal();
+  };
 
-    const doc: DocumentItem = {
-      id: docId,
-      category: quickDocCat,
-      systemDocumentNumber: finalSystemCode,
-      documentNumber: docNumber.trim(),
-      date: docDate,
-      subject: docSubject.trim(),
-      senderOrReceiver: docParty.trim(),
-      projectId: project.id,
-      formSubmissionId: editingQuickDoc?.formSubmissionId,
-      summary: docSummary.trim(),
-      status: editingQuickDoc?.status ?? 'جاری',
-      attachmentIds: Array.from(nextAttIds),
-      signatures: editingQuickDoc?.signatures,
-      isSample: false,
-      createdAt: editingQuickDoc?.createdAt ?? now,
-      updatedAt: now,
-      updatedByDevice: store.settings.deviceId,
-    };
-    await store.saveDocument(doc, isNewDoc);
+  const executeQuickDocSave = async (): Promise<boolean> => {
+    if (!quickDocCat || !docSubject.trim()) return false;
+    const isNewDoc = !editingQuickDoc;
+    const batch = await confirmBatch(
+      {
+        kind: isNewDoc ? 'create' : 'update',
+        title: isNewDoc ? 'تأیید ثبت سند یا مکاتبه' : 'تأیید ویرایش سند یا مکاتبه',
+        message: isNewDoc
+          ? `آیا ثبت سند «${docSubject.trim()}»${docPendingFiles.length > 0 ? ` همراه با ${toPersianDigits(docPendingFiles.length)} فایل پیوست` : ''} را تأیید می‌کنید؟`
+          : `آیا اعمال تغییرات روی سند «${docSubject.trim()}» را تأیید می‌کنید؟`,
+      },
+      async () => {
+        const now = new Date().toISOString();
+        const docId = editingQuickDoc?.id ?? generateId('doc');
+        const finalSystemCode =
+          docSystemNumber.trim() || computeQuickDocAutoCode(quickDocCat, docId);
+
+        const nextAttIds = new Set<string>(docExistingAttIds);
+        for (const file of docPendingFiles) {
+          const savedAtt = await store.addAttachment(file, {
+            projectId: project.id,
+            documentId: docId,
+            documentType: quickDocCat,
+            documentNumber: finalSystemCode || docNumber.trim() || undefined,
+            documentDate: docDate,
+            senderOrIssuer: docParty.trim() || undefined,
+          });
+          nextAttIds.add(savedAtt.id);
+        }
+
+        const doc: DocumentItem = {
+          id: docId,
+          category: quickDocCat,
+          systemDocumentNumber: finalSystemCode,
+          documentNumber: docNumber.trim(),
+          date: docDate,
+          subject: docSubject.trim(),
+          senderOrReceiver: docParty.trim(),
+          projectId: project.id,
+          formSubmissionId: editingQuickDoc?.formSubmissionId,
+          summary: docSummary.trim(),
+          status: editingQuickDoc?.status ?? 'جاری',
+          attachmentIds: Array.from(nextAttIds),
+          signatures: editingQuickDoc?.signatures,
+          isSample: false,
+          createdAt: editingQuickDoc?.createdAt ?? now,
+          updatedAt: now,
+          updatedByDevice: store.settings.deviceId,
+        };
+        await store.saveDocument(doc, isNewDoc);
+      }
+    );
+    if (!batch.confirmed) return false;
     closeQuickDocModal();
     setDocNumber('');
     setDocSubject('');
     setDocParty('');
     setDocSummary('');
+    return true;
   };
 
-  const handleQuickActionSubmit = async (e: React.FormEvent) => {
+  const handleQuickDocSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    await executeQuickDocSave();
+  };
+
+  const executeQuickActionSave = async (): Promise<boolean> => {
     if (!actTitle.trim()) {
       setActError('وارد کردن «عنوان اقدام» الزامی است.');
-      return;
+      return false;
     }
     if (!actRegDate.trim()) {
       setActError('انتخاب «تاریخ ثبت» الزامی است.');
-      return;
+      return false;
     }
     if (!actDesc.trim()) {
       setActError('وارد کردن «شرح اقدام» الزامی است.');
-      return;
+      return false;
     }
     setActError('');
-    const now = new Date().toISOString();
-    const actionId = generateId('act');
-    const attachmentIds: string[] = [];
-    for (const file of actPendingFiles) {
-      const savedAtt = await store.addAttachment(file, {
-        projectId: project.id,
-        actionId,
-      });
-      attachmentIds.push(savedAtt.id);
-    }
-    const item: ActionItem = {
-      id: actionId,
-      title: actTitle.trim(),
-      description: actDesc.trim(),
-      projectId: project.id,
-      registeredDate: actRegDate.trim(),
-      dueDate: actDue.trim() || undefined,
-      priority: actPriority,
-      status: 'در انتظار',
-      followUpResult: '',
-      notes: '',
-      attachmentIds,
-      createdAt: now,
-      updatedAt: now,
-      updatedByDevice: store.settings.deviceId,
-    };
-    await store.saveAction(item, true);
+    const batch = await confirmBatch(
+      {
+        kind: 'create',
+        title: 'تأیید ثبت اقدام جدید',
+        message: `آیا ثبت اقدام «${actTitle.trim()}»${actPendingFiles.length > 0 ? ` همراه با ${toPersianDigits(actPendingFiles.length)} فایل پیوست` : ''} را تأیید می‌کنید؟`,
+      },
+      async () => {
+        const now = new Date().toISOString();
+        const actionId = generateId('act');
+        const attachmentIds: string[] = [];
+        for (const file of actPendingFiles) {
+          const savedAtt = await store.addAttachment(file, {
+            projectId: project.id,
+            actionId,
+          });
+          attachmentIds.push(savedAtt.id);
+        }
+        const item: ActionItem = {
+          id: actionId,
+          title: actTitle.trim(),
+          description: actDesc.trim(),
+          projectId: project.id,
+          registeredDate: actRegDate.trim(),
+          dueDate: actDue.trim() || undefined,
+          priority: actPriority,
+          status: 'در انتظار',
+          followUpResult: '',
+          notes: '',
+          attachmentIds,
+          createdAt: now,
+          updatedAt: now,
+          updatedByDevice: store.settings.deviceId,
+        };
+        await store.saveAction(item, true);
+      }
+    );
+    if (!batch.confirmed) return false;
     setQuickActionOpen(false);
     setActTitle('');
     setActDesc('');
@@ -889,25 +1143,64 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     setActDue('');
     setActPendingFiles([]);
     setActError('');
+    return true;
+  };
+
+  const handleQuickActionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeQuickActionSave();
+  };
+
+  const isQuickActionDirty =
+    quickActionOpen &&
+    Boolean(actTitle.trim() || actDesc.trim() || actDue.trim() || actPendingFiles.length > 0);
+
+  const requestCloseQuickAction = () => {
+    if (isQuickActionDirty) {
+      setPendingNavSaveFn(() => () => executeQuickActionSave());
+      setPendingNavAction(() => () => {
+        setQuickActionOpen(false);
+        setActTitle('');
+        setActDesc('');
+        setActDue('');
+        setActPendingFiles([]);
+        setActError('');
+      });
+      return;
+    }
+    setQuickActionOpen(false);
   };
 
   const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    for (const file of Array.from(files)) {
-      await store.addAttachment(file, {
-        projectId: project.id,
-        documentType: upDocType.trim() || undefined,
-        documentNumber: upDocNumber.trim() || undefined,
-        documentDate: upDocDate || undefined,
-        senderOrIssuer: upSender.trim() || undefined,
-        receivedDate: upReceivedDate || undefined,
-        reviewStatus: upReviewStatus,
-        statementId: upStatementId || undefined,
-        notes: upNotes.trim() || undefined,
-      });
-    }
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (files.length === 0) return;
+    try {
+      await confirmBatch(
+        {
+          kind: 'create',
+          title: 'تأیید بارگذاری پیوست‌های پروژه',
+          message: `آیا بارگذاری و ثبت ${toPersianDigits(files.length)} فایل پیوست در پرونده پروژه «${project.title}» را تأیید می‌کنید؟`,
+        },
+        async () => {
+          for (const file of files) {
+            await store.addAttachment(file, {
+              projectId: project.id,
+              documentType: upDocType.trim() || undefined,
+              documentNumber: upDocNumber.trim() || undefined,
+              documentDate: upDocDate || undefined,
+              senderOrIssuer: upSender.trim() || undefined,
+              receivedDate: upReceivedDate || undefined,
+              reviewStatus: upReviewStatus,
+              statementId: upStatementId || undefined,
+              notes: upNotes.trim() || undefined,
+            });
+          }
+        }
+      );
+    } catch (err) {
+      if (!isConfirmCancelledError(err)) throw err;
+    }
   };
 
   const handleLinkExistingToProject = async () => {
@@ -1242,75 +1535,270 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     );
   };
 
-  return (
-    <div className="animate-page-in mx-auto max-w-[1320px] px-3.5 py-4 sm:px-6 space-y-5">
-      {/* Project Header Banner with Dedicated Project Image */}
-      <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-4">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-            <div className="relative h-24 w-full shrink-0 overflow-hidden rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] sm:w-32">
-              <img
-                src={projectImage ? projectImage.dataUrl : getNeutralProjectImage(project.id)}
-                alt={projectImage ? project.title : `تصویر پیش‌فرض گلزار — ${project.title}`}
-                className="h-full w-full object-cover"
-              />
-              {!projectImage && (
-                <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-[#1D3250]/75 px-1.5 py-0.5 text-[10px] text-[#FAF8F3]">
-                  <ImageIcon className="h-2.5 w-2.5 shrink-0" />
-                  <span>تصویر پیش‌فرض</span>
-                </div>
-              )}
-            </div>
+  const isAmendmentDraftDirty =
+    activeWindow === 'manage' &&
+    manageSubViewOpen &&
+    activeRegister === 'contracts' &&
+    Boolean(
+      amendTitle.trim() ||
+        amendNumber.trim() ||
+        amendAmount.trim() ||
+        amendDays.trim() ||
+        amendBasis.trim() ||
+        amendReason.trim()
+    );
 
-            <div>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#5B6573]">
-                <span className="font-medium text-[#243B5A]">کد {project.code}</span>
-                <span aria-hidden="true">·</span>
-                <span>{project.type}</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    project.status === 'دارای مشکل'
-                      ? 'font-medium text-[#9E3B3B]'
-                      : 'font-medium text-[#243B5A]'
-                  }
-                >
-                  {project.status}
-                </span>
+  const activeRegisterDirty =
+    activeRegister === 'work-orders'
+      ? woDirty
+      : activeRegister === 'topics'
+        ? topicsDirty
+        : activeRegister === 'review-ledger'
+          ? reviewDirty
+          : false;
+
+  const getActiveRegisterSaveFn = (): (() => Promise<boolean>) | null => {
+    if (activeRegister === 'work-orders') return woSaveHandlerRef.current;
+    if (activeRegister === 'topics') return topicsSaveHandlerRef.current;
+    if (activeRegister === 'review-ledger') return reviewSaveHandlerRef.current;
+    return null;
+  };
+
+  const hasUnsavedChanges =
+    activeRegisterDirty ||
+    isAmendmentDraftDirty ||
+    (registerReturnStack.length === 0 && woDirty);
+
+  const runGuardedNavigation = (action: () => void) => {
+    if (hasUnsavedChanges) {
+      const saveFn = getActiveRegisterSaveFn();
+      setPendingNavSaveFn(saveFn ? () => saveFn : null);
+      setPendingNavAction(() => action);
+      return;
+    }
+    action();
+  };
+
+  const closeActiveWindow = () => {
+    runGuardedNavigation(() => {
+      setWoDirty(false);
+      setTopicsDirty(false);
+      setReviewDirty(false);
+      setRegisterReturnStack([]);
+      setActiveWindow(null);
+      setManageGroup(null);
+      setManageSubViewOpen(false);
+      lastSelfEmittedTabRef.current = 'overview';
+      onTabChange?.('overview');
+    });
+  };
+
+  const popRegisterReturn = () => {
+    const prevSnap = registerReturnStack[registerReturnStack.length - 1];
+    if (!prevSnap) return false;
+    setRegisterReturnStack((prev) => prev.slice(0, -1));
+    setManageGroup(prevSnap.manageGroup);
+    setManageSubViewOpen(prevSnap.manageSubViewOpen);
+    setActiveRegister(prevSnap.activeRegister);
+    setTab(prevSnap.tab);
+    lastSelfEmittedTabRef.current = prevSnap.tab;
+    onTabChange?.(prevSnap.tab);
+    return true;
+  };
+
+  const handleManageBack = () => {
+    if (registerReturnStack.length > 0) {
+      if (activeRegisterDirty) {
+        const saveFn = getActiveRegisterSaveFn();
+        setPendingNavSaveFn(saveFn ? () => saveFn : null);
+        setPendingNavAction(() => () => {
+          setTopicsDirty(false);
+          setReviewDirty(false);
+          popRegisterReturn();
+        });
+        return;
+      }
+      popRegisterReturn();
+      return;
+    }
+    runGuardedNavigation(() => {
+      setWoDirty(false);
+      setTopicsDirty(false);
+      setReviewDirty(false);
+      if (manageSubViewOpen) {
+        const grp = manageGroup ? MANAGE_GROUPS.find((g) => g.id === manageGroup) : null;
+        if (grp && grp.ids.length > 1) {
+          setManageSubViewOpen(false);
+        } else {
+          setManageSubViewOpen(false);
+          setManageGroup(null);
+        }
+      } else if (manageGroup) {
+        setManageGroup(null);
+      } else {
+        setActiveWindow(null);
+      }
+    });
+  };
+
+  const activeGroupMeta = manageGroup
+    ? MANAGE_GROUPS.find((g) => g.id === manageGroup) ?? null
+    : null;
+  const activeRegisterMeta = dossierRegisters.find((r) => r.id === activeRegister) ?? null;
+
+  const activeWindowTitle = (() => {
+    if (activeWindow === 'reports') {
+      return `گزارش‌ها و خروجی پرونده — ${project.code}`;
+    }
+    if (activeWindow === 'details') {
+      return `ویرایش و مشخصات پرونده — ${project.code}`;
+    }
+    if (activeWindow === 'manage') {
+      if (manageSubViewOpen && activeRegisterMeta) {
+        return `${activeRegisterMeta.label} — ${project.code}`;
+      }
+      if (activeGroupMeta) {
+        return `${activeGroupMeta.title} — ${project.code}`;
+      }
+      return `مدیریت پروژه — ${project.code}`;
+    }
+    return project.title;
+  })();
+
+  const renderDossierSearchBar = () => (
+    <div className="space-y-2">
+      <div className="relative">
+        <Search className="pointer-events-none absolute right-3 top-2.5 h-4 w-4 text-[#788290]" />
+        <input
+          type="search"
+          value={dossierSearch}
+          onChange={(e) => setDossierSearch(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && dossierSearch) setDossierSearch('');
+          }}
+          placeholder="جست‌وجوی بلادرنگ کلمه‌به‌کلمه در کل پرونده (مراحل، موضوعات، دستورکارها، اقدامات، الحاقیه‌ها، صورت‌وضعیت‌ها، مکاتبات و پیوست‌ها)..."
+          aria-label="جست‌وجوی بلادرنگ در پرونده پروژه"
+          className="h-9 w-full rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] pr-9 pl-9 text-xs text-[#263448] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
+        />
+        {dossierSearch && (
+          <button
+            type="button"
+            onClick={() => setDossierSearch('')}
+            className="absolute left-2 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-[#788290] hover:bg-[#E8E5DE] hover:text-[#243B5A] cursor-pointer"
+            title="پاک کردن جست‌وجوی پرونده"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {activeDossierQuery && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] px-3 py-2 text-[11px]">
+          <span className="font-semibold text-[#1D3250] ml-1">نتایج بلادرنگ در این پرونده:</span>
+          {(
+            [
+              { target: 'stages' as DossierRegisterId, label: 'مراحل', count: filteredStages.length },
+              { target: 'actions' as DossierRegisterId, label: 'اقدامات', count: filteredActions.length },
+              {
+                target: 'contracts' as DossierRegisterId,
+                label: 'قرارداد و الحاقیه',
+                count: filteredAmendments.length + contractDocsMatchingCount,
+              },
+              {
+                target: 'minutes' as DossierRegisterId,
+                label: 'صورت‌وضعیت و فرم‌ها',
+                count: filteredStatementsCount + filteredForms.length + minutesDocsMatchingCount,
+              },
+              {
+                target: 'correspondence' as DossierRegisterId,
+                label: 'مکاتبات',
+                count: correspondenceMatchingCount,
+              },
+              {
+                target: 'correspondence' as DossierRegisterId,
+                label: 'پیوست‌ها',
+                count: filteredAttachments.length,
+                docMode: 'attachments' as const,
+              },
+            ]
+          ).map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              onClick={() => handleSelectRegister(chip.target, chip.docMode)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 transition-colors cursor-pointer ${
+                chip.count > 0
+                  ? 'border-[#243B5A] bg-[#FFFFFF] font-semibold text-[#1D3250] hover:bg-[#E5EBF2]'
+                  : 'border-[#D7DFEA] bg-[#F7F9FC] text-[#8B95A3]'
+              }`}
+            >
+              <span>{chip.label}:</span>
+              <span className="tabular-nums">{toPersianDigits(chip.count)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="animate-page-in mx-auto max-w-[1160px] px-3.5 py-5 sm:px-6 space-y-5">
+      {/* Clean Project Dossier Entry Screen: Metadata + ONLY 3 Primary Action Buttons */}
+      <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-6 space-y-6">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+          <div className="relative h-28 w-full shrink-0 overflow-hidden rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] sm:w-40">
+            <img
+              src={projectImage ? projectImage.dataUrl : getNeutralProjectImage(project.id)}
+              alt={projectImage ? project.title : `تصویر پیش‌فرض گلزار — ${project.title}`}
+              className="h-full w-full object-cover"
+            />
+            {!projectImage && (
+              <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-[#1D3250]/75 px-1.5 py-0.5 text-[10px] text-[#FAF8F3]">
+                <ImageIcon className="h-2.5 w-2.5 shrink-0" />
+                <span>تصویر پیش‌فرض</span>
               </div>
-              <h2 className="mt-1.5 text-lg font-semibold text-[#263448]">{project.title}</h2>
-              <p className="mt-1 text-xs text-[#5B6573]">
-                محل اجرا: {project.location || 'ثبت‌نشده'} · پیمانکار: {project.contractor || 'ثبت‌نشده'}
-                {project.supervisorName ? ` · ناظر: ${project.supervisorName}` : ''}
-              </p>
-            </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleSelectRegister('work-orders')}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#243B5A] px-3.5 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer whitespace-nowrap"
-            >
-              <ClipboardList className="h-3.5 w-3.5 shrink-0" />
-              <span>دفتر دستورکارها ({toPersianDigits(costLedger.workOrders.length)})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrimarySection('reports')}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 text-xs font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] cursor-pointer whitespace-nowrap"
-            >
-              <FileDown className="h-3.5 w-3.5 shrink-0" />
-              <span>گزارش‌ها</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrimarySection('details')}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 text-xs font-medium text-[#1D3250] hover:border-[#B99A62] hover:bg-[#FAF8F3] cursor-pointer whitespace-nowrap"
-            >
-              <Edit2 className="h-3.5 w-3.5 shrink-0" />
-              <span>ویرایش و مشخصات</span>
-            </button>
+          <div className="min-w-0 flex-1 space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#5B6573]">
+              <span className="rounded-md border border-[#CAD6E6] bg-[#EEF3F9] px-2 py-0.5 font-semibold text-[#1D3250] tabular-nums">
+                کد موضوع: {project.code}
+              </span>
+              <span
+                className={`rounded-md border px-2 py-0.5 font-semibold ${
+                  project.status === 'دارای مشکل'
+                    ? 'border-[#DFB8B8] bg-[#FBF1F1] text-[#9E3B3B]'
+                    : 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
+                }`}
+              >
+                {project.status}
+              </span>
+              <span className="text-[#64707D]">{project.type}</span>
+            </div>
+
+            <h2 className="text-xl font-bold text-[#1D3250] leading-8">{project.title}</h2>
+
+            <div className="grid grid-cols-1 gap-2.5 pt-1 text-xs sm:grid-cols-3">
+              <div className="rounded-lg border border-[#ECE7DC] bg-[#FAF8F3] px-3 py-2">
+                <div className="text-[10.5px] text-[#788290]">محل اجرا</div>
+                <div className="mt-0.5 font-medium text-[#263448]">
+                  {project.location || 'ثبت‌نشده'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#ECE7DC] bg-[#FAF8F3] px-3 py-2">
+                <div className="text-[10.5px] text-[#788290]">پیمانکار</div>
+                <div className="mt-0.5 font-medium text-[#263448]">
+                  {project.contractor || 'ثبت‌نشده'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#ECE7DC] bg-[#FAF8F3] px-3 py-2">
+                <div className="text-[10.5px] text-[#788290]">ناظر</div>
+                <div className="mt-0.5 font-medium text-[#263448]">
+                  {project.supervisorName || 'ثبت‌نشده'}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1327,384 +1815,392 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
         )}
 
-        {/* Unified Live Word-by-Word Dossier Search Bar */}
-        <div className="space-y-2 border-t border-[#E8E5DE] pt-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute right-3 top-2.5 h-4 w-4 text-[#788290]" />
-            <input
-              type="search"
-              value={dossierSearch}
-              onChange={(e) => setDossierSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && dossierSearch) setDossierSearch('');
-              }}
-              placeholder="جست‌وجوی بلادرنگ کلمه‌به‌کلمه در کل پرونده (مراحل، موضوعات، دستورکارها، اقدامات، الحاقیه‌ها، صورت‌وضعیت‌ها، مکاتبات و پیوست‌ها)..."
-              aria-label="جست‌وجوی بلادرنگ در پرونده پروژه"
-              className="h-9 w-full rounded-xl border border-[#CEC8BA] bg-[#FAF8F3] pr-9 pl-9 text-xs text-[#263448] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
-            />
-            {dossierSearch && (
-              <button
-                type="button"
-                onClick={() => setDossierSearch('')}
-                className="absolute left-2 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-[#788290] hover:bg-[#E8E5DE] hover:text-[#243B5A] cursor-pointer"
-                title="پاک کردن جست‌وجوی پرونده"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          {activeDossierQuery && (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] px-3 py-2 text-[11px]">
-              <span className="font-semibold text-[#1D3250] ml-1">نتایج بلادرنگ در این پرونده:</span>
-              {(
-                [
-                  { target: 'stages' as DossierRegisterId, label: 'مراحل', count: filteredStages.length },
-                  { target: 'actions' as DossierRegisterId, label: 'اقدامات', count: filteredActions.length },
-                  {
-                    target: 'contracts' as DossierRegisterId,
-                    label: 'قرارداد و الحاقیه',
-                    count: filteredAmendments.length + contractDocsMatchingCount,
-                  },
-                  {
-                    target: 'minutes' as DossierRegisterId,
-                    label: 'صورت‌وضعیت و فرم‌ها',
-                    count: filteredStatementsCount + filteredForms.length + minutesDocsMatchingCount,
-                  },
-                  {
-                    target: 'correspondence' as DossierRegisterId,
-                    label: 'مکاتبات',
-                    count: correspondenceMatchingCount,
-                  },
-                  {
-                    target: 'correspondence' as DossierRegisterId,
-                    label: 'پیوست‌ها',
-                    count: filteredAttachments.length,
-                    docMode: 'attachments' as const,
-                  },
-                ]
-              ).map((chip) => (
-                <button
-                  key={chip.label}
-                  type="button"
-                  onClick={() => handleSelectRegister(chip.target, chip.docMode)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 transition-colors cursor-pointer ${
-                    chip.count > 0
-                      ? 'border-[#243B5A] bg-[#FFFFFF] font-semibold text-[#1D3250] hover:bg-[#E5EBF2]'
-                      : 'border-[#D7DFEA] bg-[#F7F9FC] text-[#8B95A3]'
-                  }`}
-                >
-                  <span>{chip.label}:</span>
-                  <span className="tabular-nums">{toPersianDigits(chip.count)}</span>
-                </button>
-              ))}
+        {/* ONLY 3 Primary Entry Buttons — Each opens an independent navigable window */}
+        <div className="grid grid-cols-1 gap-3 border-t border-[#E8E5DE] pt-5 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveWindow('manage');
+              setManageGroup(null);
+              setManageSubViewOpen(false);
+            }}
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#243B5A] bg-[#243B5A] px-5 py-4 text-right text-white transition-colors hover:bg-[#1D3250] cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5">
+              <LayoutDashboard className="h-4.5 w-4.5 shrink-0" />
+              <span className="text-sm font-bold">مدیریت پروژه</span>
             </div>
-          )}
-        </div>
+            <ChevronLeft className="h-4 w-4 shrink-0 opacity-85" />
+          </button>
 
-        {/* Clean 3 Primary Sections Bar (Titles only — zero redundant subtitles) */}
-        <div className="grid grid-cols-1 gap-2 border-t border-[#E8E5DE] pt-3 sm:grid-cols-3">
-          {(
-            [
-              {
-                key: 'manage' as PrimaryDossierSection,
-                label: 'مدیریت پروژه',
-              },
-              {
-                key: 'reports' as PrimaryDossierSection,
-                label: 'گزارش‌ها و خروجی پرونده',
-              },
-              {
-                key: 'details' as PrimaryDossierSection,
-                label: 'ویرایش و مشخصات پرونده',
-              },
-            ]
-          ).map((sec) => {
-            const isActive = primarySection === sec.key;
-            return (
-              <button
-                key={sec.key}
-                type="button"
-                onClick={() => setPrimarySection(sec.key)}
-                className={`flex items-center justify-center rounded-xl px-4 py-3 text-center transition-colors cursor-pointer ${
-                  isActive
-                    ? 'border border-[#243B5A] bg-[#243B5A] text-white shadow-xs'
-                    : 'border border-[#E2DDD0] bg-[#FAF8F3] text-[#263448] hover:bg-[#F2EEE6]'
-                }`}
-              >
-                <span className="text-xs font-bold">{sec.label}</span>
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            onClick={() => setActiveWindow('reports')}
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#B6D1C2] bg-[#EEF6F1] px-5 py-4 text-right text-[#1E4D38] transition-colors hover:bg-[#DFEFE5] cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5">
+              <FileDown className="h-4.5 w-4.5 shrink-0" />
+              <span className="text-sm font-bold">گزارش‌ها و خروجی پرونده</span>
+            </div>
+            <ChevronLeft className="h-4 w-4 shrink-0 opacity-85" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveWindow('details')}
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-5 py-4 text-right text-[#1D3250] transition-colors hover:border-[#243B5A] hover:bg-[#EFECE4] cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5">
+              <Edit2 className="h-4.5 w-4.5 shrink-0" />
+              <span className="text-sm font-bold">ویرایش و مشخصات پرونده</span>
+            </div>
+            <ChevronLeft className="h-4 w-4 shrink-0 opacity-85" />
+          </button>
         </div>
       </div>
 
-      {/* SECTION 2: IN-APP REPORT VIEWER & EXPORT CENTER (10 REPORTS) */}
-      {primarySection === 'reports' && (
-        <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
-          {!costLedgerLoaded ? (
-            <div className="py-10 text-center text-xs text-[#64707D]">
-              در حال بارگذاری اطلاعات پرونده برای تهیه گزارش‌ها...
-            </div>
-          ) : (
-            <ProjectReportsCenter
-              project={project}
-              allProjects={store.projects}
-              ledger={costLedger}
-              budget={budget}
-              financialLedger={ledger}
-              projectStatements={projectStatements}
-              projectForms={projectForms}
-              projectPayments={payments}
-              projectEvents={projectEvents}
-              projectActions={projectActions}
-              projectDocs={projectDocs}
-              relations={relations}
-              letterhead={store.settings.letterhead}
-            />
-          )}
-        </div>
-      )}
-
-      {/* SECTION 3: EDIT & METADATA DETAILS */}
-      {primarySection === 'details' && (
-        <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8E5DE] pb-4">
-            <h3 className="text-base font-bold text-[#1F2933]">
-              مشخصات پایه، تصویر شاخص و دفتر کل مالی پرونده
-            </h3>
-            <button
-              type="button"
-              onClick={() => setEditingProject(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#243B5A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
-            >
-              <Edit2 className="h-3.5 w-3.5" />
-              ویرایش کامل مشخصات پرونده
-            </button>
-          </div>
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-              {[
-                { label: 'حوزه / معاونت متولی', val: project.responsibleDepartment || '—' },
-                { label: 'کارفرما / واحدهای مرتبط', val: `${project.client || '—'}${project.relatedUnits ? ` (${project.relatedUnits})` : ''}` },
-                { label: 'پیمانکار / نماینده پیمانکار', val: `${project.contractor || '—'}${project.contractorRepName ? ` · نماینده: ${project.contractorRepName}` : ''}` },
-                { label: 'ناظر / مشاور پروژه', val: `${project.supervisorName || '—'} / ${project.consultantName || '—'}` },
-                { label: 'مسئول پیگیری و تماس', val: `${project.followUpOwner || '—'}${project.contactPhone ? ` (${project.contactPhone})` : ''}` },
-                { label: 'محدوده و شرح خدمات', val: project.serviceScope || '—' },
-                { label: 'شماره و تاریخ قرارداد', val: `${project.contractNumber || '—'} · ${formatJalaliDate(project.contractDate)}` },
-                { label: 'مبلغ اولیه / اصلاح‌شده قرارداد (ریال)', val: `${formatProjectAmount(contractSummary.initialContractAmount)} / ${formatProjectAmount(contractSummary.modifiedContractAmount)}` },
-                { label: 'مدت و ابلاغ قرارداد', val: `${project.contractDuration || '—'} · ابلاغ ${formatJalaliDate(project.notificationDate)}` },
-                { label: 'برنامه زمانی پروژه', val: `${formatJalaliDate(project.plannedStartDate)} تا ${formatJalaliDate(project.plannedEndDate)}` },
-                { label: 'کد بودجه، سال مالی و منبع اعتبار', val: [budget?.budgetCode || project.budgetCode, budget?.fiscalYear || project.fiscalYear, budget?.fundingSource || project.fundingSource].filter(Boolean).join(' · ') || '—' },
-                { label: 'دستور مدیرعامل و پیشرفت فیزیکی', val: `${project.ceoOrderNumber || '—'} (${formatJalaliDate(project.ceoOrderDate)}) · ${toPersianDigits(project.physicalProgress)}٪` },
-              ].map((item) => (
-                <div key={item.label} className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3.5">
-                  <div className="text-xs text-[#788290]">{item.label}</div>
-                  <div className="mt-1 text-sm font-medium text-[#263448] tabular-nums">
-                    {item.val}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <CollapsibleSection
-              title="تصویر شاخص و گالری تصاویر پروژه"
-              subtitle="مدیریت تصویر اصلی پروژه و افزودن تصاویر مستندسازی اجرا"
-              summary={`${projectImage ? 'تصویر اختصاصی ثبت‌شده' : 'تصویر پیش‌فرض'} · ${toPersianDigits(projectGalleryImages.length)} عکس گالری`}
-              icon={<ImageIcon className="h-4 w-4" />}
-              defaultOpen={false}
-            >
-              <div className="space-y-5">
-                <ProjectImageUploader
-                  projectTitle={project.title}
-                  currentImage={projectImage}
-                  libraryImages={store.golzarImages}
-                  onSaveImage={async (processed) => {
-                    await store.saveProjectImage(project.id, project.title, {
-                      fileName: processed.fileName,
-                      mimeType: processed.mimeType,
-                      sizeBytes: processed.sizeBytes,
-                      dataUrl: processed.dataUrl,
-                    });
-                  }}
-                  onDeleteImage={async () => {
-                    await store.deleteProjectImage(project.id, project.title);
-                  }}
-                />
-
-                <ProjectPhotoGallerySection
-                  projectTitle={project.title}
-                  photos={projectGalleryImages}
-                  libraryImages={store.golzarImages}
-                  onAddPhoto={async (photo) =>
-                    store.saveProjectGalleryImage(project.id, project.title, photo)
-                  }
-                  onUpdateCaption={async (photo, caption) =>
-                    store.updateProjectGalleryImage(photo, { caption })
-                  }
-                  onDeletePhoto={async (photo) => {
-                    await store.deleteProjectGalleryImage(photo, project.title);
-                  }}
-                />
-              </div>
-            </CollapsibleSection>
-
-            {/* Unified Project Financial Ledger Cards */}
-            <div className="border-t border-[#E8E5DE] pt-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#243B5A]">
-                  دفتر کل مالی یکپارچه پروژه <span className="font-normal text-[#5B6573]">(ارقام به ریال)</span>
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 tabular-nums">
-                <div className="rounded-lg border border-[#E8E5DE] bg-[#F2EEE6] p-3">
-                  <div className="text-xs text-[#5B6573]">قرارداد اصلاح‌شده</div>
-                  <div className="mt-1 text-sm font-semibold text-[#243B5A]">
-                    {formatProjectAmount(contractSummary.modifiedContractAmount)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#788290]">
-                    {contractSummary.has25PercentAuthorization
-                      ? `سقف با مجوز ۲۵٪: ${formatProjectAmount(contractSummary.authorizedCeilingAmount)}`
-                      : `سقف مجاز بدون مجوز ۲۵٪: ${formatProjectAmount(contractSummary.authorizedCeilingAmount)}`}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
-                  <div className="text-xs text-[#5B6573]">صورت‌وضعیت‌های تأییدشده vs در انتظار</div>
-                  <div className="mt-1 text-sm font-semibold text-[#2D6A4F]">
-                    {formatProjectAmount(ledger.approvedPayableTotal)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#785616]">
-                    در انتظار بررسی/نقص: {formatProjectAmount(ledger.unapprovedSubmittedAmount)}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#C6D5C4] bg-[#E7ECE6] p-3">
-                  <div className="text-xs text-[#5B6573]">پرداخت قطعی با سند</div>
-                  <div className="mt-1 text-sm font-semibold text-[#1E4D38]">
-                    {formatProjectAmount(ledger.confirmedPaidTotal)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#5B6573]">
-                    تأمین اعتبار: {formatProjectAmount(ledger.fundedCredit)}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#D4B46A] bg-[#FDF6E3] p-3">
-                  <div className="text-xs text-[#785616]">مانده طلب قطعی پیمانکار</div>
-                  <div className="mt-1 text-sm font-bold text-[#785616]">
-                    {formatProjectAmount(ledger.confirmedContractorPayableBalance)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#785616]">
-                    صرفاً از صورت‌وضعیت‌های تأییدشده
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#CAD6E6] bg-[#E5EBF2] p-3">
-                  <div className="text-xs text-[#5B6573]">مانده اعتبار قابل استفاده</div>
-                  <div className="mt-1 text-sm font-semibold text-[#243B5A]">
-                    {formatProjectAmount(ledger.usableRemainingCredit)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#5B6573]">
-                    تخصیص: {formatProjectAmount(ledger.allocatedCredit)}
-                  </div>
-                </div>
-              </div>
-
-              {(ledger.unvoucheredPaymentsTotal > 0 || ledger.creditOverrunWarning) && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  <span>
-                    {ledger.unvoucheredPaymentsTotal > 0 &&
-                      `پرداخت‌های بدون شماره سند معتبر (${formatProjectAmount(ledger.unvoucheredPaymentsTotal)} ریال) در جمع پرداخت قطعی منظور نشده‌اند. `}
-                    {ledger.creditOverrunWarning &&
-                      'هشدار: تعهدات یا پرداخت‌های تأییدشده از سقف اعتبار مصوب/تخصیص فراتر رفته است.'}
-                  </span>
-                </div>
+      {/* SINGLE ACTIVE HIERARCHICAL PROJECT WINDOW (Reuses FloatingWindow + modalStack.ts) */}
+      {activeWindow !== null && (
+        <FloatingWindow
+          title={activeWindowTitle}
+          onClose={closeActiveWindow}
+          width={activeWindow === 'details' ? 920 : 1240}
+          maxHeightClass="max-h-[84vh]"
+        >
+          {/* Persistent Breadcrumb + Back / Close Controls */}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DDD2] pb-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#64707D]">
+              <button
+                type="button"
+                onClick={closeActiveWindow}
+                className="font-medium text-[#243B5A] hover:underline cursor-pointer"
+              >
+                پرونده پروژه
+              </button>
+              <span aria-hidden="true">←</span>
+              {activeWindow === 'reports' && (
+                <span className="font-bold text-[#1D3250]">گزارش‌ها و خروجی پرونده</span>
               )}
-            </div>
-
-            {project.latestActionSummary && (
-              <div className="border-t border-[#E8E5DE] pt-4">
-                <h3 className="text-sm font-semibold text-[#243B5A]">خلاصه آخرین اقدام</h3>
-                <p className="mt-1.5 text-sm leading-6 text-[#263448]">{project.latestActionSummary}</p>
-              </div>
-            )}
-
-            <div className="border-t border-[#E8E5DE] pt-4">
-              <h3 className="text-sm font-semibold text-[#243B5A]">توضیحات و سوابق</h3>
-              <p className="mt-2 text-sm leading-7 text-[#5B6573]">
-                {project.description || 'توضیحی ثبت نشده است.'}
-              </p>
-            </div>
-
-            {projectForms.length > 0 && (
-              <div className="border-t border-[#E8E5DE] pt-4">
-                <h3 className="text-sm font-semibold text-[#243B5A]">
-                  فرم‌های سازمانی مرتبط ({toPersianDigits(projectForms.length)})
-                </h3>
-                <div className="mt-2 divide-y divide-[#E8E5DE] rounded-lg border border-[#E2DDD2]">
-                  {projectForms.map((f) => (
-                    <div key={f.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
-                      <span className="font-medium text-[#263448]">{f.templateTitle}</span>
-                      <span className="text-[#5B6573]">
-                        شماره {f.submissionNumber} · {formatJalaliDate(f.submissionDate)} · {f.status}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* SECTION 1: PROJECT MANAGEMENT WITH 9 FLAT INDEPENDENT REGISTERS */}
-      {primarySection === 'manage' && (
-        <div className="space-y-4">
-          {/* Flat 9-Register Navigation Bar (Zero Nested Sub-Switchers) */}
-          <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-3">
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9">
-              {dossierRegisters.map((reg) => {
-                const isActive = activeRegister === reg.id;
-                return (
-                  <button
-                    key={reg.id}
-                    type="button"
-                    onClick={() => handleSelectRegister(reg.id)}
-                    className={`flex flex-col items-start justify-center gap-1 rounded-xl border px-2.5 py-2 text-right transition-colors cursor-pointer ${
-                      isActive
-                        ? 'border-[#243B5A] bg-[#EEF3F9] text-[#1D3250] font-bold shadow-[0_1px_2px_rgba(29,50,80,0.06)]'
-                        : 'border-[#ECE7DC] bg-[#FAF8F3] text-[#526071] hover:bg-[#F2EEE6] hover:text-[#1F2933]'
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-1">
-                      {reg.icon}
-                      {typeof reg.count === 'number' && (
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                            isActive
-                              ? 'bg-[#243B5A] text-white'
-                              : 'bg-[#E8E2D7] text-[#425264]'
-                          }`}
-                        >
-                          {toPersianDigits(reg.count)}
-                        </span>
+              {activeWindow === 'details' && (
+                <span className="font-bold text-[#1D3250]">ویرایش و مشخصات پرونده</span>
+              )}
+              {activeWindow === 'manage' && (
+                <>
+                  {manageGroup ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runGuardedNavigation(() => {
+                          setWoDirty(false);
+                          setTopicsDirty(false);
+                          setReviewDirty(false);
+                          setRegisterReturnStack([]);
+                          setManageSubViewOpen(false);
+                          setManageGroup(null);
+                        })
+                      }
+                      className="font-medium text-[#243B5A] hover:underline cursor-pointer"
+                    >
+                      مدیریت پروژه
+                    </button>
+                  ) : (
+                    <span className="font-bold text-[#1D3250]">مدیریت پروژه</span>
+                  )}
+                  {registerReturnStack.length > 0 && activeRegisterMeta ? (
+                    <>
+                      {registerReturnStack.map((snap, idx) => {
+                        const meta = dossierRegisters.find((r) => r.id === snap.activeRegister);
+                        return (
+                          <React.Fragment key={`${snap.activeRegister}-${idx}`}>
+                            <span aria-hidden="true">←</span>
+                            <button
+                              type="button"
+                              onClick={handleManageBack}
+                              className="font-medium text-[#243B5A] hover:underline cursor-pointer"
+                            >
+                              {meta?.label || snap.activeRegister}
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                      <span aria-hidden="true">←</span>
+                      <span className="font-bold text-[#1D3250]">{activeRegisterMeta.label}</span>
+                    </>
+                  ) : (
+                    <>
+                      {activeGroupMeta && (
+                        <>
+                          <span aria-hidden="true">←</span>
+                          {manageSubViewOpen && activeGroupMeta.ids.length > 1 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runGuardedNavigation(() => {
+                                  setWoDirty(false);
+                                  setTopicsDirty(false);
+                                  setReviewDirty(false);
+                                  setManageSubViewOpen(false);
+                                })
+                              }
+                              className="font-medium text-[#243B5A] hover:underline cursor-pointer"
+                            >
+                              {activeGroupMeta.title}
+                            </button>
+                          ) : (
+                            <span className="font-bold text-[#1D3250]">{activeGroupMeta.title}</span>
+                          )}
+                        </>
                       )}
-                    </div>
-                    <span className="text-[11px] leading-4">{reg.label}</span>
-                  </button>
-                );
-              })}
+                      {manageSubViewOpen && activeGroupMeta && activeGroupMeta.ids.length > 1 && activeRegisterMeta && (
+                        <>
+                          <span aria-hidden="true">←</span>
+                          <span className="font-bold text-[#1D3250]">{activeRegisterMeta.label}</span>
+                        </>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {activeWindow === 'manage' && (manageGroup || manageSubViewOpen) && (
+                <button
+                  type="button"
+                  onClick={handleManageBack}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] px-3 py-1.5 text-xs font-medium text-[#1D3250] hover:bg-[#EFECE4] cursor-pointer"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  <span>بازگشت</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeActiveWindow}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs font-medium text-[#526071] hover:bg-[#F5F2EB] hover:text-[#1D3250] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>بستن</span>
+              </button>
             </div>
           </div>
 
-          <div className="rounded-[var(--app-radius)] border border-[#E2DDD2] bg-[#FFFFFF] p-5">
-            {!costLedgerLoaded &&
-              (activeRegister === 'dashboard' ||
-                activeRegister === 'topics' ||
-                activeRegister === 'work-orders' ||
-                activeRegister === 'review-ledger') && (
-                <div className="py-10 text-center text-xs text-[#64707D]">
-                  در حال بارگذاری اطلاعات کنترل پروژه...
+          {/* WINDOW 2: REPORTS (ONLY 3 MAIN REPORTS) */}
+          {activeWindow === 'reports' && (
+            !costLedgerLoaded ? (
+              <div className="py-12 text-center text-xs text-[#64707D]">
+                در حال بارگذاری اطلاعات پرونده برای تهیه گزارش‌ها...
+              </div>
+            ) : (
+              <ProjectReportsCenter
+                project={project}
+                allProjects={store.projects}
+                ledger={costLedger}
+                budget={budget}
+                financialLedger={ledger}
+                projectStatements={projectStatements}
+                projectForms={projectForms}
+                projectPayments={payments}
+                projectEvents={projectEvents}
+                projectActions={projectActions}
+                projectDocs={projectDocs}
+                relations={relations}
+                letterhead={store.settings.letterhead}
+                primaryOnly
+              />
+            )
+          )}
+
+          {/* WINDOW 3: BASE PROFILE & EDIT ONLY (NO financial ledger dump or duplicated management links) */}
+          {activeWindow === 'details' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8E5DE] pb-4">
+                <h3 className="text-base font-bold text-[#1D3250]">مشخصات پایه پرونده</h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingProject(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#243B5A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
+                >
+                  <Edit2 className="h-3.5 w-3.5" />
+                  <span>ویرایش کامل مشخصات پرونده</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  { label: 'کد موضوع', val: project.code || '—' },
+                  { label: 'نوع پروژه', val: project.type || '—' },
+                  { label: 'وضعیت', val: project.status || '—' },
+                  { label: 'حوزه / معاونت متولی', val: project.responsibleDepartment || '—' },
+                  { label: 'کارفرما / واحدهای مرتبط', val: `${project.client || '—'}${project.relatedUnits ? ` (${project.relatedUnits})` : ''}` },
+                  { label: 'محل اجرا', val: project.location || '—' },
+                  { label: 'پیمانکار / نماینده پیمانکار', val: `${project.contractor || '—'}${project.contractorRepName ? ` · نماینده: ${project.contractorRepName}` : ''}` },
+                  { label: 'ناظر / مشاور پروژه', val: `${project.supervisorName || '—'} / ${project.consultantName || '—'}` },
+                  { label: 'مسئول پیگیری و تماس', val: `${project.followUpOwner || '—'}${project.contactPhone ? ` (${project.contactPhone})` : ''}` },
+                  { label: 'محدوده و شرح خدمات', val: project.serviceScope || '—' },
+                  { label: 'شماره و تاریخ قرارداد', val: `${project.contractNumber || '—'} · ${formatJalaliDate(project.contractDate)}` },
+                  { label: 'مدت و ابلاغ قرارداد', val: `${project.contractDuration || '—'} · ابلاغ ${formatJalaliDate(project.notificationDate)}` },
+                  { label: 'برنامه زمانی پروژه', val: `${formatJalaliDate(project.plannedStartDate)} تا ${formatJalaliDate(project.plannedEndDate)}` },
+                  { label: 'کد بودجه، سال مالی و منبع اعتبار', val: [budget?.budgetCode || project.budgetCode, budget?.fiscalYear || project.fiscalYear, budget?.fundingSource || project.fundingSource].filter(Boolean).join(' · ') || '—' },
+                  { label: 'دستور مدیرعامل', val: `${project.ceoOrderNumber || '—'} (${formatJalaliDate(project.ceoOrderDate)})` },
+                ].map((item) => (
+                  <div key={item.label} className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
+                    <div className="text-[11px] text-[#788290]">{item.label}</div>
+                    <div className="mt-1 text-xs font-medium text-[#263448] tabular-nums">
+                      {item.val}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {project.description && (
+                <div className="rounded-xl border border-[#E8E5DE] bg-[#FAF8F3] p-4">
+                  <h4 className="text-xs font-bold text-[#1D3250]">توضیحات و سوابق پایه</h4>
+                  <p className="mt-1.5 text-xs leading-6 text-[#5B6573] whitespace-pre-wrap">
+                    {project.description}
+                  </p>
                 </div>
               )}
+
+              <CollapsibleSection
+                title="تصویر شاخص و گالری تصاویر پروژه"
+                subtitle="مدیریت تصویر اصلی پروژه و افزودن تصاویر مستندسازی اجرا"
+                summary={`${projectImage ? 'تصویر اختصاصی ثبت‌شده' : 'تصویر پیش‌فرض'} · ${toPersianDigits(projectGalleryImages.length)} عکس گالری`}
+                icon={<ImageIcon className="h-4 w-4" />}
+                defaultOpen={false}
+              >
+                <div className="space-y-5">
+                  <ProjectImageUploader
+                    projectTitle={project.title}
+                    currentImage={projectImage}
+                    libraryImages={store.golzarImages}
+                    onSaveImage={async (processed) => {
+                      await store.saveProjectImage(project.id, project.title, {
+                        fileName: processed.fileName,
+                        mimeType: processed.mimeType,
+                        sizeBytes: processed.sizeBytes,
+                        dataUrl: processed.dataUrl,
+                      });
+                    }}
+                    onDeleteImage={async () => {
+                      await store.deleteProjectImage(project.id, project.title);
+                    }}
+                  />
+
+                  <ProjectPhotoGallerySection
+                    projectTitle={project.title}
+                    photos={projectGalleryImages}
+                    libraryImages={store.golzarImages}
+                    onAddPhoto={async (photo) =>
+                      store.saveProjectGalleryImage(project.id, project.title, photo)
+                    }
+                    onUpdateCaption={async (photo, caption) =>
+                      store.updateProjectGalleryImage(photo, { caption })
+                    }
+                    onDeletePhoto={async (photo) => {
+                      await store.deleteProjectGalleryImage(photo, project.title);
+                    }}
+                  />
+                </div>
+              </CollapsibleSection>
+            </div>
+          )}
+
+          {/* WINDOW 1: PROJECT MANAGEMENT — 5 GROUPS MENU → SUB-REGISTER PICKER → ACTIVE REGISTER */}
+          {activeWindow === 'manage' && !manageGroup && (
+            <div className="space-y-5">
+              {renderDossierSearchBar()}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {MANAGE_GROUPS.map((group) => {
+                  const regById = new Map(dossierRegisters.map((r) => [r.id, r]));
+                  const totalItems = group.ids.reduce((sum, id) => {
+                    const c = regById.get(id)?.count;
+                    return sum + (typeof c === 'number' ? c : 0);
+                  }, 0);
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      onClick={() => {
+                        setManageGroup(group.id);
+                        if (group.ids.length === 1) {
+                          handleSelectRegister(group.ids[0]);
+                        } else {
+                          setManageSubViewOpen(false);
+                        }
+                      }}
+                      className="flex flex-col items-start justify-between gap-3 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 text-right transition-colors hover:border-[#243B5A] hover:bg-[#EEF3F9] cursor-pointer"
+                    >
+                      <div className="w-full space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-bold text-[#1D3250]">{group.title}</span>
+                          {totalItems > 0 && (
+                            <span className="rounded bg-white border border-[#D7D2C6] px-2 py-0.5 text-[10.5px] font-semibold tabular-nums text-[#526071]">
+                              {toPersianDigits(totalItems)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs leading-5 text-[#64707D]">{group.subtitle}</p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#243B5A]">
+                        <span>ورود به بخش</span>
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {activeWindow === 'manage' && manageGroup && !manageSubViewOpen && activeGroupMeta && (
+            <div className="space-y-4">
+              {renderDossierSearchBar()}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {activeGroupMeta.ids.map((id) => {
+                  const reg = dossierRegisters.find((r) => r.id === id);
+                  if (!reg) return null;
+                  return (
+                    <button
+                      key={reg.id}
+                      type="button"
+                      onClick={() => handleSelectRegister(reg.id)}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4 text-right transition-colors hover:border-[#243B5A] hover:bg-[#EEF3F9] cursor-pointer"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#CAD6E6] bg-white text-[#243B5A]">
+                          {reg.icon}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-bold text-[#1D3250]">{reg.label}</div>
+                          {typeof reg.count === 'number' && (
+                            <div className="mt-0.5 text-[11px] tabular-nums text-[#64707D]">
+                              تعداد ثبت‌شده: {toPersianDigits(reg.count)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <ChevronLeft className="h-4 w-4 shrink-0 text-[#243B5A]" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {activeWindow === 'manage' && manageGroup && manageSubViewOpen && (
+            <div className="space-y-4">
+              {!costLedgerLoaded &&
+                (activeRegister === 'dashboard' ||
+                  activeRegister === 'topics' ||
+                  activeRegister === 'work-orders' ||
+                  activeRegister === 'review-ledger') && (
+                  <div className="py-10 text-center text-xs text-[#64707D]">
+                    در حال بارگذاری اطلاعات کنترل پروژه...
+                  </div>
+                )}
 
             {costLedgerLoaded && activeRegister === 'dashboard' && (
               <ProjectOverviewDashboard
@@ -1718,7 +2214,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 projectDocs={projectDocs}
                 relations={relations}
                 onJumpRegister={(reg) => handleSelectRegister(reg)}
-                onJumpExports={() => setPrimarySection('reports')}
+                onJumpExports={() => setActiveWindow('reports')}
               />
             )}
 
@@ -1744,44 +2240,61 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   handleSelectRegister('work-orders');
                 }}
                 onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+                onDirtyChange={setTopicsDirty}
+                saveHandlerRef={topicsSaveHandlerRef}
               />
             )}
 
-            {costLedgerLoaded && activeRegister === 'work-orders' && (
-              <WorkOrdersRegister
-                project={project}
-                ledger={costLedger}
-                projectDocs={projectDocs}
-                projectAttachments={projectAttachments}
-                projectStatements={projectStatements}
-                projectPayments={payments}
-                letterhead={store.settings.letterhead}
-                globalSearchQuery={activeDossierQuery}
-                initialSelectedWorkOrderId={jumpWoId}
-                initialCreateForTopicId={jumpCreateWoTopicId}
-                onClearInitialTarget={() => {
-                  setJumpWoId(null);
-                  setJumpCreateWoTopicId(null);
-                }}
-                onSaveLedger={handleSaveCostLedger}
-                onOpenTopicsRegister={() => handleSelectRegister('topics')}
-                onOpenTopicDetail={(topicId) => {
-                  setJumpTopicId(topicId);
-                  handleSelectRegister('topics');
-                }}
-                onOpenReviewDossier={(dossierId) => {
-                  setJumpReviewDossierId(dossierId);
-                  setJumpCreateReviewWoId(null);
-                  handleSelectRegister('review-ledger');
-                }}
-                onCreateReviewDossierForWorkOrder={(woId) => {
-                  setJumpCreateReviewWoId(woId);
-                  setJumpReviewDossierId(null);
-                  handleSelectRegister('review-ledger');
-                }}
-                onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
-              />
-            )}
+            {costLedgerLoaded &&
+              (activeRegister === 'work-orders' ||
+                registerReturnStack.some((s) => s.preserveWorkOrders)) && (
+                <div className={activeRegister === 'work-orders' ? '' : 'hidden'}>
+                  <WorkOrdersRegister
+                    project={project}
+                    ledger={costLedger}
+                    projectDocs={projectDocs}
+                    projectAttachments={projectAttachments}
+                    projectStatements={projectStatements}
+                    projectPayments={payments}
+                    letterhead={store.settings.letterhead}
+                    globalSearchQuery={activeDossierQuery}
+                    initialSelectedWorkOrderId={jumpWoId}
+                    initialCreateForTopicId={jumpCreateWoTopicId}
+                    onClearInitialTarget={() => {
+                      setJumpWoId(null);
+                      setJumpCreateWoTopicId(null);
+                    }}
+                    onSaveLedger={handleSaveCostLedger}
+                    onOpenTopicsRegister={() =>
+                      handleSelectRegister('topics', undefined, { pushReturnFromWorkOrders: true })
+                    }
+                    onOpenTopicDetail={(topicId) => {
+                      setJumpTopicId(topicId);
+                      handleSelectRegister('topics', undefined, { pushReturnFromWorkOrders: true });
+                    }}
+                    onOpenReviewDossier={(dossierId) => {
+                      setJumpReviewDossierId(dossierId);
+                      setJumpCreateReviewWoId(null);
+                      handleSelectRegister('review-ledger', undefined, {
+                        pushReturnFromWorkOrders: true,
+                      });
+                    }}
+                    onCreateReviewDossierForWorkOrder={(woId) => {
+                      setJumpCreateReviewWoId(woId);
+                      setJumpReviewDossierId(null);
+                      handleSelectRegister('review-ledger', undefined, {
+                        pushReturnFromWorkOrders: true,
+                      });
+                    }}
+                    onOpenStatementsRegister={() =>
+                      handleSelectRegister('minutes', undefined, { pushReturnFromWorkOrders: true })
+                    }
+                    onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+                    onDirtyChange={setWoDirty}
+                    saveHandlerRef={woSaveHandlerRef}
+                  />
+                </div>
+              )}
 
             {costLedgerLoaded && activeRegister === 'review-ledger' && (
               <WorkOrderReviewDossierRegister
@@ -1790,6 +2303,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 projectDocs={projectDocs}
                 projectAttachments={projectAttachments}
                 projectStatements={projectStatements}
+                projectPayments={payments}
                 globalSearchQuery={activeDossierQuery}
                 initialOpenDossierId={jumpReviewDossierId}
                 initialCreateForWorkOrderId={jumpCreateReviewWoId}
@@ -1802,6 +2316,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   setJumpWoId(woId);
                   handleSelectRegister('work-orders');
                 }}
+                onDirtyChange={setReviewDirty}
+                saveHandlerRef={reviewSaveHandlerRef}
               />
             )}
 
@@ -2823,9 +3339,51 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             )}
           </div>
         )}
-          </div>
-        </div>
+            </div>
+          )}
+        </FloatingWindow>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingNavAction)}
+        title="تغییرات ذخیره‌نشده"
+        message="تغییرات شما هنوز ثبت نشده‌اند. مایل هستید چه کاری انجام دهید؟"
+        confirmLabel="خروج بدون ذخیره"
+        cancelLabel="ادامه ویرایش"
+        danger
+        secondaryAction={
+          pendingNavSaveFn
+            ? {
+                label: 'ثبت تغییرات',
+                onClick: async () => {
+                  const fn = pendingNavAction;
+                  const ok = await pendingNavSaveFn();
+                  setPendingNavAction(null);
+                  setPendingNavSaveFn(null);
+                  if (ok) {
+                    setWoDirty(false);
+                    setTopicsDirty(false);
+                    setReviewDirty(false);
+                    fn?.();
+                  }
+                },
+              }
+            : undefined
+        }
+        onCancel={() => {
+          setPendingNavAction(null);
+          setPendingNavSaveFn(null);
+        }}
+        onConfirm={() => {
+          const fn = pendingNavAction;
+          setPendingNavAction(null);
+          setPendingNavSaveFn(null);
+          setWoDirty(false);
+          setTopicsDirty(false);
+          setReviewDirty(false);
+          fn?.();
+        }}
+      />
 
       {editingProject && (
         <ProjectFormModal
@@ -2844,7 +3402,45 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {editingAttMeta && (
         <FloatingWindow
           title={`ویرایش مشخصات و اتصال پیوست: ${editingAttMeta.fileName}`}
-          onClose={() => setEditingAttMeta(null)}
+          onClose={() => {
+            const orig = store.attachments.find((a) => a.id === editingAttMeta.id);
+            const dirty =
+              orig &&
+              JSON.stringify({
+                documentType: editingAttMeta.documentType ?? '',
+                documentNumber: editingAttMeta.documentNumber ?? '',
+                documentDate: editingAttMeta.documentDate ?? '',
+                reviewStatus: editingAttMeta.reviewStatus ?? 'در انتظار بررسی',
+                statementId: editingAttMeta.statementId ?? '',
+                notes: editingAttMeta.notes ?? '',
+              }) !==
+                JSON.stringify({
+                  documentType: orig.documentType ?? '',
+                  documentNumber: orig.documentNumber ?? '',
+                  documentDate: orig.documentDate ?? '',
+                  reviewStatus: orig.reviewStatus ?? 'در انتظار بررسی',
+                  statementId: orig.statementId ?? '',
+                  notes: orig.notes ?? '',
+                });
+            if (dirty) {
+              setPendingNavSaveFn(() => async () => {
+                await store.linkExistingAttachment(editingAttMeta.id, {
+                  documentType: editingAttMeta.documentType,
+                  documentNumber: editingAttMeta.documentNumber,
+                  documentDate: editingAttMeta.documentDate,
+                  senderOrIssuer: editingAttMeta.senderOrIssuer,
+                  receivedDate: editingAttMeta.receivedDate,
+                  reviewStatus: editingAttMeta.reviewStatus,
+                  statementId: editingAttMeta.statementId || undefined,
+                  notes: editingAttMeta.notes,
+                });
+                return true;
+              });
+              setPendingNavAction(() => () => setEditingAttMeta(null));
+              return;
+            }
+            setEditingAttMeta(null);
+          }}
           width={560}
         >
           <form
@@ -2937,7 +3533,45 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setEditingAttMeta(null)}
+                onClick={() => {
+                  const orig = store.attachments.find((a) => a.id === editingAttMeta.id);
+                  const dirty =
+                    orig &&
+                    JSON.stringify({
+                      documentType: editingAttMeta.documentType ?? '',
+                      documentNumber: editingAttMeta.documentNumber ?? '',
+                      documentDate: editingAttMeta.documentDate ?? '',
+                      reviewStatus: editingAttMeta.reviewStatus ?? 'در انتظار بررسی',
+                      statementId: editingAttMeta.statementId ?? '',
+                      notes: editingAttMeta.notes ?? '',
+                    }) !==
+                      JSON.stringify({
+                        documentType: orig.documentType ?? '',
+                        documentNumber: orig.documentNumber ?? '',
+                        documentDate: orig.documentDate ?? '',
+                        reviewStatus: orig.reviewStatus ?? 'در انتظار بررسی',
+                        statementId: orig.statementId ?? '',
+                        notes: orig.notes ?? '',
+                      });
+                  if (dirty) {
+                    setPendingNavSaveFn(() => async () => {
+                      await store.linkExistingAttachment(editingAttMeta.id, {
+                        documentType: editingAttMeta.documentType,
+                        documentNumber: editingAttMeta.documentNumber,
+                        documentDate: editingAttMeta.documentDate,
+                        senderOrIssuer: editingAttMeta.senderOrIssuer,
+                        receivedDate: editingAttMeta.receivedDate,
+                        reviewStatus: editingAttMeta.reviewStatus,
+                        statementId: editingAttMeta.statementId || undefined,
+                        notes: editingAttMeta.notes,
+                      });
+                      return true;
+                    });
+                    setPendingNavAction(() => () => setEditingAttMeta(null));
+                    return;
+                  }
+                  setEditingAttMeta(null);
+                }}
                 className="rounded border border-[#CEC8BA] px-4 py-1.5 text-xs cursor-pointer"
               >
                 انصراف
@@ -2960,7 +3594,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               ? `ویرایش ${quickDocCat} — پروژه ${project.code}`
               : `ثبت ${quickDocCat} برای پروژه ${project.code}`
           }
-          onClose={closeQuickDocModal}
+          onClose={requestCloseQuickDoc}
           width={680}
         >
           <form onSubmit={handleQuickDocSubmit} className="space-y-3.5">
@@ -3202,7 +3836,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={closeQuickDocModal}
+                onClick={requestCloseQuickDoc}
                 className="rounded-lg border border-[#CEC8BA] px-4 py-2 text-xs cursor-pointer"
               >
                 انصراف
@@ -3221,7 +3855,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {quickActionOpen && (
         <FloatingWindow
           title={`ثبت اقدام جدید برای ${project.code}`}
-          onClose={() => setQuickActionOpen(false)}
+          onClose={requestCloseQuickAction}
           width={560}
         >
           <form onSubmit={handleQuickActionSubmit} className="space-y-3.5">
@@ -3325,7 +3959,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setQuickActionOpen(false)}
+                onClick={requestCloseQuickAction}
                 className="rounded border border-[#CEC8BA] px-4 py-2 text-xs cursor-pointer"
               >
                 انصراف
@@ -3543,10 +4177,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         message={`آیا از حذف فایل «${deletingAtt?.fileName ?? ''}» از حافظه محلی اطمینان دارید؟`}
         confirmLabel="حذف فایل"
         danger
+        requireAcknowledge
         onCancel={() => setDeletingAtt(null)}
         onConfirm={async () => {
           if (deletingAtt) {
-            await store.deleteAttachment(deletingAtt);
+            await runWithConfirmBypass(() => store.deleteAttachment(deletingAtt));
             setDeletingAtt(null);
           }
         }}

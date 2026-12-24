@@ -16,6 +16,7 @@ import {
 } from '../../db/database';
 import { createFullZipBackup } from '../../utils/backupSync';
 import { toPersianDigits } from '../../utils/format';
+import { runWithConfirmBypass } from '../../utils/globalConfirm';
 import { FloatingWindow } from '../layout/FloatingWindow';
 
 interface DataCleanupPanelProps {
@@ -95,7 +96,9 @@ export const DataCleanupPanel: React.FC<DataCleanupPanelProps> = ({
         lastBackupAt: new Date().toISOString(),
       });
 
-      const res = await store.removeSampleDataSafeNow(includeLinkedAtts);
+      const res = await runWithConfirmBypass(() =>
+        store.removeSampleDataSafeNow(includeLinkedAtts)
+      );
       await refreshInspections();
       setSampleModalOpen(false);
       onNotice(
@@ -120,7 +123,7 @@ export const DataCleanupPanel: React.FC<DataCleanupPanelProps> = ({
         lastBackupAt: new Date().toISOString(),
       });
 
-      const res = await store.wipeAllDataSafeNow(true);
+      const res = await runWithConfirmBypass(() => store.wipeAllDataSafeNow(true));
       await refreshInspections();
       setWipeModalOpen(false);
       onNotice(

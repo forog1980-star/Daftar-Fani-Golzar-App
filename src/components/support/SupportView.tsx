@@ -63,6 +63,7 @@ import {
   THEME_PRESETS,
 } from '../../utils/themeEngine';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../utils/globalConfirm';
 import { PeopleManager } from './PeopleManager';
 import { MediaManagerView } from './MediaManagerView';
 import { JsonExportWindow, JsonImportWindow } from './JsonTransferWindows';
@@ -1467,9 +1468,10 @@ export const SupportView: React.FC<SupportViewProps> = ({
         message="آیا می‌خواهید تمام رکوردهای نمونه آزمایشی حذف شوند؟ داده‌های واقعی ثبت‌شده توسط شما دست‌نخورده باقی می‌مانند."
         confirmLabel="حذف داده‌های نمونه"
         danger
+        requireAcknowledge
         onCancel={() => setConfirmClearSamples(false)}
         onConfirm={async () => {
-          const removed = await store.removeSampleDataNow();
+          const removed = await runWithConfirmBypass(() => store.removeSampleDataNow());
           setConfirmClearSamples(false);
           setNotice(`${toPersianDigits(removed)} رکورد نمونه آزمایشی با موفقیت حذف شد.`);
         }}
@@ -1480,10 +1482,12 @@ export const SupportView: React.FC<SupportViewProps> = ({
         title="بازگشت به وضعیت قبلی"
         message="آیا مطمئن هستید که می‌خواهید داده‌های فعلی به وضعیت ذخیره‌شده در این نقطه بازگشت برگردانده شوند؟"
         confirmLabel="تأیید بازگشت"
+        danger
+        requireAcknowledge
         onCancel={() => setRollbackTargetId(null)}
         onConfirm={async () => {
           if (rollbackTargetId) {
-            await store.rollbackToSnapshot(rollbackTargetId);
+            await runWithConfirmBypass(() => store.rollbackToSnapshot(rollbackTargetId));
             setRollbackTargetId(null);
             setNotice('بازگشت به وضعیت قبلی با موفقیت انجام شد.');
           }

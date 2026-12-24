@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,12 +20,15 @@ import {
 } from '../../../types';
 import {
   formatJalaliDate,
+  formatTomanNumericFromRial,
   generateId,
   todayIsoDate,
   toPersianDigits,
 } from '../../../utils/format';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
+import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   calculateExecutionReportAmount,
   computeWorkOrderExecutionSummary,
@@ -52,6 +55,9 @@ interface WorkOrderExecutionReportsPanelProps {
   projectAttachments: AttachmentRecord[];
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
+  autoOpenCreateKey?: number;
+  onDirtyChange?: (dirty: boolean) => void;
+  saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
 }
 
 function parseLocaleNum(raw: string): number {
@@ -89,6 +95,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   projectAttachments,
   onSaveLedger,
   onPreviewAttachment,
+  autoOpenCreateKey = 0,
+  onDirtyChange,
+  saveHandlerRef,
 }) => {
   const allReports = ledger.executionReports ?? [];
   const summary = useMemo(
@@ -110,7 +119,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WorkOrderExecutionReport | null>(null);
+  const [pendingCloseOpen, setPendingCloseOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const initialSnapshotRef = useRef<string>('');
 
   // Form states
   const [fNumber, setFNumber] = useState('');
@@ -159,9 +170,71 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFLinkedStageIds(getEffectiveWorkOrderStageIds(workOrder));
     setFLinkedItemIds(getEffectiveWorkOrderItemIds(workOrder));
     setFLinkedAttIds([]);
+    initialSnapshotRef.current = JSON.stringify({
+      fNumber: `ER-${workOrder.internalNumber || workOrder.letterNumber || 'WO'}-${nextSeq}`,
+      fDate: todayIsoDate(),
+      fPeriodStart: '',
+      fPeriodEnd: '',
+      fPeriodLabel: '',
+      fQty: '',
+      fUnit: workOrder.unit || 'عدد',
+      fUnitCost: String(workOrder.unitCost || ''),
+      fDesc: '',
+      fRecorder: '',
+      fExecutor: workOrder.executorName || '',
+      fStatus: 'ثبت اولیه گزارش اجرا',
+      fSupervisorNote: '',
+      fLinkedStatementId: '',
+      fLinkedStageIds: getEffectiveWorkOrderStageIds(workOrder),
+      fLinkedItemIds: getEffectiveWorkOrderItemIds(workOrder),
+      fLinkedAttIds: [],
+    });
     setFeedback(null);
     setShowForm(true);
   };
+
+  const lastAutoOpenKeyRef = useRef(0);
+  useEffect(() => {
+    if (autoOpenCreateKey > 0 && autoOpenCreateKey !== lastAutoOpenKeyRef.current) {
+      lastAutoOpenKeyRef.current = autoOpenCreateKey;
+      openCreateForm();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenCreateKey]);
+
+  const currentSnapshot = JSON.stringify({
+    fNumber,
+    fDate,
+    fPeriodStart,
+    fPeriodEnd,
+    fPeriodLabel,
+    fQty,
+    fUnit,
+    fUnitCost,
+    fDesc,
+    fRecorder,
+    fExecutor,
+    fStatus,
+    fSupervisorNote,
+    fLinkedStatementId,
+    fLinkedStageIds,
+    fLinkedItemIds,
+    fLinkedAttIds,
+  });
+
+  const isPanelDirty =
+    showForm && Boolean(initialSnapshotRef.current) && currentSnapshot !== initialSnapshotRef.current;
+
+  useEffect(() => {
+    onDirtyChange?.(isPanelDirty);
+  }, [isPanelDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openEditForm = (rep: WorkOrderExecutionReport) => {
     setEditingId(rep.id);
@@ -182,25 +255,43 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFLinkedStageIds(rep.linkedStageIds ?? []);
     setFLinkedItemIds(rep.linkedItemIds ?? []);
     setFLinkedAttIds(rep.linkedAttachmentIds ?? []);
+    initialSnapshotRef.current = JSON.stringify({
+      fNumber: rep.reportNumber,
+      fDate: rep.reportDate || todayIsoDate(),
+      fPeriodStart: rep.periodStart || '',
+      fPeriodEnd: rep.periodEnd || '',
+      fPeriodLabel: rep.periodLabel || '',
+      fQty: String(rep.quantity),
+      fUnit: rep.unit || workOrder.unit || 'عدد',
+      fUnitCost: String(rep.unitCost),
+      fDesc: rep.description || '',
+      fRecorder: rep.recorderName || '',
+      fExecutor: rep.executorName || '',
+      fStatus: rep.status,
+      fSupervisorNote: rep.supervisorNote || '',
+      fLinkedStatementId: rep.linkedStatementId || '',
+      fLinkedStageIds: rep.linkedStageIds ?? [],
+      fLinkedItemIds: rep.linkedItemIds ?? [],
+      fLinkedAttIds: rep.linkedAttachmentIds ?? [],
+    });
     setFeedback(null);
     setShowForm(true);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSave = async (): Promise<boolean> => {
     const qty = parseLocaleNum(fQty);
     const unitCost = parseLocaleNum(fUnitCost);
     if (!fNumber.trim()) {
       setFeedback({ tone: 'error', text: 'وارد کردن شماره گزارش اجرا الزامی است.' });
-      return;
+      return false;
     }
     if (qty <= 0) {
       setFeedback({ tone: 'error', text: 'مقدار کارکرد انجام‌شده باید بزرگ‌تر از صفر باشد.' });
-      return;
+      return false;
     }
     if (unitCost < 0) {
       setFeedback({ tone: 'error', text: 'بهای واحد کارکرد نمی‌تواند منفی باشد.' });
-      return;
+      return false;
     }
     if (
       (fStatus === 'برگشت برای اصلاح' || fStatus === 'ردشده') &&
@@ -210,7 +301,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         tone: 'error',
         text: 'در وضعیت «برگشت برای اصلاح» یا «ردشده»، درج توضیحات ناظر الزامی است.',
       });
-      return;
+      return false;
     }
 
     const now = new Date().toISOString();
@@ -260,6 +351,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       ...ledger,
       executionReports: nextReports,
     });
+    initialSnapshotRef.current = '';
     setShowForm(false);
     setEditingId(null);
     setFeedback({
@@ -268,6 +360,30 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         ? `گزارش اجرای «${record.reportNumber}» با موفقیت به‌روزرسانی شد.`
         : `گزارش اجرای «${record.reportNumber}» ثبت شد. هیچ صورت‌وضعیت یا پرداختی به‌صورت خودکار ایجاد نشد.`,
     });
+    return true;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSave();
+  };
+
+  useEffect(() => {
+    if (!saveHandlerRef) return;
+    saveHandlerRef.current = isPanelDirty ? executeSave : null;
+    return () => {
+      if (saveHandlerRef) saveHandlerRef.current = null;
+    };
+  });
+
+  const requestCloseForm = () => {
+    if (isPanelDirty) {
+      setPendingCloseOpen(true);
+      return;
+    }
+    initialSnapshotRef.current = '';
+    setShowForm(false);
+    setEditingId(null);
   };
 
   const handleQuickStatusChange = async (
@@ -304,10 +420,12 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    await onSaveLedger({
-      ...ledger,
-      executionReports: allReports.filter((r) => r.id !== deleteTarget.id),
-    });
+    await runWithConfirmBypass(() =>
+      onSaveLedger({
+        ...ledger,
+        executionReports: allReports.filter((r) => r.id !== deleteTarget.id),
+      })
+    );
     setFeedback({
       tone: 'success',
       text: `گزارش اجرای «${deleteTarget.reportNumber}» حذف شد.`,
@@ -343,12 +461,21 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
           </div>
         </div>
         <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
-          <div className="text-[10.5px] text-[#5B6573]">کارکرد واقعی ثبت‌شده</div>
+          <div className="text-[10.5px] text-[#5B6573]">گزارش‌های ثبت‌شده (شامل در انتظار)</div>
           <div className="mt-0.5 font-bold text-[#1D3250]">
             {formatNumberFaSigned(summary.totalRecordedQuantity, 2)} {workOrder.unit || 'عدد'}
           </div>
           <div className="text-[10px] text-[#64707D]">
             {formatRialFaSigned(summary.totalRecordedAmount)}
+          </div>
+        </div>
+        <div className="rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] p-2.5">
+          <div className="text-[10.5px] text-[#785616]">در انتظار بررسی فنی</div>
+          <div className="mt-0.5 font-bold text-[#785616]">
+            {formatNumberFaSigned(summary.pendingQuantity, 2)} {workOrder.unit || 'عدد'}
+          </div>
+          <div className="text-[10px] text-[#785616]">
+            {formatRialFaSigned(summary.pendingAmount)}
           </div>
         </div>
         <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
@@ -369,28 +496,21 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
           >
             {formatNumberFaSigned(summary.remainingQuantityVsApproved, 2)} {workOrder.unit || 'عدد'}
           </div>
-        </div>
-        <div className="rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] p-2.5">
-          <div className="text-[10.5px] text-[#1D3250]">مانده مبلغ (نسبت به تأیید)</div>
-          <div
-            className={`mt-0.5 font-bold ${
-              summary.remainingAmountVsApproved < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'
-            }`}
-          >
-            {formatRialFaSigned(summary.remainingAmountVsApproved)}
+          <div className="text-[10px] text-[#526071]">
+            مانده مبلغ: {formatRialFaSigned(summary.remainingAmountVsApproved)}
           </div>
         </div>
         <div className="rounded-lg border border-[#E2DDD2] bg-white p-2.5 space-y-0.5 text-[10.5px]">
           <div className="flex justify-between">
-            <span className="text-[#1E4D38]">تأییدشده:</span>
+            <span className="text-[#1E4D38]">تأیید فنی:</span>
             <span className="font-bold">{toPersianDigits(summary.approvedCount)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-[#1D3250]">در انتظار:</span>
+            <span className="text-[#785616]">در انتظار:</span>
             <span className="font-bold">{toPersianDigits(summary.pendingCount)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-[#785616]">برگشتی / ردشده:</span>
+            <span className="text-[#9E3B3B]">برگشتی / ردشده:</span>
             <span className="font-bold">
               {toPersianDigits(summary.returnedCount)} / {toPersianDigits(summary.rejectedCount)}
             </span>
@@ -398,9 +518,17 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         </div>
       </div>
 
+      {summary.initialQuantity > 0 && summary.approvedQuantity > summary.initialQuantity && (
+        <div className="rounded-lg border border-[#DFB8B8] bg-[#FBF1F1] px-3 py-2 text-[11px] font-semibold text-[#8A2E2E]">
+          هشدار مازاد کارکرد: مقدار تأییدشده فنی از مقدار اولیه دستورکار به اندازه{' '}
+          {formatNumberFaSigned(summary.approvedQuantity - summary.initialQuantity, 2)}{' '}
+          {workOrder.unit || 'عدد'} بیشتر است (درصد پیشرفت روی ۱۰۰٪ محدود شده است).
+        </div>
+      )}
+
       {/* Explicit Separation Notice */}
       <div className="rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3 py-2 text-[11px] text-[#785616]">
-        تأیید فنی گزارش اجرا صرفاً کارکرد واقعی را در شاخص کارکرد تأییدشده ثبت می‌کند و به‌صورت خودکار صورت‌وضعیت یا سند پرداخت ایجاد نمی‌کند.
+        درصد پیشرفت دستورکار فقط از گزارش‌های «تأیید فنی» محاسبه می‌شود. گزارش‌های پیش‌نویس، در انتظار بررسی، برگشتی و ردشده هرگز وارد پیشرفت تأییدشده نمی‌شوند و هیچ صورت‌وضعیت یا پرداختی خودکار ایجاد نمی‌شود.
       </div>
 
       {feedback && (
@@ -437,11 +565,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
             </h5>
             <button
               type="button"
-              onClick={() => {
-                setShowForm(false);
-                setEditingId(null);
-              }}
+              onClick={requestCloseForm}
               className="text-[#5B6573] hover:text-[#1D3250] cursor-pointer"
+              title="بستن فرم"
             >
               <X className="h-4 w-4" />
             </button>
@@ -514,13 +640,15 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">مقدار انجام‌شده *</label>
-              <input
-                type="text"
-                dir="ltr"
+              <CleanNumericInput
+                allowDecimal
                 required
+                showWords={false}
                 value={fQty}
-                onChange={(e) => setFQty(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-left font-mono text-xs"
+                onValueChange={(_, clean) => setFQty(clean)}
+                placeholder="مثلاً: ۵۰"
+                ariaLabel="مقدار انجام‌شده"
+                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs"
               />
             </div>
             <div>
@@ -540,13 +668,15 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">بهای واحد کارکرد (ریال) *</label>
-              <input
-                type="text"
-                dir="ltr"
+              <MoneyInput
+                unit="ریال"
                 required
+                showNumericToman
                 value={fUnitCost}
-                onChange={(e) => setFUnitCost(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-left font-mono text-xs"
+                onValueChange={(_, clean) => setFUnitCost(clean)}
+                placeholder="مثلاً: ۱۵۰٬۰۰۰٬۰۰۰"
+                ariaLabel="بهای واحد کارکرد (ریال)"
+                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs"
               />
             </div>
             <div>
@@ -555,6 +685,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
               </label>
               <div className="flex h-9 items-center rounded-lg border border-[#B9C8DC] bg-[#E5EBF2] px-3 text-xs font-bold tabular-nums text-[#1D3250]">
                 {formatRialFaSigned(previewAmount)}
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-[#2D6A4F] tabular-nums">
+                معادل: {formatTomanNumericFromRial(previewAmount)}
               </div>
             </div>
 
@@ -844,10 +977,39 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
           confirmLabel="بله، حذف شود"
           cancelLabel="انصراف"
           danger
+          requireAcknowledge
           onConfirm={() => void handleConfirmDelete()}
           onCancel={() => setDeleteTarget(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={pendingCloseOpen}
+        title="تغییرات ذخیره‌نشده"
+        message="تغییرات شما هنوز ثبت نشده‌اند. مایل هستید چه کاری انجام دهید؟"
+        confirmLabel="خروج بدون ذخیره"
+        cancelLabel="ادامه ویرایش"
+        danger
+        secondaryAction={{
+          label: 'ثبت تغییرات',
+          onClick: async () => {
+            const ok = await executeSave();
+            setPendingCloseOpen(false);
+            if (ok) {
+              initialSnapshotRef.current = '';
+              setShowForm(false);
+              setEditingId(null);
+            }
+          },
+        }}
+        onCancel={() => setPendingCloseOpen(false)}
+        onConfirm={() => {
+          setPendingCloseOpen(false);
+          initialSnapshotRef.current = '';
+          setShowForm(false);
+          setEditingId(null);
+        }}
+      />
     </div>
   );
 };

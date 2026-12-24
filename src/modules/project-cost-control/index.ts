@@ -16,4 +16,5 @@ export {
   UnifiedDossierExportsPanel,
 } from './components/DossierOverviewAndRelations';
 export { ProjectReportsCenter } from './components/ProjectReportsCenter';
+export { ProjectWorkflowBar } from './components/ProjectWorkflowBar';
 export type { DossierRegisterId } from './components/DossierOverviewAndRelations';

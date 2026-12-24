@@ -22,6 +22,7 @@ import {
 import {
   AttachmentRecord,
   DocumentItem,
+  PaymentRecord,
   ProgressStatement,
   Project,
 } from '../../../types';
@@ -35,9 +36,11 @@ import {
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   computeProjectReviewLedgerRows,
   computeReviewDossierExpenseDocsTotal,
+  computeReviewDossierFinancialDiscrepancies,
   computeReviewDossierReportedDocsTotal,
   createNewReviewDossier,
   detectDuplicateReviewDocuments,
@@ -75,12 +78,15 @@ interface WorkOrderReviewDossierRegisterProps {
   projectDocs: DocumentItem[];
   projectAttachments: AttachmentRecord[];
   projectStatements: ProgressStatement[];
+  projectPayments?: PaymentRecord[];
   globalSearchQuery?: string;
   initialOpenDossierId?: string | null;
   initialCreateForWorkOrderId?: string | null;
   onClearInitialTarget?: () => void;
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
   onOpenWorkOrderDetail?: (workOrderId: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
 }
 
 type RegisterSubTab = 'cases' | 'ledger';
@@ -206,12 +212,15 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   projectDocs,
   projectAttachments,
   projectStatements,
+  projectPayments = [],
   globalSearchQuery,
   initialOpenDossierId,
   initialCreateForWorkOrderId,
   onClearInitialTarget,
   onSaveLedger,
   onOpenWorkOrderDetail,
+  onDirtyChange,
+  saveHandlerRef,
 }) => {
   const dossiers = ledger.reviewDossiers ?? [];
   const workOrders = ledger.workOrders ?? [];
@@ -285,6 +294,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
   const [confirmDeleteDossierId, setConfirmDeleteDossierId] = useState<string | null>(null);
   const [confirmFinalizeOpen, setConfirmFinalizeOpen] = useState(false);
+  const [pendingBackAction, setPendingBackAction] = useState<(() => void) | null>(null);
 
   // General Ledger filters
   const [ledgerPreset, setLedgerPreset] = useState<ReviewLedgerPeriodPreset>('all');
@@ -667,12 +677,38 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
     if (!draft) return;
     const target = draft.documents.find((d) => d.id === docId);
     const nextDocs = draft.documents.filter((d) => d.id !== docId);
+    const nextExpenseTotal = computeReviewDossierExpenseDocsTotal(nextDocs);
+    const nextReported = computeReviewDossierReportedDocsTotal(nextDocs);
+
+    const stillLinkedExecIds = new Set(
+      nextDocs
+        .filter((d) => d.sourceRefType === 'execution-report' && d.sourceRefId)
+        .map((d) => d.sourceRefId as string)
+    );
+    const nextLinkedExecutionReportIds =
+      target?.sourceRefType === 'execution-report' &&
+      target.sourceRefId &&
+      !stillLinkedExecIds.has(target.sourceRefId)
+        ? draft.linkedExecutionReportIds.filter((id) => id !== target.sourceRefId)
+        : draft.linkedExecutionReportIds;
+
+    const isReportDoc = target?.kind === 'گزارش انجام کار';
+    const nextTechnical = isReportDoc
+      ? recomputeTechnicalControlAmounts({
+          ...draft.technical,
+          reportedQuantity: nextReported.totalQuantity,
+        })
+      : draft.technical;
+
     const updated: WorkOrderReviewDossier = {
       ...draft,
       documents: nextDocs,
+      linkedExecutionReportIds: nextLinkedExecutionReportIds,
+      technical: nextTechnical,
       financial: {
         ...draft.financial,
-        expenseDocsAmount: computeReviewDossierExpenseDocsTotal(nextDocs),
+        expenseDocsAmount: nextExpenseTotal,
+        ...(isReportDoc ? { reportedWorkAmount: nextReported.totalAmount } : {}),
       },
       history: [
         {
@@ -685,7 +721,14 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       ],
       updatedAt: new Date().toISOString(),
     };
-    await persistDossier(updated, 'مدرک حذف و جمع اسناد هزینه به‌روزرسانی شد.');
+    await runWithConfirmBypass(() =>
+      persistDossier(
+        updated,
+        isReportDoc
+          ? 'مدرک حذف و جمع اسناد هزینه و کارکرد گزارش‌شده به‌روزرسانی شد.'
+          : 'مدرک حذف و جمع اسناد هزینه به‌روزرسانی شد.'
+      )
+    );
     setConfirmDeleteDocId(null);
   };
 
@@ -695,8 +738,17 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
    * - If saving edits on the SAME stage & status -> coalesces into the single latest
    *   'به‌روزرسانی اطلاعات' entry instead of spamming duplicate rows!
    */
-  const handleSaveAllChanges = async () => {
-    if (!draft) return;
+  const handleSaveAllChanges = async (): Promise<boolean> => {
+    if (!draft) return false;
+    for (const doc of draft.documents) {
+      if (doc.topicAllocations && doc.topicAllocations.length > 0) {
+        const v = validateReviewDocumentTopicAllocations(doc.topicAllocations, doc.amount);
+        if (!v.valid) {
+          showToast(false, `تخصیص موضوعی سند «${doc.title}» نامعتبر است: ${v.error}`);
+          return false;
+        }
+      }
+    }
     const stored = dossiers.find((d) => d.id === draft.id);
     const inferredStage = inferCompletedStage(draft);
     const nextStatus: ReviewDossierStatus =
@@ -762,7 +814,62 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       history: nextHistory,
       updatedAt: now,
     };
-    await persistDossier(updated, 'تغییرات پرونده با موفقیت ذخیره شد.');
+    return await persistDossier(updated, 'تغییرات پرونده با موفقیت ذخیره شد.');
+  };
+
+  const hasCreateDirty =
+    viewMode === 'create' &&
+    Boolean(
+      cWorkOrderId ||
+        cPeriodLabel.trim() ||
+        cContractor.trim() ||
+        cResponsible.trim() ||
+        cDescription.trim() ||
+        cContractRef.trim()
+    );
+
+  const hasQuickDocDraftDirty =
+    viewMode === 'workspace' &&
+    !isLocked &&
+    Boolean(dTitle.trim() || dNumber.trim() || dQty > 0 || dAmount > 0 || dDesc.trim());
+
+  const hasWorkspaceDraftDirty = useMemo(() => {
+    if (viewMode !== 'workspace' || !draft || isLocked) return false;
+    const stored = dossiers.find((d) => d.id === draft.id);
+    if (!stored) return false;
+    return JSON.stringify(draft) !== JSON.stringify(stored);
+  }, [viewMode, draft, isLocked, dossiers]);
+
+  const isRegisterDirty = hasCreateDirty || hasWorkspaceDraftDirty || hasQuickDocDraftDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(isRegisterDirty);
+  }, [isRegisterDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!saveHandlerRef) return;
+    saveHandlerRef.current =
+      viewMode === 'workspace' && !isLocked && hasWorkspaceDraftDirty
+        ? handleSaveAllChanges
+        : null;
+    return () => {
+      if (saveHandlerRef) saveHandlerRef.current = null;
+    };
+  });
+
+  const requestGuardedBack = (action: () => void) => {
+    if (isRegisterDirty) {
+      setPendingBackAction(() => action);
+      return;
+    }
+    action();
   };
 
   const handleReturnStage = async () => {
@@ -794,10 +901,15 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       ...draft,
       currentStage: inferCompletedStage(draft),
     };
-    const res = finalizeReviewDossier(prepared, prepared.responsibleName || undefined);
+    const res = finalizeReviewDossier(prepared, prepared.responsibleName || undefined, {
+      projectStatements,
+      projectPayments,
+      executionReports,
+    });
     setConfirmFinalizeOpen(false);
     if (!res.ok) {
-      showToast(false, res.error || 'امکان نهایی‌سازی وجود ندارد.');
+      const detail = res.blockers?.[0] ? ` (${res.blockers[0]})` : '';
+      showToast(false, `${res.error || 'امکان نهایی‌سازی وجود ندارد.'}${detail}`);
       return;
     }
     if (res.alreadyFinalized) {
@@ -856,11 +968,13 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   const handleDeleteDossier = async (id: string) => {
     setBusy(true);
     try {
-      await onSaveLedger({
-        ...ledger,
-        reviewDossiers: dossiers.filter((d) => d.id !== id),
-        updatedAt: new Date().toISOString(),
-      });
+      await runWithConfirmBypass(() =>
+        onSaveLedger({
+          ...ledger,
+          reviewDossiers: dossiers.filter((d) => d.id !== id),
+          updatedAt: new Date().toISOString(),
+        })
+      );
       setConfirmDeleteDossierId(null);
       if (activeDossierId === id) {
         setDraft(null);
@@ -894,9 +1008,13 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
           tech.computedReviewedAmount > 0
             ? tech.computedReviewedAmount
             : draft.financial.reviewedWorkAmount,
+        acceptedWorkAmount:
+          tech.computedAcceptedAmount > 0
+            ? tech.computedAcceptedAmount
+            : (draft.financial.acceptedWorkAmount ?? 0),
       },
     });
-    showToast(true, 'مبالغ از مدارک و کنترل فنی بارگذاری شد. در صورت نیاز اصلاح و ذخیره کنید.');
+    showToast(true, 'مبالغ تفکیک‌شده از مدارک و کنترل فنی بارگذاری شد. در صورت نیاز بررسی و ذخیره کنید.');
   };
 
   // Derived data
@@ -951,12 +1069,19 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   const finalizationCheck = useMemo(
     () =>
       draft
-        ? evaluateReviewDossierFinalization({
-            ...draft,
-            currentStage: inferCompletedStage(draft),
-          })
+        ? evaluateReviewDossierFinalization(
+            {
+              ...draft,
+              currentStage: inferCompletedStage(draft),
+            },
+            {
+              projectStatements,
+              projectPayments,
+              executionReports,
+            }
+          )
         : null,
-    [draft]
+    [draft, projectStatements, projectPayments, executionReports]
   );
 
   const draftExpenseDocsTotal = useMemo(
@@ -1179,7 +1304,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <h4 className="text-xs font-bold text-[#1D3250]">ثبت پرونده رسیدگی جدید</h4>
             <button
               type="button"
-              onClick={() => setViewMode('list')}
+              onClick={() => requestGuardedBack(() => setViewMode('list'))}
               className="inline-flex items-center gap-1 rounded border border-[#D7D2C6] bg-white px-2.5 py-1 text-xs font-semibold text-[#526071] hover:text-[#1D3250] cursor-pointer"
             >
               <ArrowRight className="h-3.5 w-3.5" />
@@ -1306,7 +1431,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setViewMode('list')}
+                onClick={() => requestGuardedBack(() => setViewMode('list'))}
                 className="inline-flex items-center gap-1 rounded-lg border border-[#CAD6E6] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1D3250] hover:bg-[#E5EBF2] cursor-pointer"
               >
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1493,6 +1618,28 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             className={`space-y-3 rounded-xl border p-4 text-xs transition-all ${ringClass('header')}`}
           >
             <h4 className="font-bold text-[#1D3250]">۱. مشخصات پرونده</h4>
+            {(() => {
+              const discrepancies = computeReviewDossierFinancialDiscrepancies(
+                draft,
+                projectStatements,
+                projectPayments
+              );
+              if (discrepancies.length === 0) return null;
+              return (
+                <div className="space-y-1.5 rounded-lg border border-[#E6C27A] bg-[#FDF6E4] px-3 py-2.5 text-[11px] text-[#7A520D]">
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>مغایرت با دفتر مالی اصلی (صورت‌وضعیت‌ها و پرداخت‌ها)</span>
+                  </div>
+                  <ul className="list-disc space-y-1 pr-5">
+                    {discrepancies.map((d) => (
+                      <li key={d.field}>{d.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div>
                 <label className="mb-1 block text-[11px] font-medium">وضعیت</label>
@@ -1927,6 +2074,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   disabled={isLocked}
                   value={draft.technical.unitRate || ''}
                   unit="ریال"
+                  showNumericToman
                   onValueChange={(num) =>
                     setDraft({
                       ...draft,
@@ -2007,10 +2155,10 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                     onValueChange={(num) =>
                       setDraft({
                         ...draft,
-                        technical: {
+                        technical: recomputeTechnicalControlAmounts({
                           ...draft.technical,
                           rejectedQuantity: num ?? 0,
-                        },
+                        }),
                       })
                     }
                     className="h-9 w-full rounded-lg border border-[#DFB8B8] bg-[#FBF1F1] px-2 text-xs disabled:bg-[#F5F2EB]"
@@ -2019,7 +2167,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
                 <div className="text-[10.5px] text-[#64707D]">مبلغ گزارش‌شده (خودکار)</div>
                 <RialTomanDisplay amount={draft.technical.computedReportedAmount} />
@@ -2033,6 +2181,17 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                 <RialTomanDisplay
                   amount={draft.technical.computedAcceptedAmount}
                   className="font-bold text-[#1E4D38]"
+                />
+              </div>
+              <div className="rounded-lg border border-[#DFB8B8] bg-[#FBF1F1] p-2.5">
+                <div className="text-[10.5px] text-[#9E3B3B]">مبلغ مردود (خودکار)</div>
+                <RialTomanDisplay
+                  amount={
+                    draft.technical.computedRejectedAmount ??
+                    (Number(draft.technical.rejectedQuantity) || 0) *
+                      (Number(draft.technical.unitRate) || 0)
+                  }
+                  className="font-semibold text-[#9E3B3B]"
                 />
               </div>
             </div>
@@ -2075,12 +2234,62 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {!isLocked &&
+              (() => {
+                const techCalc = recomputeTechnicalControlAmounts(draft.technical);
+                const mismatches: string[] = [];
+                if (
+                  techCalc.computedReportedAmount > 0 &&
+                  Math.abs((draft.financial.reportedWorkAmount || 0) - techCalc.computedReportedAmount) > 1
+                ) {
+                  mismatches.push(
+                    `گزارش‌شده (فنی: ${formatRialFaSigned(techCalc.computedReportedAmount)} / مالی: ${formatRialFaSigned(draft.financial.reportedWorkAmount || 0)})`
+                  );
+                }
+                if (
+                  techCalc.computedReviewedAmount > 0 &&
+                  Math.abs((draft.financial.reviewedWorkAmount || 0) - techCalc.computedReviewedAmount) > 1
+                ) {
+                  mismatches.push(
+                    `بررسی‌شده (فنی: ${formatRialFaSigned(techCalc.computedReviewedAmount)} / مالی: ${formatRialFaSigned(draft.financial.reviewedWorkAmount || 0)})`
+                  );
+                }
+                if (
+                  techCalc.computedAcceptedAmount > 0 &&
+                  Math.abs((draft.financial.acceptedWorkAmount || 0) - techCalc.computedAcceptedAmount) > 1
+                ) {
+                  mismatches.push(
+                    `قابل‌قبول (فنی: ${formatRialFaSigned(techCalc.computedAcceptedAmount)} / مالی: ${formatRialFaSigned(draft.financial.acceptedWorkAmount || 0)})`
+                  );
+                }
+                if (mismatches.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E6C27A] bg-[#FDF6E4] px-3 py-2 text-[11px] text-[#7A520D]">
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <div>
+                        <div className="font-bold">عدم همگامی مبالغ کنترل فنی با مبالغ نهایی (مانع نهایی‌سازی و انتقال به دفتر کل)</div>
+                        <div className="mt-0.5">{mismatches.join(' · ')}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAutoFillFinancials}
+                      className="rounded-md border border-[#7A520D]/40 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#7A520D] hover:bg-[#FAF1D9] cursor-pointer"
+                    >
+                      همگام‌سازی مبالغ مالی با کنترل فنی
+                    </button>
+                  </div>
+                );
+              })()}
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-4">
               {(
                 [
                   { key: 'expenseDocsAmount', label: 'مبلغ اسناد هزینه (ریال)' },
                   { key: 'reportedWorkAmount', label: 'کارکرد گزارش‌شده (ریال)' },
                   { key: 'reviewedWorkAmount', label: 'کارکرد بررسی‌شده (ریال)' },
+                  { key: 'acceptedWorkAmount', label: 'کارکرد قابل‌قبول (ریال)' },
                   { key: 'submittedStatementAmount', label: 'صورت‌وضعیت ارائه‌شده (ریال)' },
                   { key: 'approvedStatementAmount', label: 'صورت‌وضعیت تأییدشده (ریال)' },
                   { key: 'confirmedPaidAmount', label: 'پرداخت قطعی با سند (صفر مجاز)' },
@@ -2090,7 +2299,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   <label className="mb-1 block text-[11px] font-medium">{field.label}</label>
                   <MoneyInput
                     disabled={isLocked}
-                    value={draft.financial[field.key] || ''}
+                    value={draft.financial[field.key] ?? ''}
                     unit="ریال"
                     onValueChange={(num) =>
                       setDraft({
@@ -2281,6 +2490,21 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                 />
               </div>
             </div>
+
+            {/* Transparent warnings (e.g. missing real execution report linkage) */}
+            {finalizationCheck && finalizationCheck.warnings.length > 0 && (
+              <div className="space-y-1.5 rounded-lg border border-[#E6C27A] bg-[#FDF6E4] px-3 py-2.5 text-[11px] text-[#7A520D]">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>هشدار ارتباط با گزارش‌های واقعی اجرا</span>
+                </div>
+                <ul className="list-disc space-y-1 pr-5">
+                  {finalizationCheck.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {/* Live Clickable Checklist */}
             {finalizationCheck && (
@@ -2516,7 +2740,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5 text-xs">
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-6 text-xs">
             <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
               <div className="text-[10.5px] text-[#64707D]">مبلغ اسناد هزینه</div>
               <RialTomanDisplay amount={ledgerSummary.totalExpenseDocsAmount} />
@@ -2524,6 +2748,13 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
               <div className="text-[10.5px] text-[#64707D]">کارکرد بررسی‌شده</div>
               <RialTomanDisplay amount={ledgerSummary.totalReviewedWorkAmount} />
+            </div>
+            <div className="rounded-lg border border-[#B6D1C2] bg-[#F1F8F4] p-2.5">
+              <div className="text-[10.5px] text-[#1E4D38]">کارکرد قابل‌قبول</div>
+              <RialTomanDisplay
+                amount={ledgerSummary.totalAcceptedWorkAmount}
+                className="font-bold text-[#1E4D38]"
+              />
             </div>
             <div className="rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] p-2.5">
               <div className="text-[10.5px] text-[#1D3250]">صورت‌وضعیت ارائه‌شده</div>
@@ -2548,7 +2779,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-[#E2DDD2]">
-              <table className="w-full min-w-[1160px] text-right text-xs">
+              <table className="w-full min-w-[1280px] text-right text-xs">
                 <thead className="border-b border-[#E2DDD2] bg-[#F5F2EB] text-[#263448]">
                   <tr>
                     <th className="px-2.5 py-2.5 font-semibold">شماره پرونده</th>
@@ -2557,6 +2788,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                     <th className="px-2.5 py-2.5 font-semibold">مجری</th>
                     <th className="px-2.5 py-2.5 font-semibold">دوره</th>
                     <th className="px-2.5 py-2.5 font-semibold">کارکرد بررسی/تأیید</th>
+                    <th className="px-2.5 py-2.5 font-semibold">کارکرد قابل‌قبول</th>
                     <th className="px-2.5 py-2.5 font-semibold">اسناد هزینه</th>
                     <th className="px-2.5 py-2.5 font-semibold">صورت‌وضعیت ارائه‌شده</th>
                     <th className="px-2.5 py-2.5 font-semibold">صورت‌وضعیت تأییدشده</th>
@@ -2590,6 +2822,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                         {formatNumberFaSigned(row.reviewedQuantity)} / {formatNumberFaSigned(row.acceptedQuantity)} {row.unit}
                       </td>
                       <td className="px-2.5 py-2">
+                        <RialTomanDisplay
+                          amount={row.acceptedWorkAmount}
+                          className="font-semibold text-[#1E4D38]"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
                         <RialTomanDisplay amount={row.expenseDocsAmount} />
                       </td>
                       <td className="px-2.5 py-2">
@@ -2621,6 +2859,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                         .join(' | ')}
                     </td>
                     <td className="px-2.5 py-2.5">
+                      <RialTomanDisplay
+                        amount={ledgerSummary.totalAcceptedWorkAmount}
+                        className="font-bold text-[#1E4D38]"
+                      />
+                    </td>
+                    <td className="px-2.5 py-2.5">
                       <RialTomanDisplay amount={ledgerSummary.totalExpenseDocsAmount} />
                     </td>
                     <td className="px-2.5 py-2.5">
@@ -2648,8 +2892,10 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       <ConfirmDialog
         open={Boolean(confirmDeleteDocId)}
         title="جدا کردن مدرک از پرونده"
-        message="آیا از حذف این مدرک از پرونده مطمئن هستید؟"
+        message="آیا از حذف این مدرک از پرونده مطمئن هستید؟ (صورت‌وضعیت یا سند پرداخت اصلی در دفتر مالی حذف نمی‌شود.)"
         confirmLabel="حذف"
+        danger
+        requireAcknowledge
         onConfirm={() => confirmDeleteDocId && void handleDeleteDocument(confirmDeleteDocId)}
         onCancel={() => setConfirmDeleteDocId(null)}
       />
@@ -2657,8 +2903,10 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       <ConfirmDialog
         open={Boolean(confirmDeleteDossierId)}
         title="حذف پرونده پیش‌نویس"
-        message="آیا از حذف این پرونده انتقال‌نیافته مطمئن هستید؟"
+        message="آیا از حذف این پرونده انتقال‌نیافته مطمئن هستید؟ (صورت‌وضعیت‌ها و اسناد پرداخت اصلی پروژه محفوظ می‌مانند.)"
         confirmLabel="حذف پرونده"
+        danger
+        requireAcknowledge
         onConfirm={() => confirmDeleteDossierId && void handleDeleteDossier(confirmDeleteDossierId)}
         onCancel={() => setConfirmDeleteDossierId(null)}
       />
@@ -2668,8 +2916,38 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
         title="نهایی‌سازی و انتقال به دفتر کل"
         message="با تأیید شما، این پرونده با شناسه انتقال یکتا در دفتر کل پروژه ثبت می‌شود."
         confirmLabel="تأیید نهایی"
-        onConfirm={() => void handleFinalizeConfirm()}
+        kind="create"
+        requireAcknowledge
+        onConfirm={() => void runWithConfirmBypass(() => handleFinalizeConfirm())}
         onCancel={() => setConfirmFinalizeOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingBackAction)}
+        title="تغییرات ذخیره‌نشده"
+        message="تغییرات شما هنوز ثبت نشده‌اند. مایل هستید چه کاری انجام دهید؟"
+        confirmLabel="خروج بدون ذخیره"
+        cancelLabel="ادامه ویرایش"
+        danger
+        secondaryAction={
+          viewMode === 'workspace' && !isLocked && hasWorkspaceDraftDirty
+            ? {
+                label: 'ثبت تغییرات',
+                onClick: async () => {
+                  const fn = pendingBackAction;
+                  const ok = await handleSaveAllChanges();
+                  setPendingBackAction(null);
+                  if (ok) fn?.();
+                },
+              }
+            : undefined
+        }
+        onCancel={() => setPendingBackAction(null)}
+        onConfirm={() => {
+          const fn = pendingBackAction;
+          setPendingBackAction(null);
+          fn?.();
+        }}
       />
     </div>
   );

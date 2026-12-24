@@ -32,11 +32,13 @@ import {
 } from '../../../utils/format';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   computeManagementInsights,
   computeProjectCostControlSummary,
   computeProjectExecutionSummary,
   computeProjectReviewLedgerRows,
+  computeWorkOrderApprovedProgress,
   formatNumberFaSigned,
   formatPercentFa,
   formatRialFaSigned,
@@ -207,16 +209,35 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     );
   }, [summary.activeMetrics]);
 
-  const avgWorkOrderProgress = useMemo(() => {
-    const activeWos = (summary.allComputedWorkOrders ?? []).filter(
-      (wo) => getEffectiveWorkOrderStatus(wo) !== 'لغوشده'
-    );
-    if (activeWos.length === 0) return 0;
-    return Math.round(
-      activeWos.reduce((acc, wo) => acc + Math.max(0, Math.min(100, wo.executionProgress ?? 0)), 0) /
-        activeWos.length
-    );
-  }, [summary.allComputedWorkOrders]);
+  const workOrderProgressStats = useMemo(() => {
+    const seenIds = new Set<string>();
+    const activeWos = (summary.allComputedWorkOrders ?? []).filter((wo) => {
+      if (!wo || !wo.id || seenIds.has(wo.id)) return false;
+      seenIds.add(wo.id);
+      return getEffectiveWorkOrderStatus(wo) !== 'لغوشده';
+    });
+    const reports = ledger.executionReports ?? [];
+    let sumPercent = 0;
+    let calculableCount = 0;
+    let nonCalculableCount = 0;
+    let overageCount = 0;
+    for (const wo of activeWos) {
+      const prog = computeWorkOrderApprovedProgress(wo, reports);
+      if (prog.isCalculable && prog.percentCapped !== null) {
+        sumPercent += prog.percentCapped;
+        calculableCount++;
+        if (prog.overageQuantity > 0) overageCount++;
+      } else {
+        nonCalculableCount++;
+      }
+    }
+    return {
+      average: calculableCount > 0 ? sumPercent / calculableCount : null,
+      calculableCount,
+      nonCalculableCount,
+      overageCount,
+    };
+  }, [summary.allComputedWorkOrders, ledger.executionReports]);
 
   const delayedStagesCount = useMemo(
     () => project.stages.filter((s) => (s.delayDays ?? 0) > 0).length,
@@ -353,23 +374,34 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
 
       {/* Finalized Review Ledger Summary Strip (read-only, zero double-counting) */}
       {(ledger.reviewDossiers ?? []).length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#CAD6E6] bg-[#F4F7FB] px-3.5 py-2.5 text-[11px] tabular-nums">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#1D3250]">
-            <span className="font-bold">
-              دفتر کل کارکرد و هزینه ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده از {toPersianDigits((ledger.reviewDossiers ?? []).length)}):
-            </span>
-            <span>اسناد هزینه: <strong>{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</strong></span>
-            <span>کارکرد بررسی‌شده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</strong></span>
-            <span className="text-[#1E4D38]">صورت‌وضعیت تأییدشده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</strong></span>
-            <span>پرداخت قطعی: <strong>{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</strong></span>
+        <div className="space-y-1.5 rounded-xl border border-[#CAD6E6] bg-[#F4F7FB] px-3.5 py-2.5 text-[11px] tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#1D3250]">
+              <span className="font-bold">
+                دفتر کل کارکرد و هزینه ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده از {toPersianDigits((ledger.reviewDossiers ?? []).length)}):
+              </span>
+              <span>اسناد هزینه: <strong>{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</strong></span>
+              <span>کارکرد بررسی‌شده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</strong></span>
+              <span className="text-[#1E4D38]">کارکرد قابل‌قبول: <strong>{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</strong></span>
+              <span className="text-[#1E4D38]">صورت‌وضعیت تأییدشده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</strong></span>
+              <span>پرداخت قطعی: <strong>{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</strong></span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onJumpRegister('review-ledger')}
+              className="font-semibold text-[#243B5A] underline hover:text-[#1D3250] cursor-pointer"
+            >
+              مشاهده دفتر کل
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onJumpRegister('review-ledger')}
-            className="font-semibold text-[#243B5A] underline hover:text-[#1D3250] cursor-pointer"
-          >
-            مشاهده دفتر کل
-          </button>
+          {(ledger.executionReports ?? []).length === 0 &&
+            (ledger.reviewDossiers ?? []).some(
+              (d) => (d.technical.acceptedQuantity || 0) > 0 || (d.technical.reviewedQuantity || 0) > 0
+            ) && (
+              <div className="text-[10.5px] text-[#7A520D]">
+                توجه: هنوز گزارش اجرای واقعی در دفتر گزارش‌های دستورکار ثبت نشده است؛ به همین دلیل شاخص‌های کارکرد و پیشرفت تأییدشده بالا صفر مانده‌اند.
+              </div>
+            )}
         </div>
       )}
 
@@ -499,16 +531,47 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
           </div>
 
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
-            <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#334155]">
               <span>میانگین پیشرفت دستورکارها</span>
-              <span className="tabular-nums text-[#785616]">{formatPercentFa(avgWorkOrderProgress, 0)}</span>
+              <span className="tabular-nums text-[#785616]">
+                {workOrderProgressStats.average !== null
+                  ? formatPercentFa(workOrderProgressStats.average, 1)
+                  : 'غیرقابل محاسبه'}
+              </span>
             </div>
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
               <div
                 className="h-full rounded-full bg-[#B47B2B]"
-                style={{ width: `${Math.max(0, Math.min(100, avgWorkOrderProgress))}%` }}
+                style={{
+                  width: `${
+                    workOrderProgressStats.average !== null
+                      ? Math.max(0, Math.min(100, workOrderProgressStats.average))
+                      : 0
+                  }%`,
+                }}
               />
             </div>
+            {(workOrderProgressStats.calculableCount > 0 ||
+              workOrderProgressStats.nonCalculableCount > 0 ||
+              workOrderProgressStats.overageCount > 0) && (
+              <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-[#64707D]">
+                {workOrderProgressStats.calculableCount > 0 && (
+                  <span>
+                    مبنا: {toPersianDigits(workOrderProgressStats.calculableCount)} مورد قابل محاسبه
+                  </span>
+                )}
+                {workOrderProgressStats.nonCalculableCount > 0 && (
+                  <span>
+                    غیرقابل محاسبه: {toPersianDigits(workOrderProgressStats.nonCalculableCount)}
+                  </span>
+                )}
+                {workOrderProgressStats.overageCount > 0 && (
+                  <span className="text-[#8A2E2E]">
+                    دارای مازاد: {toPersianDigits(workOrderProgressStats.overageCount)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
@@ -1056,10 +1119,12 @@ export const ProjectRelationsPanel: React.FC<ProjectRelationsPanelProps> = ({
         message="آیا از حذف این ارتباط دوطرفه اطمینان دارید؟ هیچ داده‌ای از پرونده‌های پروژه حذف نخواهد شد."
         confirmLabel="حذف ارتباط"
         danger
+        requireAcknowledge
         onConfirm={() => {
           if (deleteTarget) {
-            void onDeleteRelation(deleteTarget.id);
+            const targetId = deleteTarget.id;
             setDeleteTarget(null);
+            void runWithConfirmBypass(() => onDeleteRelation(targetId));
           }
         }}
         onCancel={() => setDeleteTarget(null)}

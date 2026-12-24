@@ -31,6 +31,11 @@ import {
 import { saveBinaryFile } from '../../utils/platformBridge';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import {
+  confirmBatch,
+  isConfirmCancelledError,
+  runWithConfirmBypass,
+} from '../../utils/globalConfirm';
 import { SectionReportExportBar } from '../layout/SectionReportExportBar';
 import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
@@ -713,11 +718,12 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
         message={`آیا از حذف اقدام «${deleting?.title ?? ''}» اطمینان دارید؟`}
         confirmLabel="حذف"
         danger
+        requireAcknowledge
         onCancel={() => setDeleting(null)}
         onConfirm={async () => {
           if (deleting) {
             const deletedId = deleting.id;
-            await store.deleteAction(deleting);
+            await runWithConfirmBypass(() => store.deleteAction(deleting));
             setDeleting(null);
             if (viewingId === deletedId) {
               setViewingId(null);
@@ -780,18 +786,34 @@ const ActionEditorWindow: React.FC<{
   const canPreview = (att: AttachmentRecord) => canPreviewAttachment(att);
 
   const handleFileAdd = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    const addedIds: string[] = [];
-    for (const file of Array.from(files)) {
-      const rec = await store.addAttachment(file, {
-        actionId,
-        projectId: projectId || undefined,
-      });
-      addedIds.push(rec.id);
-    }
-    setAttachmentIds((prev) => Array.from(new Set([...prev, ...addedIds])));
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (files.length === 0) return;
+    try {
+      const batch = await confirmBatch(
+        {
+          kind: 'create',
+          title: 'تأیید بارگذاری پیوست اقدام',
+          message: `آیا بارگذاری و ثبت ${toPersianDigits(files.length)} فایل پیوست برای این اقدام را تأیید می‌کنید؟`,
+        },
+        async () => {
+          const addedIds: string[] = [];
+          for (const file of files) {
+            const rec = await store.addAttachment(file, {
+              actionId,
+              projectId: projectId || undefined,
+            });
+            addedIds.push(rec.id);
+          }
+          return addedIds;
+        }
+      );
+      if (batch.confirmed && batch.value.length > 0) {
+        setAttachmentIds((prev) => Array.from(new Set([...prev, ...batch.value])));
+      }
+    } catch (err) {
+      if (!isConfirmCancelledError(err)) throw err;
+    }
   };
 
   const handleRemoveAttachment = async (att: AttachmentRecord) => {

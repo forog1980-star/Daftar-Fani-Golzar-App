@@ -24,6 +24,7 @@ import {
 import { getNeutralProjectImage } from '../../utils/officialAssets';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../utils/globalConfirm';
 import { SectionReportExportBar } from '../layout/SectionReportExportBar';
 import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
@@ -620,10 +621,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         message={`آیا از حذف پرونده «${deleting?.title ?? ''}» اطمینان دارید؟`}
         confirmLabel="حذف پرونده"
         danger
+        requireAcknowledge
         onCancel={() => setDeleting(null)}
         onConfirm={async () => {
           if (deleting) {
-            await store.deleteProject(deleting);
+            await runWithConfirmBypass(() => store.deleteProject(deleting));
             setDeleting(null);
           }
         }}

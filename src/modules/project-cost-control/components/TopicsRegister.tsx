@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -30,12 +30,15 @@ import { calculateProjectFinancialLedger } from '../../../utils/financialLedger'
 import {
   formatJalaliDate,
   formatJalaliDateTime,
+  formatTomanNumericFromRial,
   generateId,
   toPersianDigits,
 } from '../../../utils/format';
 import { matchesPersianSearch } from '../../../utils/searchEngine';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
+import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   computeProjectCostControlSummary,
   computeProjectExecutionSummary,
@@ -78,6 +81,8 @@ interface TopicsRegisterProps {
   onOpenWorkOrderDetail?: (woId: string) => void;
   onCreateWorkOrderForTopic?: (topicId: string) => void;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
 }
 
 type ViewMode = 'list' | 'form' | 'detail';
@@ -226,6 +231,8 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
   onOpenWorkOrderDetail,
   onCreateWorkOrderForTopic,
   onPreviewAttachment,
+  onDirtyChange,
+  saveHandlerRef,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
@@ -233,6 +240,8 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
   const [form, setForm] = useState<TopicFormState>(createEmptyForm);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const formSnapshotRef = useRef<string>('');
+  const [pendingBackAction, setPendingBackAction] = useState<(() => void) | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -319,17 +328,45 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
   );
 
   const openCreateForm = () => {
+    const empty = createEmptyForm();
     setEditingTopicId(null);
-    setForm(createEmptyForm());
+    setForm(empty);
+    formSnapshotRef.current = JSON.stringify(empty);
     setFormError('');
     setViewMode('form');
   };
 
   const openEditForm = (item: CostControlItem) => {
+    const loaded = formFromItem(item);
     setEditingTopicId(item.id);
-    setForm(formFromItem(item));
+    setForm(loaded);
+    formSnapshotRef.current = JSON.stringify(loaded);
     setFormError('');
     setViewMode('form');
+  };
+
+  const isFormDirty =
+    viewMode === 'form' &&
+    Boolean(formSnapshotRef.current) &&
+    JSON.stringify(form) !== formSnapshotRef.current;
+
+  useEffect(() => {
+    onDirtyChange?.(isFormDirty);
+  }, [isFormDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const requestGuardedCancel = (action: () => void) => {
+    if (isFormDirty) {
+      setPendingBackAction(() => action);
+      return;
+    }
+    action();
   };
 
   const openDetail = (itemId: string) => {
@@ -350,12 +387,11 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
     });
   };
 
-  const handleSaveTopic = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSaveTopic = async (): Promise<boolean> => {
     const title = form.title.trim();
     if (!title) {
       setFormError('عنوان موضوع یا فعالیت الزامی است.');
-      return;
+      return false;
     }
 
     const parsedQty = parseOptionalNumber(form.initialQuantity);
@@ -458,17 +494,33 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
         items: nextItems,
         updatedAt: now,
       });
+      formSnapshotRef.current = '';
       setSelectedTopicId(savedId);
       setViewMode('detail');
       notify(editingTopicId ? 'تغییرات موضوع ذخیره شد.' : 'موضوع جدید با موفقیت ثبت شد.');
+      return true;
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'خطا در ذخیره‌سازی موضوع.'
       );
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  const handleSaveTopic = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSaveTopic();
+  };
+
+  useEffect(() => {
+    if (!saveHandlerRef) return;
+    saveHandlerRef.current = isFormDirty ? executeSaveTopic : null;
+    return () => {
+      if (saveHandlerRef) saveHandlerRef.current = null;
+    };
+  });
 
   const handleToggleArchive = async (item: CostControlItem) => {
     const nextArchived = !item.archived;
@@ -516,12 +568,14 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
       };
     });
     const nextItems = ledger.items.filter((i) => i.id !== targetId);
-    await onSaveLedger({
-      ...ledger,
-      items: nextItems,
-      workOrders: nextWos,
-      updatedAt: now,
-    });
+    await runWithConfirmBypass(() =>
+      onSaveLedger({
+        ...ledger,
+        items: nextItems,
+        workOrders: nextWos,
+        updatedAt: now,
+      })
+    );
     setDeleteTarget(null);
     if (selectedTopicId === targetId) {
       setSelectedTopicId(null);
@@ -597,7 +651,12 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setViewMode(selectedTopicId && editingTopicId ? 'detail' : 'list')}
+              onClick={() =>
+                requestGuardedCancel(() => {
+                  formSnapshotRef.current = '';
+                  setViewMode(selectedTopicId && editingTopicId ? 'detail' : 'list');
+                })
+              }
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-medium text-[#425264] hover:bg-[#F2EEE6]"
             >
               <ArrowRight className="h-3.5 w-3.5" />
@@ -713,13 +772,14 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
               <label className="mb-1 block text-xs font-semibold text-[#334155]">
                 مقدار / تعداد اولیه ({form.unit || 'واحد'})
               </label>
-              <input
-                type="text"
-                inputMode="decimal"
+              <CleanNumericInput
+                allowDecimal
+                showWords={false}
                 value={form.initialQuantity}
-                onChange={(e) => setForm((p) => ({ ...p, initialQuantity: e.target.value }))}
+                onValueChange={(_, clean) => setForm((p) => ({ ...p, initialQuantity: clean }))}
                 placeholder="اختیاری (مثلاً ۵۰۰)"
-                className="w-full rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 py-2 text-sm tabular-nums text-[#1F2933] focus:border-[#243B5A] focus:outline-none"
+                ariaLabel="مقدار اولیه موضوع"
+                className="w-full rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1F2933] focus:border-[#243B5A] focus:outline-none"
               />
             </div>
 
@@ -727,13 +787,14 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
               <label className="mb-1 block text-xs font-semibold text-[#334155]">
                 اعتبار / قیمت کل اولیه (ریال)
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
+              <MoneyInput
+                unit="ریال"
+                showNumericToman
                 value={form.initialTotalCost}
-                onChange={(e) => setForm((p) => ({ ...p, initialTotalCost: e.target.value }))}
-                placeholder="مثال: 500000000"
-                className="w-full rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 py-2 text-sm tabular-nums text-[#1F2933] focus:border-[#243B5A] focus:outline-none"
+                onValueChange={(_, clean) => setForm((p) => ({ ...p, initialTotalCost: clean }))}
+                placeholder="مثلاً: ۵۰۰٬۰۰۰٬۰۰۰"
+                ariaLabel="اعتبار یا قیمت کل اولیه (ریال)"
+                className="w-full rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-3 py-2 text-sm text-[#1F2933] focus:border-[#243B5A] focus:outline-none"
               />
             </div>
 
@@ -748,6 +809,11 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                     ? 'نیازمند مقدار و اعتبار اولیه'
                     : 'غیرقابل اعمال در این شیوه'}
               </div>
+              {previewInitUnitCost !== null && (
+                <div className="mt-0.5 text-[11px] font-semibold text-[#2D6A4F] tabular-nums">
+                  معادل: {formatTomanNumericFromRial(previewInitUnitCost)}
+                </div>
+              )}
             </div>
 
             <div>
@@ -966,7 +1032,12 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#ECE7DD] pt-4">
             <button
               type="button"
-              onClick={() => setViewMode(selectedTopicId && editingTopicId ? 'detail' : 'list')}
+              onClick={() =>
+                requestGuardedCancel(() => {
+                  formSnapshotRef.current = '';
+                  setViewMode(selectedTopicId && editingTopicId ? 'detail' : 'list');
+                })
+              }
               className="rounded-lg border border-[#D7D2C6] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#425264] hover:bg-[#F2EEE6]"
             >
               انصراف
@@ -1814,8 +1885,32 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
         }
         confirmLabel="حذف موضوع"
         danger
+        requireAcknowledge
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setDeleteTarget(null)}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingBackAction)}
+        title="تغییرات ذخیره‌نشده"
+        message="تغییرات شما هنوز ثبت نشده‌اند. مایل هستید چه کاری انجام دهید؟"
+        confirmLabel="خروج بدون ذخیره"
+        cancelLabel="ادامه ویرایش"
+        danger
+        secondaryAction={{
+          label: 'ثبت تغییرات',
+          onClick: async () => {
+            const fn = pendingBackAction;
+            const ok = await executeSaveTopic();
+            setPendingBackAction(null);
+            if (ok) fn?.();
+          },
+        }}
+        onCancel={() => setPendingBackAction(null)}
+        onConfirm={() => {
+          const fn = pendingBackAction;
+          setPendingBackAction(null);
+          fn?.();
+        }}
       />
     </div>
   );

@@ -46,6 +46,7 @@ import {
 import { CodeTextField, FormattedMoneyStringInput } from '../forms/orgFormFieldControls';
 import { UnifiedReportExportMenu } from '../common/UnifiedReportExportMenu';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../utils/globalConfirm';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { BudgetBulkManagerModal } from './BudgetBulkManagerModal';
 import { BudgetTrackingRowDetailModal } from './BudgetTrackingRowDetailModal';
@@ -1124,11 +1125,12 @@ export const OrgBudgetTrackingFormView: React.FC<OrgBudgetTrackingFormViewProps>
         message={`آیا از حذف فرم «${sheet.sheetTitle}» از سامانه اطمینان دارید؟`}
         confirmLabel="حذف فرم"
         danger
+        requireAcknowledge
         onCancel={() => setDeletingSheetOpen(false)}
         onConfirm={async () => {
           const targetSub = store.formSubmissions.find((s) => s.id === sheet.id);
           if (targetSub) {
-            await store.deleteFormSubmission(targetSub);
+            await runWithConfirmBypass(() => store.deleteFormSubmission(targetSub));
           }
           setDeletingSheetOpen(false);
           setSheet(createEmptyBudgetTrackingSheet('۱۴۰۵'));

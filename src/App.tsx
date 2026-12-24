@@ -15,6 +15,8 @@ import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { CommandPaletteModal } from './components/layout/CommandPaletteModal';
 import { ScrollToTopButton } from './components/layout/ScrollToTopButton';
 import { OfflineBanner } from './components/layout/PWAInstallButton';
+import { GlobalConfirmHost } from './components/layout/GlobalConfirmHost';
+import { createConfirmedStore } from './utils/confirmedStore';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { ProjectsView } from './components/projects/ProjectsView';
 import { ProjectDetailTab, ProjectDetailView } from './components/projects/ProjectDetailView';
@@ -76,6 +78,7 @@ const REPORT_TITLES: Record<ReportType, string> = {
 
 export default function App() {
   const store = useAppStore();
+  const confirmedStore = useMemo(() => createConfirmedStore(store), [store]);
   const updater = useAppUpdater();
   const updateNetworkGuard = useUpdateNetworkGuard();
   const [showSplash, setShowSplash] = useState(true);
@@ -1154,7 +1157,7 @@ export default function App() {
 
           {(current.route === 'dashboard' || current.route === 'home') && (
             <DashboardView
-              store={store}
+              store={confirmedStore}
               onNavigate={(r) => navigate(r, { mode: 'drill' })}
               onOpenProject={handleOpenProject}
               onSmartOpenAction={(action: ActionItem) => {
@@ -1198,7 +1201,7 @@ export default function App() {
 
           {current.route === 'projects' && (
             <ProjectsView
-              store={store}
+              store={confirmedStore}
               onOpenProject={handleOpenProject}
               onOpenHelp={handleOpenHelp}
             />
@@ -1207,7 +1210,7 @@ export default function App() {
           {current.route === 'project-detail' && current.projectId && (
             <ProjectDetailView
               projectId={current.projectId}
-              store={store}
+              store={confirmedStore}
               activeTab={(current.subTab as ProjectDetailTab) ?? 'overview'}
               externalOpenStatementKey={
                 statementOpenTarget?.projectId === current.projectId
@@ -1229,7 +1232,7 @@ export default function App() {
 
           {current.route === 'budget' && (
             <BudgetView
-              store={store}
+              store={confirmedStore}
               activeTab={(current.subTab as BudgetSubTab) ?? 'credits'}
               onTabChange={(tab) =>
                 navigate('budget', {
@@ -1246,7 +1249,7 @@ export default function App() {
 
           {current.route === 'actions' && (
             <ActionsView
-              store={store}
+              store={confirmedStore}
               onOpenHelp={handleOpenHelp}
               focusTarget={actionFocusTarget}
               onJumpToDocument={(docId) => {
@@ -1259,7 +1262,7 @@ export default function App() {
 
           {current.route === 'documents' && (
             <DocumentsView
-              store={store}
+              store={confirmedStore}
               activeTab={(current.subTab as DocumentsSectionTab) ?? 'archive'}
               initialTemplateId={current.formTemplateId}
               initialProjectId={current.formProjectId}
@@ -1279,7 +1282,7 @@ export default function App() {
 
           {current.route === 'reports' && (
             <ReportsView
-              store={store}
+              store={confirmedStore}
               initialReportType={current.reportType ?? 'projects'}
               initialDisplayMode={current.reportDisplayMode ?? 'table'}
               onReportTypeChange={(rt) => {
@@ -1306,7 +1309,7 @@ export default function App() {
 
           {current.route === 'support' && (
             <SupportView
-              store={store}
+              store={confirmedStore}
               initialTab={current.supportTab ?? 'settings'}
               initialHelpSection={current.helpSection ?? null}
               onTabChange={(tab) => {
@@ -1717,6 +1720,9 @@ export default function App() {
         onQuitDesktopWindow={() => void handleQuitDesktopWindow()}
         onReturnToApp={handleReturnFromSafeExit}
       />
+
+      {/* Global Dead-Center Viewport Confirmation Dialog */}
+      <GlobalConfirmHost />
     </div>
   );
 }

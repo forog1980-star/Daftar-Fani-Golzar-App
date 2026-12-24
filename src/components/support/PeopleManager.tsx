@@ -3,6 +3,7 @@ import { Edit2, Plus, RefreshCw, Search, Upload, UserCheck, UserX, X } from 'luc
 import { Person } from '../../types';
 import { AppStore } from '../../hooks/useAppStore';
 import { generateId } from '../../utils/format';
+import { confirmBatch } from '../../utils/globalConfirm';
 import { matchesPersianSearch } from '../../utils/searchEngine';
 import { FloatingWindow } from '../layout/FloatingWindow';
 
@@ -44,28 +45,38 @@ export const PeopleManager: React.FC<PeopleManagerProps> = ({ store }) => {
   const handleReplaceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replacing || !successorName.trim()) return;
-    const now = new Date().toISOString();
-    const newPerson: Person = {
-      id: generateId('per'),
-      fullName: successorName.trim(),
-      roleTitle: successorRole.trim() || replacing.roleTitle,
-      department: successorDept.trim() || replacing.department,
-      active: true,
-      isSample: false,
-      createdAt: now,
-      updatedAt: now,
-      updatedByDevice: store.settings.deviceId,
-    };
-    await store.savePerson(newPerson, true);
-    await store.savePerson(
+    const batch = await confirmBatch(
       {
-        ...replacing,
-        active: false,
-        replacedByPersonId: newPerson.id,
-        replacedAt: now,
+        kind: 'update',
+        title: 'تأیید جایگزینی شخص',
+        message: `آیا جایگزینی «${replacing.fullName}» با «${successorName.trim()}» را تأیید می‌کنید؟`,
       },
-      false
+      async () => {
+        const now = new Date().toISOString();
+        const newPerson: Person = {
+          id: generateId('per'),
+          fullName: successorName.trim(),
+          roleTitle: successorRole.trim() || replacing.roleTitle,
+          department: successorDept.trim() || replacing.department,
+          active: true,
+          isSample: false,
+          createdAt: now,
+          updatedAt: now,
+          updatedByDevice: store.settings.deviceId,
+        };
+        await store.savePerson(newPerson, true);
+        await store.savePerson(
+          {
+            ...replacing,
+            active: false,
+            replacedByPersonId: newPerson.id,
+            replacedAt: now,
+          },
+          false
+        );
+      }
     );
+    if (!batch.confirmed) return;
     setReplacing(null);
     setSuccessorName('');
     setSuccessorRole('');

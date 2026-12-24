@@ -675,6 +675,7 @@ export interface ReviewDossierTechnicalControl {
   computedReportedAmount: number;
   computedReviewedAmount: number;
   computedAcceptedAmount: number;
+  computedRejectedAmount?: number;
   technicalOpinion: string;
   reviewedBy?: string;
   reviewedAt?: string;
@@ -685,6 +686,7 @@ export interface ReviewDossierFinancialControl {
   expenseDocsAmount: number;
   reportedWorkAmount: number;
   reviewedWorkAmount: number;
+  acceptedWorkAmount?: number;
   submittedStatementAmount: number;
   approvedStatementAmount: number;
   confirmedPaidAmount: number;
@@ -733,6 +735,7 @@ export interface ReviewDossierLedgerTransfer {
   expenseDocsAmount: number;
   reportedWorkAmount: number;
   reviewedWorkAmount: number;
+  acceptedWorkAmount?: number;
   submittedStatementAmount: number;
   approvedStatementAmount: number;
   confirmedPaidAmount: number;
@@ -822,6 +825,7 @@ export interface ProjectReviewLedgerRow {
   expenseDocsAmount: number;
   reportedWorkAmount: number;
   reviewedWorkAmount: number;
+  acceptedWorkAmount: number;
   submittedStatementAmount: number;
   approvedStatementAmount: number;
   confirmedPaidAmount: number;
@@ -840,6 +844,7 @@ export interface ComputedProjectReviewLedgerSummary {
   totalExpenseDocsAmount: number;
   totalReportedWorkAmount: number;
   totalReviewedWorkAmount: number;
+  totalAcceptedWorkAmount: number;
   totalSubmittedStatementAmount: number;
   totalApprovedStatementAmount: number;
   totalConfirmedPaidAmount: number;
@@ -852,4 +857,45 @@ export interface ComputedProjectReviewLedgerSummary {
     count: number;
   }>;
 }
+
+/**
+ * Formula-derived Work Order progress strictly from technically approved execution reports
+ * (`status === 'تأیید فنی'`). Legacy manual `executionProgress` is NEVER used here.
+ */
+export interface WorkOrderApprovedProgress {
+  initialQuantity: number;
+  unit: string;
+  approvedQuantity: number;
+  pendingQuantity: number;
+  draftQuantity: number;
+  returnedQuantity: number;
+  rejectedQuantity: number;
+  /** Recorded = draft + pending + approved (strictly excludes returned & rejected) */
+  recordedQuantity: number;
+  remainingQuantity: number;
+  overageQuantity: number;
+  /** Null when initialQuantity <= 0 or unit is missing ('غیرقابل محاسبه مقداری') */
+  percentCapped: number | null;
+  rawPercent: number | null;
+  isCalculable: boolean;
+  statusLabel: string;
+  approvedReportsCount: number;
+  pendingReportsCount: number;
+  draftReportsCount: number;
+}
+
+/**
+ * Non-destructive discrepancy between a Work Order Review Dossier's financial figures
+ * and the primary authoritative Financial Engine (`src/utils/financialLedger.ts`).
+ */
+export interface ReviewDossierFinancialDiscrepancy {
+  field: 'submittedStatementAmount' | 'approvedStatementAmount' | 'confirmedPaidAmount';
+  label: string;
+  dossierAmount: number;
+  ledgerAmount: number;
+  difference: number;
+  linkedStatementIds: string[];
+  message: string;
+}
+
 

@@ -32,6 +32,10 @@ import { indexableDateText, matchesPersianSearch } from '../../../utils/searchEn
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import {
+  requestGlobalConfirm,
+  runWithConfirmBypass,
+} from '../../../utils/globalConfirm';
+import {
   UnifiedExportMenuItem,
   UnifiedReportExportMenu,
 } from '../../../components/common/UnifiedReportExportMenu';
@@ -234,6 +238,12 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   }, [selectedMetric]);
 
   const persistLedger = useCallback(async (next: ProjectCostControlLedger) => {
+    const ok = await requestGlobalConfirm({
+      kind: 'update',
+      title: 'تأیید ثبت تغییرات کنترل هزینه',
+      message: `آیا ذخیره این تغییرات در دفتر کنترل هزینه پروژه «${project.title}» را تأیید می‌کنید؟`,
+    });
+    if (!ok) return ledger;
     const saved = await saveProjectCostControlLedger({
       ...next,
       id: project.id,
@@ -242,7 +252,7 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setLedger(saved);
     onLedgerChange?.(saved);
     return saved;
-  }, [project.id, onLedgerChange]);
+  }, [project.id, project.title, ledger, onLedgerChange]);
 
   // Item CRUD
   const openNewItemForm = () => {
@@ -384,7 +394,9 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     if (!deleteItemTarget) return;
     const nextItems = ledger.items.filter((i) => i.id !== deleteItemTarget.id);
     const nextWos = ledger.workOrders.filter((w) => w.itemId !== deleteItemTarget.id);
-    await persistLedger({ ...ledger, items: nextItems, workOrders: nextWos });
+    await runWithConfirmBypass(() =>
+      persistLedger({ ...ledger, items: nextItems, workOrders: nextWos })
+    );
     setFeedback({
       tone: 'success',
       text: `موضوع «${deleteItemTarget.title}» و دستورکارهای وابسته به آن با تأیید شما حذف دائمی شدند.`,
@@ -521,7 +533,9 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   const handleConfirmDeleteWorkOrder = async () => {
     if (!deleteWoTarget) return;
     const nextWos = ledger.workOrders.filter((w) => w.id !== deleteWoTarget.id);
-    await persistLedger({ ...ledger, workOrders: nextWos });
+    await runWithConfirmBypass(() =>
+      persistLedger({ ...ledger, workOrders: nextWos })
+    );
     if (editingWoId === deleteWoTarget.id) resetWoForm();
     setDeleteWoTarget(null);
     setFeedback({
@@ -2318,6 +2332,7 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
           confirmLabel="بله، حذف دستورکار"
           cancelLabel="انصراف"
           danger
+          requireAcknowledge
           onConfirm={() => void handleConfirmDeleteWorkOrder()}
           onCancel={() => setDeleteWoTarget(null)}
         />
@@ -2336,6 +2351,7 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
           confirmLabel="بله، حذف دائمی"
           cancelLabel="انصراف"
           danger
+          requireAcknowledge
           onConfirm={() => void handleConfirmDeleteItem()}
           onCancel={() => setDeleteItemTarget(null)}
         />

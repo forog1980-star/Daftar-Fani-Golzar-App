@@ -4,6 +4,7 @@ import {
   formatCurrencyWordsHelper,
   formatGroupedNumericString,
   formatNumericWordsHelper,
+  formatTomanNumericFromRial,
   millionRialToRial,
   millionRialToToman,
   rialToMillionRial,
@@ -81,6 +82,10 @@ export interface MoneyInputProps {
    */
   storageUnit?: 'ریال' | 'میلیون ریال';
   showWords?: boolean;
+  /**
+   * When `unit === 'ریال'`, displays `معادل: ... تومان` with Persian 3-digit grouping right below the input (display-only).
+   */
+  showNumericToman?: boolean;
   compact?: boolean;
   inline?: boolean;
   allowNegative?: boolean;
@@ -107,6 +112,7 @@ export const MoneyInput: React.FC<MoneyInputProps> = ({
   unit = 'ریال',
   storageUnit,
   showWords = true,
+  showNumericToman = false,
   compact = false,
   inline = false,
   allowNegative = false,
@@ -220,6 +226,10 @@ export const MoneyInput: React.FC<MoneyInputProps> = ({
   } else if (Number.isFinite(rawParentNumeric) && rawParentNumeric !== 0) {
     wordsText = formatCurrencyWordsHelper(rawParentNumeric, unit);
   }
+  const numericTomanText =
+    showNumericToman && unit === 'ریال'
+      ? `معادل: ${formatTomanNumericFromRial(Number.isFinite(rawParentNumeric) ? rawParentNumeric : 0)}`
+      : '';
 
   const resolvedPlaceholder =
     placeholder ||
@@ -401,6 +411,18 @@ export const MoneyInput: React.FC<MoneyInputProps> = ({
           </span>
         )}
       </div>
+      {numericTomanText && (
+        <div
+          dir="rtl"
+          className={
+            compact
+              ? 'text-[10px] leading-4 font-medium text-[#2D6A4F] tabular-nums'
+              : 'text-[11px] leading-4 font-semibold text-[#2D6A4F] tabular-nums'
+          }
+        >
+          {numericTomanText}
+        </div>
+      )}
       {showWords && wordsText && (
         <div
           dir="rtl"

@@ -41,6 +41,10 @@ import {
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import {
+  requestGlobalConfirm,
+  runWithConfirmBypass,
+} from '../../../utils/globalConfirm';
+import {
   computeManagementInsights,
   computeProjectCostControlSummary,
   createEmptyCostControlLedger,
@@ -228,6 +232,12 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
 
   const persistLedger = useCallback(
     async (next: ProjectCostControlLedger, notifyChild = true) => {
+      const ok = await requestGlobalConfirm({
+        kind: 'update',
+        title: 'تأیید ثبت تغییرات کنترل پروژه',
+        message: `آیا ذخیره این تغییرات در دفتر کنترل پروژه «${project.title}» را تأیید می‌کنید؟`,
+      });
+      if (!ok) return ledger;
       const saved = await saveProjectCostControlLedger({
         ...next,
         id: project.id,
@@ -237,7 +247,7 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
       if (notifyChild) setChildRefreshKey((k) => k + 1);
       return saved;
     },
-    [project.id]
+    [project.id, project.title, ledger]
   );
 
   const summary = useMemo(
@@ -535,7 +545,9 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
     if (!deleteTopicTarget) return;
     const nextItems = ledger.items.filter((i) => i.id !== deleteTopicTarget.id);
     const nextWos = ledger.workOrders.filter((w) => w.itemId !== deleteTopicTarget.id);
-    await persistLedger({ ...ledger, items: nextItems, workOrders: nextWos });
+    await runWithConfirmBypass(() =>
+      persistLedger({ ...ledger, items: nextItems, workOrders: nextWos })
+    );
     setDeleteTopicTarget(null);
     setFeedback({ tone: 'success', text: 'موضوع و دستورکارهای وابسته حذف شدند.' });
   };
@@ -609,6 +621,12 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
       createdAt: now,
       updatedAt: now,
     };
+    const ok = await requestGlobalConfirm({
+      kind: 'create',
+      title: 'تأیید ثبت ارتباط بین دو پروژه',
+      message: 'آیا ثبت این ارتباط دوطرفه بین پروژه‌ها را تأیید می‌کنید؟',
+    });
+    if (!ok) return;
     await saveProjectRelation(created);
     const reloaded = await loadProjectRelations(project.id);
     setRelations(reloaded);
@@ -623,7 +641,7 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
 
   const handleConfirmDeleteRelation = async () => {
     if (!deleteRelTarget) return;
-    await deleteProjectRelation(deleteRelTarget.id);
+    await runWithConfirmBypass(() => deleteProjectRelation(deleteRelTarget.id));
     const reloaded = await loadProjectRelations(project.id);
     setRelations(reloaded);
     setDeleteRelTarget(null);
@@ -1973,6 +1991,7 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
           confirmLabel="بله، حذف شود"
           cancelLabel="انصراف"
           danger
+          requireAcknowledge
           onConfirm={() => void handleConfirmDeleteTopic()}
           onCancel={() => setDeleteTopicTarget(null)}
         />
@@ -1987,6 +2006,7 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
           confirmLabel="بله، حذف ارتباط"
           cancelLabel="انصراف"
           danger
+          requireAcknowledge
           onConfirm={() => void handleConfirmDeleteRelation()}
           onCancel={() => setDeleteRelTarget(null)}
         />

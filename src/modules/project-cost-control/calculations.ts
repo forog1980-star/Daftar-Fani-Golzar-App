@@ -17,15 +17,19 @@ import {
   ProjectReviewLedgerRow,
   ReviewDossierDocument,
   ReviewDossierDuplicateHit,
+  ReviewDossierFinancialDiscrepancy,
   ReviewDossierHistoryEntry,
   ReviewDossierLedgerTransfer,
   ReviewDossierStage,
   ReviewLedgerFilter,
+  WorkOrderApprovedProgress,
   WorkOrderExecutionReport,
   WorkOrderReviewDossier,
   WorkOrderStatus,
   WorkOrderTopicAllocation,
 } from './types';
+import { PaymentRecord, ProgressStatement } from '../../types';
+import { calculateStatementLedger } from '../../utils/financialLedger';
 import { formatJalaliDate, toPersianDigits } from '../../utils/format';
 
 export const COST_CONTROL_SCHEMA_VERSION = 2;
@@ -838,7 +842,7 @@ export function validateTopicAllocations(
     }
   }
 
-  if (hasAnyPercent && !hasAnyAmount && totalPercent > 100.001) {
+  if (hasAnyPercent && totalPercent > 100.001) {
     return {
       valid: false,
       error: `مجموع درصدهای تخصیص‌یافته (${toPersianDigits(totalPercent.toFixed(1))}٪) از ۱۰۰٪ بیشتر است.`,
@@ -851,6 +855,15 @@ export function validateTopicAllocations(
     return {
       valid: false,
       error: `مجموع مبالغ تخصیص‌یافته (${formatRialFaSigned(totalAllocatedAmount)}) از مبلغ کل دستورکار (${formatRialFaSigned(totalAmount)}) بیشتر است.`,
+      totalPercent,
+      totalAllocatedAmount,
+    };
+  }
+
+  if (!hasAnyAmount && totalAmount > 0 && totalAllocatedAmount > totalAmount + 0.5) {
+    return {
+      valid: false,
+      error: `مجموع سهم محاسبه‌شده (${formatRialFaSigned(totalAllocatedAmount)}) از مبلغ کل (${formatRialFaSigned(totalAmount)}) بیشتر است.`,
       totalPercent,
       totalAllocatedAmount,
     };
@@ -1371,11 +1384,13 @@ export function recomputeTechnicalControlAmounts(
   const reportedQty = Number(tech.reportedQuantity) || 0;
   const reviewedQty = Number(tech.reviewedQuantity) || 0;
   const acceptedQty = Number(tech.acceptedQuantity) || 0;
+  const rejectedQty = Number(tech.rejectedQuantity) || 0;
   return {
     ...tech,
     computedReportedAmount: reportedQty * rate,
     computedReviewedAmount: reviewedQty * rate,
     computedAcceptedAmount: acceptedQty * rate,
+    computedRejectedAmount: rejectedQty * rate,
   };
 }
 
@@ -1436,9 +1451,16 @@ export function returnReviewDossierToStage(
   };
 }
 
+export interface ReviewDossierFinalizationContext {
+  projectStatements?: ProgressStatement[];
+  projectPayments?: PaymentRecord[];
+  executionReports?: WorkOrderExecutionReport[];
+}
+
 export interface ReviewDossierFinalizationCheck {
   canFinalize: boolean;
   blockers: string[];
+  warnings: string[];
   checklist: Array<{
     key: string;
     label: string;
@@ -1449,10 +1471,13 @@ export interface ReviewDossierFinalizationCheck {
 
 /**
  * Evaluates whether a review dossier is eligible for explicit finalization and transfer
- * to the Project General Ledger. Confirmed payment = 0 is ALWAYS permitted!
+ * to the Project General Ledger. Enforces strict reconciliation between documents,
+ * technical control, separated financial amounts, and real linked statements/payments.
+ * Confirmed payment = 0 is ALWAYS permitted!
  */
 export function evaluateReviewDossierFinalization(
-  dossier: WorkOrderReviewDossier
+  dossier: WorkOrderReviewDossier,
+  context?: ReviewDossierFinalizationContext
 ): ReviewDossierFinalizationCheck {
   const headerOk = Boolean(
     dossier.projectId &&
@@ -1478,23 +1503,115 @@ export function evaluateReviewDossierFinalization(
     }
   }
 
+  const reported = Number(dossier.technical.reportedQuantity) || 0;
   const accepted = Number(dossier.technical.acceptedQuantity) || 0;
   const rejected = Number(dossier.technical.rejectedQuantity) || 0;
   const reviewed = Number(dossier.technical.reviewedQuantity) || 0;
-  const qtyBalanceOk = accepted >= 0 && rejected >= 0 && reviewed >= 0 && accepted + rejected <= reviewed + 1e-6;
+  const unitRate = Number(dossier.technical.unitRate) || 0;
+  const qtyBalanceOk =
+    reported >= 0 &&
+    accepted >= 0 &&
+    rejected >= 0 &&
+    reviewed >= 0 &&
+    accepted + rejected <= reviewed + 1e-6;
+  const rateOk = reviewed > 0 || accepted > 0 ? unitRate > 0 : unitRate >= 0;
   const techOk = Boolean(
     dossier.technical.unit.trim() &&
       dossier.technical.technicalOpinion.trim() &&
-      qtyBalanceOk
+      qtyBalanceOk &&
+      rateOk
   );
 
-  const financialOk =
-    Number(dossier.financial.expenseDocsAmount) >= 0 &&
-    Number(dossier.financial.reportedWorkAmount) >= 0 &&
-    Number(dossier.financial.reviewedWorkAmount) >= 0 &&
-    Number(dossier.financial.submittedStatementAmount) >= 0 &&
-    Number(dossier.financial.approvedStatementAmount) >= 0 &&
-    Number(dossier.financial.confirmedPaidAmount) >= 0;
+  const recomputedTech = recomputeTechnicalControlAmounts(dossier.technical);
+  const expectedExpenseDocsTotal = computeReviewDossierExpenseDocsTotal(dossier.documents);
+  const finExpense = Number(dossier.financial.expenseDocsAmount) || 0;
+  const finReported = Number(dossier.financial.reportedWorkAmount) || 0;
+  const finReviewed = Number(dossier.financial.reviewedWorkAmount) || 0;
+  const hasExplicitAcceptedField =
+    dossier.financial.acceptedWorkAmount !== undefined &&
+    Number.isFinite(Number(dossier.financial.acceptedWorkAmount));
+  const finAccepted = hasExplicitAcceptedField ? Number(dossier.financial.acceptedWorkAmount) : null;
+  const finSubmitted = Number(dossier.financial.submittedStatementAmount) || 0;
+  const finApproved = Number(dossier.financial.approvedStatementAmount) || 0;
+  const finPaid = Number(dossier.financial.confirmedPaidAmount) || 0;
+
+  const nonNegativeOk =
+    finExpense >= 0 &&
+    finReported >= 0 &&
+    finReviewed >= 0 &&
+    (finAccepted === null || finAccepted >= 0) &&
+    finSubmitted >= 0 &&
+    finApproved >= 0 &&
+    finPaid >= 0;
+
+  const mismatchReasons: string[] = [];
+  if (expectedExpenseDocsTotal > 0 && Math.abs(finExpense - expectedExpenseDocsTotal) >= 1) {
+    mismatchReasons.push(
+      `مبلغ اسناد هزینه (${formatRialFaSigned(finExpense)}) با جمع فاکتورها و اسناد هزینه ثبت‌شده (${formatRialFaSigned(expectedExpenseDocsTotal)}) مطابقت ندارد.`
+    );
+  }
+  if (recomputedTech.computedReportedAmount > 0 && Math.abs(finReported - recomputedTech.computedReportedAmount) >= 1) {
+    mismatchReasons.push(
+      `کارکرد گزارش‌شده در بخش مالی (${formatRialFaSigned(finReported)}) با مقدار محاسبه‌شده کنترل فنی (${formatRialFaSigned(recomputedTech.computedReportedAmount)}) مطابقت ندارد.`
+    );
+  }
+  if (recomputedTech.computedReviewedAmount > 0 && Math.abs(finReviewed - recomputedTech.computedReviewedAmount) >= 1) {
+    mismatchReasons.push(
+      `کارکرد بررسی‌شده در بخش مالی (${formatRialFaSigned(finReviewed)}) با مقدار محاسبه‌شده کنترل فنی (${formatRialFaSigned(recomputedTech.computedReviewedAmount)}) مطابقت ندارد.`
+    );
+  }
+  if (
+    hasExplicitAcceptedField &&
+    recomputedTech.computedAcceptedAmount > 0 &&
+    Math.abs((finAccepted ?? 0) - recomputedTech.computedAcceptedAmount) >= 1
+  ) {
+    mismatchReasons.push(
+      `کارکرد قابل‌قبول در بخش مالی (${formatRialFaSigned(finAccepted ?? 0)}) با مقدار محاسبه‌شده کنترل فنی (${formatRialFaSigned(recomputedTech.computedAcceptedAmount)}) مطابقت ندارد.`
+    );
+  }
+
+  const discrepancies =
+    context?.projectStatements && context.projectStatements.length > 0
+      ? computeReviewDossierFinancialDiscrepancies(
+          dossier,
+          context.projectStatements,
+          context.projectPayments ?? []
+        )
+      : [];
+  for (const disc of discrepancies) {
+    mismatchReasons.push(disc.message);
+  }
+
+  const financialOk = nonNegativeOk && mismatchReasons.length === 0;
+
+  // Transparent warning (never hides missing real execution reports!)
+  const warnings: string[] = [];
+  const hasLinkedRealExecReport =
+    (dossier.linkedExecutionReportIds ?? []).length > 0 ||
+    dossier.documents.some(
+      (doc) => doc.kind === 'گزارش انجام کار' && doc.sourceRefType === 'execution-report' && Boolean(doc.sourceRefId)
+    );
+  if ((accepted > 0 || reviewed > 0 || reported > 0) && !hasLinkedRealExecReport) {
+    warnings.push(
+      'مقدار فنی کارکرد در پرونده رسیدگی وارد شده، اما هیچ گزارش اجرای واقعی از دفتر گزارش‌های دستورکار به این پرونده متصل نیست. سند هزینه هرگز جایگزین گزارش انجام کار نمی‌شود.'
+    );
+  }
+  if (expectedExpenseDocsTotal > 0 && !hasLinkedRealExecReport && accepted === 0 && reviewed === 0) {
+    warnings.push(
+      'فقط فاکتور/سند هزینه ثبت شده و گزارش اجرای واقعی متصل نیست؛ پیشرفت تأییدشده دستورکار بدون گزارش واقعی تأیید فنی افزایش نمی‌یابد.'
+    );
+  }
+  if (context?.executionReports && hasLinkedRealExecReport) {
+    const linkedSet = new Set(dossier.linkedExecutionReportIds ?? []);
+    const matchedApproved = context.executionReports.some(
+      (r) => r.projectId === dossier.projectId && r.workOrderId === dossier.workOrderId && linkedSet.has(r.id) && r.status === 'تأیید فنی'
+    );
+    if (accepted > 0 && !matchedApproved) {
+      warnings.push(
+        'مقدار قابل‌قبول در پرونده رسیدگی ثبت شده، اما گزارش اجرای واقعی متصل هنوز وضعیت «تأیید فنی» نگرفته است.'
+      );
+    }
+  }
 
   const finalCheckOk = Boolean(
     dossier.finalCheck.documentsComplete &&
@@ -1528,21 +1645,25 @@ export function evaluateReviewDossierFinalization(
     },
     {
       key: 'technical',
-      label: 'تکمیل کنترل فنی کارکرد و نظر فنی',
+      label: 'تکمیل کنترل فنی کارکرد، نرخ واحد و نظر فنی',
       ok: techOk,
       detail: techOk
         ? `واحد «${dossier.technical.unit}» — قابل قبول: ${toPersianDigits(accepted)} / مردود: ${toPersianDigits(rejected)}`
         : !qtyBalanceOk
           ? 'جمع مقدار قابل قبول و مردود از مقدار بررسی‌شده بیشتر است.'
-          : 'واحد اندازه‌گیری یا نظر فنی مرحله ۴ تکمیل نشده است.',
+          : !rateOk
+            ? 'با وجود مقدار بررسی‌شده یا قابل‌قبول، نرخ واحد باید بزرگ‌تر از صفر باشد.'
+            : 'واحد اندازه‌گیری یا نظر فنی مرحله ۴ تکمیل نشده است.',
     },
     {
       key: 'financial',
-      label: 'اعتبار ارقام مالی تفکیک‌شده (پرداخت صفر مجاز است)',
+      label: 'تطبیق ارقام مالی تفکیک‌شده با اسناد هزینه، کنترل فنی و دفتر مالی (پرداخت صفر مجاز است)',
       ok: financialOk,
       detail: financialOk
-        ? 'ارقام مالی معتبر و تفکیک‌شده است (مبلغ پرداخت قطعی صفر نیز مجاز است).'
-        : 'مقادیر مالی نباید منفی باشند.',
+        ? 'ارقام مالی معتبر و با اسناد هزینه و کنترل فنی منطبق است (مبلغ پرداخت قطعی صفر نیز مجاز است).'
+        : !nonNegativeOk
+          ? 'مقادیر مالی نباید منفی باشند.'
+          : mismatchReasons.join(' | '),
     },
     {
       key: 'finalCheck',
@@ -1568,6 +1689,7 @@ export function evaluateReviewDossierFinalization(
   return {
     canFinalize: blockers.length === 0,
     blockers,
+    warnings,
     checklist,
   };
 }
@@ -1578,12 +1700,14 @@ export function evaluateReviewDossierFinalization(
  */
 export function finalizeReviewDossier(
   dossier: WorkOrderReviewDossier,
-  actor?: string
+  actor?: string,
+  context?: ReviewDossierFinalizationContext
 ): {
   ok: boolean;
   alreadyFinalized?: boolean;
   error?: string;
   blockers?: string[];
+  warnings?: string[];
   dossier: WorkOrderReviewDossier;
 } {
   // Idempotency guard: if already finalized on current revision and not reopened for amendment
@@ -1600,18 +1724,32 @@ export function finalizeReviewDossier(
     };
   }
 
-  const check = evaluateReviewDossierFinalization(dossier);
+  const check = evaluateReviewDossierFinalization(dossier, context);
   if (!check.canFinalize) {
     return {
       ok: false,
-      error: 'پرونده ناقص است و شرایط لازم برای نهایی‌سازی و انتقال به دفتر کل را ندارد.',
+      error: 'پرونده ناقص است یا مغایرت مالی/فنی دارد و شرایط لازم برای نهایی‌سازی و انتقال به دفتر کل را ندارد.',
       blockers: check.blockers,
+      warnings: check.warnings,
       dossier,
     };
   }
 
   const now = new Date().toISOString();
   const transferId = `ledger_tx_${dossier.id}_r${dossier.revision}`;
+  // Preserve every prior transfer snapshot safely (never overwrite/drop prior transferId)
+  const existingPriorIds = new Set((dossier.previousTransfers ?? []).map((t) => t.transferId));
+  const preservedPreviousTransfers: ReviewDossierLedgerTransfer[] = [...(dossier.previousTransfers ?? [])];
+  if (dossier.ledgerTransfer && dossier.ledgerTransfer.transferId !== transferId && !existingPriorIds.has(dossier.ledgerTransfer.transferId)) {
+    preservedPreviousTransfers.unshift(dossier.ledgerTransfer);
+  }
+
+  const recomputedTech = recomputeTechnicalControlAmounts(dossier.technical);
+  const resolvedAcceptedWorkAmount =
+    dossier.financial.acceptedWorkAmount !== undefined && Number.isFinite(Number(dossier.financial.acceptedWorkAmount))
+      ? Number(dossier.financial.acceptedWorkAmount)
+      : recomputedTech.computedAcceptedAmount;
+
   const snapshot: ReviewDossierLedgerTransfer = {
     transferId,
     revision: dossier.revision,
@@ -1624,6 +1762,7 @@ export function finalizeReviewDossier(
     expenseDocsAmount: Number(dossier.financial.expenseDocsAmount) || 0,
     reportedWorkAmount: Number(dossier.financial.reportedWorkAmount) || 0,
     reviewedWorkAmount: Number(dossier.financial.reviewedWorkAmount) || 0,
+    acceptedWorkAmount: resolvedAcceptedWorkAmount,
     submittedStatementAmount: Number(dossier.financial.submittedStatementAmount) || 0,
     approvedStatementAmount: Number(dossier.financial.approvedStatementAmount) || 0,
     confirmedPaidAmount: Number(dossier.financial.confirmedPaidAmount) || 0,
@@ -1640,19 +1779,21 @@ export function finalizeReviewDossier(
     toStage: 7,
     fromStatus: dossier.status,
     toStatus: 'نهایی‌شده',
-    summary: `اطلاعات پرونده ${dossier.caseNumber} با شناسه انتقال ${transferId} در دفتر کل ثبت شد (پرداخت قطعی: ${formatRialFaSigned(snapshot.confirmedPaidAmount)}).`,
+    summary: `اطلاعات پرونده ${dossier.caseNumber} با شناسه انتقال ${transferId} در دفتر کل ثبت شد (کارکرد قابل‌قبول: ${formatRialFaSigned(resolvedAcceptedWorkAmount)} · پرداخت قطعی: ${formatRialFaSigned(snapshot.confirmedPaidAmount)}).`,
     isAmendment: Boolean(dossier.isAmendmentOpen),
   };
 
   return {
     ok: true,
     alreadyFinalized: false,
+    warnings: check.warnings,
     dossier: {
       ...dossier,
       currentStage: 7,
       status: 'نهایی‌شده',
       isAmendmentOpen: false,
       ledgerTransfer: snapshot,
+      previousTransfers: preservedPreviousTransfers.length > 0 ? preservedPreviousTransfers : dossier.previousTransfers,
       history: [entry, ...dossier.history],
       updatedAt: now,
     },
@@ -1768,6 +1909,7 @@ export function computeProjectReviewLedgerRows(
       expenseDocsAmount: tx.expenseDocsAmount,
       reportedWorkAmount: tx.reportedWorkAmount,
       reviewedWorkAmount: tx.reviewedWorkAmount,
+      acceptedWorkAmount: tx.acceptedWorkAmount ?? 0,
       submittedStatementAmount: tx.submittedStatementAmount,
       approvedStatementAmount: tx.approvedStatementAmount,
       confirmedPaidAmount: tx.confirmedPaidAmount,
@@ -1822,6 +1964,7 @@ export function computeProjectReviewLedgerRows(
   let totalExpenseDocsAmount = 0;
   let totalReportedWorkAmount = 0;
   let totalReviewedWorkAmount = 0;
+  let totalAcceptedWorkAmount = 0;
   let totalSubmittedStatementAmount = 0;
   let totalApprovedStatementAmount = 0;
   let totalConfirmedPaidAmount = 0;
@@ -1835,6 +1978,7 @@ export function computeProjectReviewLedgerRows(
     totalExpenseDocsAmount += row.expenseDocsAmount;
     totalReportedWorkAmount += row.reportedWorkAmount;
     totalReviewedWorkAmount += row.reviewedWorkAmount;
+    totalAcceptedWorkAmount += row.acceptedWorkAmount;
     totalSubmittedStatementAmount += row.submittedStatementAmount;
     totalApprovedStatementAmount += row.approvedStatementAmount;
     totalConfirmedPaidAmount += row.confirmedPaidAmount;
@@ -1861,11 +2005,200 @@ export function computeProjectReviewLedgerRows(
     totalExpenseDocsAmount,
     totalReportedWorkAmount,
     totalReviewedWorkAmount,
+    totalAcceptedWorkAmount,
     totalSubmittedStatementAmount,
     totalApprovedStatementAmount,
     totalConfirmedPaidAmount,
     quantityByUnit: Array.from(unitMap.values()),
   };
+}
+
+/**
+ * Pure formula-derived Work Order progress.
+ * - Numerator: ONLY execution reports with `status === 'تأیید فنی'`.
+ * - Draft ('ثبت اولیه گزارش اجرا'), pending ('در انتظار بررسی'), returned, and rejected NEVER count.
+ * - Capped at 100%; any excess is exposed separately in `overageQuantity`.
+ * - Returns `percentCapped: null` and `'غیرقابل محاسبه مقداری'` when initialQuantity <= 0 or unit is missing.
+ * - Legacy manual `wo.executionProgress` is strictly ignored.
+ */
+export function computeWorkOrderApprovedProgress(
+  wo: CostControlWorkOrder,
+  executionReports: WorkOrderExecutionReport[] = []
+): WorkOrderApprovedProgress {
+  const initialQuantity = safeFiniteNumber(wo.quantity);
+  const unit = String(wo.unit || '').trim();
+  const reports = executionReports.filter(
+    (r) => r && r.workOrderId === wo.id && r.projectId === wo.projectId
+  );
+
+  let approvedQuantity = 0;
+  let pendingQuantity = 0;
+  let draftQuantity = 0;
+  let returnedQuantity = 0;
+  let rejectedQuantity = 0;
+  let approvedReportsCount = 0;
+  let pendingReportsCount = 0;
+  let draftReportsCount = 0;
+
+  for (const r of reports) {
+    const qty = safeFiniteNumber(r.quantity);
+    if (r.status === 'تأیید فنی') {
+      approvedQuantity += qty;
+      approvedReportsCount++;
+    } else if (r.status === 'برگشت برای اصلاح') {
+      returnedQuantity += qty;
+    } else if (r.status === 'ردشده') {
+      rejectedQuantity += qty;
+    } else if (r.status === 'ثبت اولیه گزارش اجرا') {
+      draftQuantity += qty;
+      draftReportsCount++;
+    } else {
+      pendingQuantity += qty;
+      pendingReportsCount++;
+    }
+  }
+
+  const recordedQuantity = approvedQuantity + pendingQuantity + draftQuantity;
+  const remainingQuantity = initialQuantity - approvedQuantity;
+  const overageQuantity =
+    initialQuantity > 0 && approvedQuantity > initialQuantity
+      ? approvedQuantity - initialQuantity
+      : 0;
+
+  if (initialQuantity <= 0 || !unit) {
+    return {
+      initialQuantity,
+      unit,
+      approvedQuantity,
+      pendingQuantity,
+      draftQuantity,
+      returnedQuantity,
+      rejectedQuantity,
+      recordedQuantity,
+      remainingQuantity,
+      overageQuantity,
+      percentCapped: null,
+      rawPercent: null,
+      isCalculable: false,
+      statusLabel: 'غیرقابل محاسبه مقداری',
+      approvedReportsCount,
+      pendingReportsCount,
+      draftReportsCount,
+    };
+  }
+
+  const rawPercent = (approvedQuantity / initialQuantity) * 100;
+  const percentCapped = Math.max(0, Math.min(100, rawPercent));
+  const statusLabel =
+    overageQuantity > 0
+      ? `تکمیل + مازاد (${toPersianDigits(overageQuantity.toLocaleString('fa-IR'))} ${unit})`
+      : approvedQuantity <= 0
+        ? '۰٪ (بدون کارکرد تأییدشده فنی)'
+        : `${formatPercentFa(percentCapped, 1)}`;
+
+  return {
+    initialQuantity,
+    unit,
+    approvedQuantity,
+    pendingQuantity,
+    draftQuantity,
+    returnedQuantity,
+    rejectedQuantity,
+    recordedQuantity,
+    remainingQuantity,
+    overageQuantity,
+    percentCapped,
+    rawPercent,
+    isCalculable: true,
+    statusLabel,
+    approvedReportsCount,
+    pendingReportsCount,
+    draftReportsCount,
+  };
+}
+
+/**
+ * Reconciles a Work Order Review Dossier's financial figures against linked real
+ * ProgressStatements and PaymentRecords computed by the authoritative Financial Engine
+ * (`src/utils/financialLedger.ts`). Read-only: NEVER overwrites either source.
+ */
+export function computeReviewDossierFinancialDiscrepancies(
+  dossier: WorkOrderReviewDossier,
+  projectStatements: ProgressStatement[] = [],
+  projectPayments: PaymentRecord[] = []
+): ReviewDossierFinancialDiscrepancy[] {
+  const linkedIds = new Set<string>(dossier.linkedStatementIds ?? []);
+  for (const doc of dossier.documents ?? []) {
+    if (doc.sourceRefType === 'progress-statement' && doc.sourceRefId) {
+      linkedIds.add(doc.sourceRefId);
+    }
+  }
+  if (linkedIds.size === 0) return [];
+
+  const linkedStatements = projectStatements.filter(
+    (st) => st.projectId === dossier.projectId && linkedIds.has(st.id)
+  );
+  if (linkedStatements.length === 0) return [];
+
+  let ledgerSubmitted = 0;
+  let ledgerApproved = 0;
+  let ledgerConfirmedPaid = 0;
+
+  for (const st of linkedStatements) {
+    const entry = calculateStatementLedger(st, projectPayments);
+    if (st.status !== 'متوقف') {
+      ledgerSubmitted += Math.max(0, entry.netPayableAmount);
+    }
+    if (entry.isApprovedPayable) {
+      ledgerApproved += Math.max(0, entry.netPayableAmount);
+    }
+    ledgerConfirmedPaid += Math.max(0, entry.confirmedPaidAmount);
+  }
+
+  const discrepancies: ReviewDossierFinancialDiscrepancy[] = [];
+  const matchedIds = linkedStatements.map((s) => s.id);
+  const comparisons: Array<{
+    field: ReviewDossierFinancialDiscrepancy['field'];
+    label: string;
+    dossierAmount: number;
+    ledgerAmount: number;
+  }> = [
+    {
+      field: 'submittedStatementAmount',
+      label: 'صورت‌وضعیت ارائه‌شده (خالص قابل پرداخت)',
+      dossierAmount: Number(dossier.financial.submittedStatementAmount) || 0,
+      ledgerAmount: ledgerSubmitted,
+    },
+    {
+      field: 'approvedStatementAmount',
+      label: 'صورت‌وضعیت تأییدشده',
+      dossierAmount: Number(dossier.financial.approvedStatementAmount) || 0,
+      ledgerAmount: ledgerApproved,
+    },
+    {
+      field: 'confirmedPaidAmount',
+      label: 'پرداخت قطعی با سند معتبر',
+      dossierAmount: Number(dossier.financial.confirmedPaidAmount) || 0,
+      ledgerAmount: ledgerConfirmedPaid,
+    },
+  ];
+
+  for (const c of comparisons) {
+    const diff = c.dossierAmount - c.ledgerAmount;
+    if (Math.abs(diff) >= 1) {
+      discrepancies.push({
+        field: c.field,
+        label: c.label,
+        dossierAmount: c.dossierAmount,
+        ledgerAmount: c.ledgerAmount,
+        difference: diff,
+        linkedStatementIds: matchedIds,
+        message: `مغایرت در «${c.label}»: مقدار پرونده رسیدگی (${formatRialFaSigned(c.dossierAmount)}) با دفتر مالی اصلی (${formatRialFaSigned(c.ledgerAmount)}) به اندازه ${formatRialFaSigned(Math.abs(diff))} اختلاف دارد. هیچ‌کدام به‌صورت خودکار بازنویسی نشده‌اند.`,
+      });
+    }
+  }
+
+  return discrepancies;
 }
 
 

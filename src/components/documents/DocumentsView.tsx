@@ -40,6 +40,11 @@ import {
 import { generateSystemDocumentNumber } from '../../utils/systemDocNumber';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import {
+  confirmBatch,
+  isConfirmCancelledError,
+  runWithConfirmBypass,
+} from '../../utils/globalConfirm';
 import { SectionReportExportBar } from '../layout/SectionReportExportBar';
 import { FormBuilderView } from './FormBuilderView';
 import { HelpSectionId } from '../help/helpContent';
@@ -939,11 +944,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
         message={`آیا از حذف سند «${deletingDoc?.subject ?? ''}» اطمینان دارید؟`}
         confirmLabel="حذف سند"
         danger
+        requireAcknowledge
         onCancel={() => setDeletingDoc(null)}
         onConfirm={async () => {
           if (deletingDoc) {
             const deletedId = deletingDoc.id;
-            await store.deleteDocument(deletingDoc);
+            await runWithConfirmBypass(() => store.deleteDocument(deletingDoc));
             setDeletingDoc(null);
             if (viewingDocId === deletedId) {
               setViewingDocId(null);
@@ -1136,22 +1142,38 @@ const DocumentEditorWindow: React.FC<{
   );
 
   const handleFileAdd = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    const addedIds: string[] = [];
-    for (const file of Array.from(files)) {
-      const rec = await store.addAttachment(file, {
-        documentId: docId,
-        projectId: projectId || undefined,
-        documentType: category,
-        documentNumber: systemDocumentNumber.trim() || documentNumber.trim() || undefined,
-        documentDate: date,
-        senderOrIssuer: senderOrReceiver.trim() || undefined,
-      });
-      addedIds.push(rec.id);
-    }
-    setAttachmentIds((prev) => Array.from(new Set([...prev, ...addedIds])));
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (files.length === 0) return;
+    try {
+      const batch = await confirmBatch(
+        {
+          kind: 'create',
+          title: 'تأیید بارگذاری پیوست سند',
+          message: `آیا بارگذاری و ثبت ${toPersianDigits(files.length)} فایل پیوست برای این سند را تأیید می‌کنید؟`,
+        },
+        async () => {
+          const addedIds: string[] = [];
+          for (const file of files) {
+            const rec = await store.addAttachment(file, {
+              documentId: docId,
+              projectId: projectId || undefined,
+              documentType: category,
+              documentNumber: systemDocumentNumber.trim() || documentNumber.trim() || undefined,
+              documentDate: date,
+              senderOrIssuer: senderOrReceiver.trim() || undefined,
+            });
+            addedIds.push(rec.id);
+          }
+          return addedIds;
+        }
+      );
+      if (batch.confirmed && batch.value.length > 0) {
+        setAttachmentIds((prev) => Array.from(new Set([...prev, ...batch.value])));
+      }
+    } catch (err) {
+      if (!isConfirmCancelledError(err)) throw err;
+    }
   };
 
   const handleRemoveAttachment = async (att: AttachmentRecord) => {

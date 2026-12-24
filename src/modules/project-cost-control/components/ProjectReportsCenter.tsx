@@ -35,6 +35,9 @@ import {
 import {
   computeManagementInsights,
   computeProjectCostControlSummary,
+  computeProjectExecutionSummary,
+  computeProjectReviewLedgerRows,
+  computeWorkOrderApprovedProgress,
   formatNumberFaSigned,
   formatPercentFa,
   formatRialFaSigned,
@@ -72,6 +75,7 @@ interface ProjectReportsCenterProps {
   projectDocs: DocumentItem[];
   relations: ProjectRelation[];
   letterhead: LetterheadConfig;
+  primaryOnly?: boolean;
 }
 
 const FORMAT_OPTIONS: Array<{
@@ -136,6 +140,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   projectDocs,
   relations,
   letterhead,
+  primaryOnly = false,
 }) => {
   const [selectedScope, setSelectedScope] = useState<CostControlExportScope | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -187,6 +192,56 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
         projectEvents
       ),
     [externalFinancialLedger, project, budget, projectStatements, projectPayments, projectEvents]
+  );
+
+  const executionSummary = useMemo(
+    () =>
+      computeProjectExecutionSummary(
+        project.id,
+        ledger.items,
+        ledger.workOrders,
+        ledger.executionReports ?? []
+      ),
+    [project.id, ledger.items, ledger.workOrders, ledger.executionReports]
+  );
+
+  const reviewLedgerSummary = useMemo(
+    () =>
+      computeProjectReviewLedgerRows(
+        project.id,
+        ledger.reviewDossiers ?? [],
+        { preset: 'all' }
+      ),
+    [project.id, ledger.reviewDossiers]
+  );
+
+  const woProgressMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeWorkOrderApprovedProgress>>();
+    const reports = ledger.executionReports ?? [];
+    for (const wo of summary.allComputedWorkOrders ?? []) {
+      map.set(wo.id, computeWorkOrderApprovedProgress(wo, reports));
+    }
+    return map;
+  }, [summary.allComputedWorkOrders, ledger.executionReports]);
+
+  const avgApprovedWoProgress = useMemo(() => {
+    const calculable = Array.from(woProgressMap.values()).filter(
+      (p) => p.isCalculable && p.percentCapped !== null
+    );
+    if (calculable.length === 0) return null;
+    const total = calculable.reduce((acc, p) => acc + (p.percentCapped ?? 0), 0);
+    return { avg: total / calculable.length, count: calculable.length };
+  }, [woProgressMap]);
+
+  const hasDossierWorkWithoutExecReports = useMemo(
+    () =>
+      (ledger.executionReports ?? []).filter((r) => r.projectId === project.id).length === 0 &&
+      (ledger.reviewDossiers ?? []).some(
+        (d) =>
+          d.projectId === project.id &&
+          ((d.technical?.acceptedQuantity ?? 0) > 0 || (d.technical?.reviewedQuantity ?? 0) > 0)
+      ),
+    [project.id, ledger.executionReports, ledger.reviewDossiers]
   );
 
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
@@ -349,7 +404,156 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   );
 
   const getReportCountHint = (scope: CostControlExportScope): string | null => {
+    const hasText = (v?: string | null) => Boolean(String(v ?? '').trim());
+    const hasPositiveAmount = (v?: number | null) =>
+      typeof v === 'number' && Number.isFinite(v) && v > 0;
+    const hasFiniteNonZero = (v?: number | null) =>
+      typeof v === 'number' && Number.isFinite(v) && v !== 0;
+    const isForProject = (item: { projectId?: string | null }) =>
+      !item.projectId || item.projectId === project.id;
+    const collectValidIds = <T extends { id?: string | null }>(
+      items: readonly T[] | undefined | null,
+      isValid: (item: T) => boolean
+    ): Set<string> => {
+      const seen = new Set<string>();
+      if (!Array.isArray(items)) return seen;
+      for (const item of items) {
+        if (!item) continue;
+        const id = String(item.id ?? '').trim();
+        if (!id || seen.has(id) || !isValid(item)) continue;
+        seen.add(id);
+      }
+      return seen;
+    };
+
+    const computePrimaryCounts = () => {
+      const validStageIds = collectValidIds(project.stages, (s) => hasText(s.title));
+      const validTopicIds = collectValidIds(
+        summary.activeMetrics.map((m) => m.item),
+        (item) => isForProject(item) && hasText(item.title)
+      );
+      const validWorkOrderIds = collectValidIds(
+        summary.allComputedWorkOrders ?? [],
+        (wo) => isForProject(wo) && getEffectiveWorkOrderStatus(wo) !== 'لغوشده'
+      );
+      const validActionIds = collectValidIds(
+        projectActions,
+        (a) => isForProject(a) && hasText(a.title)
+      );
+      const validDocIds = collectValidIds(
+        projectDocs,
+        (d) => isForProject(d) && hasText(d.subject)
+      );
+      const validFormIds = collectValidIds(
+        projectForms,
+        (f) => isForProject(f)
+      );
+      const validStatementIds = collectValidIds(
+        projectStatements,
+        (s) =>
+          isForProject(s) &&
+          (hasText(s.statementNumber) ||
+            hasPositiveAmount(s.currentStatementAmount) ||
+            hasPositiveAmount(s.netPayableAmount))
+      );
+      const validPaymentIds = collectValidIds(
+        projectPayments,
+        (p) =>
+          isForProject(p) &&
+          p.paymentStatus !== 'باطل‌شده' &&
+          hasPositiveAmount(p.amount)
+      );
+      // Exclude events that already mirror a counted statement or payment to avoid double-counting
+      const validEventIds = collectValidIds(
+        projectEvents,
+        (e) =>
+          isForProject(e) &&
+          e.isValid !== false &&
+          hasFiniteNonZero(e.amount) &&
+          !(e.statementId && validStatementIds.has(e.statementId)) &&
+          !(e.paymentId && validPaymentIds.has(e.paymentId))
+      );
+      const validAmendmentIds = collectValidIds(
+        project.contractAmendments ?? [],
+        (a) =>
+          hasText(a.title) ||
+          hasFiniteNonZero(a.amountChange) ||
+          hasPositiveAmount(a.timeExtensionDays)
+      );
+      const hasBudgetRecord =
+        Boolean(budget) &&
+        (!budget?.projectId || budget.projectId === project.id) &&
+        validEventIds.size === 0 &&
+        (hasPositiveAmount(budget?.approvedCredit) ||
+          hasPositiveAmount(budget?.allocatedCredit) ||
+          hasPositiveAmount(budget?.notifiedCredit) ||
+          hasPositiveAmount(budget?.fundedCredit));
+
+      const executiveCount =
+        validStageIds.size +
+        validTopicIds.size +
+        validWorkOrderIds.size +
+        validActionIds.size +
+        validDocIds.size;
+
+      const financialCount =
+        validStatementIds.size +
+        validPaymentIds.size +
+        validEventIds.size +
+        validAmendmentIds.size +
+        (hasBudgetRecord ? 1 : 0);
+
+      const dossierSectionsWithData = [
+        hasText(project.code) ||
+          hasText(project.title) ||
+          hasText(project.type) ||
+          hasText(project.location) ||
+          hasText(project.responsibleDepartment) ||
+          hasText(project.serviceScope) ||
+          hasText(project.plannedStartDate) ||
+          hasText(project.plannedEndDate) ||
+          hasText(project.description),
+        hasText(project.client) ||
+          hasText(project.contractor) ||
+          hasText(project.contractorRepName) ||
+          hasText(project.supervisorName) ||
+          hasText(project.consultantName) ||
+          hasText(project.relatedUnits),
+        hasText(project.contractNumber) ||
+          hasText(project.ceoOrderNumber) ||
+          hasPositiveAmount(project.contractAmount) ||
+          hasPositiveAmount(project.initialContractAmount) ||
+          validAmendmentIds.size > 0,
+        financialCount > 0 ||
+          hasPositiveAmount(finLedger.approvedCredit) ||
+          hasPositiveAmount(finLedger.allocatedCredit) ||
+          hasPositiveAmount(finLedger.committedAmount),
+        validStageIds.size > 0,
+        validTopicIds.size > 0,
+        validWorkOrderIds.size > 0,
+        validStatementIds.size > 0 || validFormIds.size > 0,
+        validDocIds.size > 0,
+        validActionIds.size > 0,
+      ].filter(Boolean).length;
+
+      return { executiveCount, financialCount, dossierSectionsWithData };
+    };
+
     switch (scope) {
+      case 'executive-integrated': {
+        const { executiveCount } = computePrimaryCounts();
+        return executiveCount > 0 ? `${toPersianDigits(executiveCount)} رکورد اجرایی` : null;
+      }
+      case 'financial-credits': {
+        const { financialCount } = computePrimaryCounts();
+        return financialCount > 0 ? `${toPersianDigits(financialCount)} رکورد مالی` : null;
+      }
+      case 'comprehensive-dossier': {
+        const { dossierSectionsWithData } = computePrimaryCounts();
+        return dossierSectionsWithData > 0
+          ? `${toPersianDigits(dossierSectionsWithData)} بخش دارای داده`
+          : null;
+      }
       case 'stages-schedule':
         return `${toPersianDigits(project.stages.length)} مرحله`;
       case 'topics-activities':
@@ -419,20 +623,49 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
     : null;
 
   /* ============================================================================
-   * VIEW 1: CLEAN ORDERED LIST OF 10 REPORTS (NO DIRECT DOWNLOAD BUTTONS!)
+   * VIEW 1: 3 PRIMARY REPORTS FIRST + SPECIALIZED REPORTS BELOW
    * ============================================================================ */
   if (!selectedScope || !activeMeta) {
+    const PRIMARY_ORDER: Array<{ scope: CostControlExportScope; label: string; badge: string }> = [
+      {
+        scope: 'executive-integrated',
+        label: 'گزارش عملکرد اجرایی',
+        badge: 'گزارش اصلی ۱',
+      },
+      {
+        scope: 'financial-credits',
+        label: 'گزارش مالی پروژه',
+        badge: 'گزارش اصلی ۲',
+      },
+      {
+        scope: 'comprehensive-dossier',
+        label: 'گزارش جامع پرونده پروژه',
+        badge: 'گزارش اصلی ۳',
+      },
+    ];
+    const primaryScopes = new Set<CostControlExportScope>(PRIMARY_ORDER.map((p) => p.scope));
+    const primaryReports = PRIMARY_ORDER.map((p) => ({
+      ...p,
+      meta: DOSSIER_REPORTS_CATALOG.find((r) => r.scope === p.scope),
+    })).filter((x): x is { scope: CostControlExportScope; label: string; badge: string; meta: (typeof DOSSIER_REPORTS_CATALOG)[number] } => Boolean(x.meta));
+    const secondaryReports = DOSSIER_REPORTS_CATALOG.filter((r) => !primaryScopes.has(r.scope));
+
     return (
-      <div className="space-y-4">
+      <div className="space-y-5">
         <div className="border-b border-[#E8E5DE] pb-3.5">
-          <h3 className="text-base font-bold text-[#1F2933]">مرکز گزارش‌های پرونده پروژه</h3>
+          <h3 className="text-base font-bold text-[#1F2933]">
+            {primaryOnly ? 'گزارش‌ها و خروجی پرونده پروژه' : 'مرکز گزارش‌های پرونده پروژه'}
+          </h3>
           <p className="mt-1 text-xs text-[#64707D]">
-            ابتدا گزارش موردنظر را انتخاب کرده و محتوای کامل آن را داخل نرم‌افزار بررسی کنید؛ سپس در صورت نیاز از انتهای همان گزارش خروجی Word، Excel یا PDF دریافت نمایید.
+            {primaryOnly
+              ? 'یکی از ۳ گزارش اصلی پرونده را انتخاب کرده و محتوای کامل آن را داخل نرم‌افزار بررسی کنید؛ سپس در صورت نیاز از همان صفحه خروجی Word، Excel یا PDF دریافت نمایید. مقادیر خالی به‌صورت «ثبت‌نشده» نمایش داده می‌شوند.'
+              : 'ابتدا یکی از ۳ گزارش اصلی (یا گزارش‌های تخصصی پایین صفحه) را انتخاب کرده و محتوای کامل آن را داخل نرم‌افزار بررسی کنید؛ سپس در صورت نیاز از همان صفحه خروجی Word، Excel یا PDF دریافت نمایید. مقادیر خالی به‌صورت «ثبت‌نشده» نمایش داده می‌شوند.'}
           </p>
         </div>
 
-        <div className="divide-y divide-[#ECE7DD] overflow-hidden rounded-xl border border-[#E3DDD1] bg-[#FFFFFF]">
-          {DOSSIER_REPORTS_CATALOG.map((item, idx) => {
+        {/* 3 Primary Highlighted Reports */}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {primaryReports.map((item) => {
             const countHint = getReportCountHint(item.scope);
             return (
               <button
@@ -443,32 +676,71 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   setFeedback(null);
                   setExportMenuOpen(false);
                 }}
-                className="flex w-full items-center justify-between gap-4 px-4 py-3.5 text-right transition-colors hover:bg-[#FAF8F3] cursor-pointer"
+                className="flex flex-col items-start justify-between gap-3 rounded-xl border border-[#CAD6E6] bg-[#F4F7FB] p-4 text-right transition-colors hover:bg-[#E8EFF8] cursor-pointer"
               >
-                <div className="flex min-w-0 items-start gap-3">
-                  <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#D7D2C6] bg-[#F6F2EA] text-xs font-bold tabular-nums text-[#243B5A]">
-                    {toPersianDigits(idx + 1)}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-[#1D3250]">{item.title}</span>
-                      {countHint && (
-                        <span className="rounded border border-[#E3DDD1] bg-[#FBF9F5] px-2 py-0.5 text-[11px] tabular-nums text-[#526071]">
-                          {countHint}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-xs leading-5 text-[#64707D]">{item.desc}</p>
+                <div className="w-full space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded bg-[#243B5A] px-2 py-0.5 text-[10px] font-bold text-white">
+                      {item.badge}
+                    </span>
+                    <span className="rounded border border-[#D7D2C6] bg-white px-2 py-0.5 text-[10.5px] tabular-nums text-[#526071]">
+                      {countHint || 'ثبت‌نشده'}
+                    </span>
                   </div>
+                  <div className="text-sm font-bold text-[#1D3250]">{item.label}</div>
+                  <p className="text-xs leading-5 text-[#526071]">{item.meta.desc}</p>
                 </div>
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] px-3 py-1.5 text-xs font-semibold text-[#1D3250]">
-                  <span className="hidden sm:inline">مشاهده گزارش</span>
+                <span className="inline-flex items-center gap-1 rounded-lg bg-[#243B5A] px-3 py-1.5 text-xs font-semibold text-white">
+                  <span>مشاهده و بررسی گزارش</span>
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </span>
               </button>
             );
           })}
         </div>
+
+        {/* Remaining Specialized Reports (hidden in focused primaryOnly window) */}
+        {!primaryOnly && (
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold text-[#526071]">گزارش‌های تخصصی تکمیلی</h4>
+            <div className="divide-y divide-[#ECE7DD] overflow-hidden rounded-xl border border-[#E3DDD1] bg-[#FFFFFF]">
+              {secondaryReports.map((item, idx) => {
+                const countHint = getReportCountHint(item.scope);
+                return (
+                  <button
+                    key={item.scope}
+                    type="button"
+                    onClick={() => {
+                      setSelectedScope(item.scope);
+                      setFeedback(null);
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-right transition-colors hover:bg-[#FAF8F3] cursor-pointer"
+                  >
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#D7D2C6] bg-[#F6F2EA] text-[11px] font-bold tabular-nums text-[#243B5A]">
+                        {toPersianDigits(idx + 1)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-[#1D3250]">{item.title}</span>
+                          <span className="rounded border border-[#E3DDD1] bg-[#FBF9F5] px-2 py-0.5 text-[10.5px] tabular-nums text-[#526071]">
+                            {countHint || 'ثبت‌نشده'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11.5px] leading-5 text-[#64707D]">{item.desc}</p>
+                      </div>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] px-2.5 py-1 text-[11px] font-semibold text-[#1D3250]">
+                      <span className="hidden sm:inline">مشاهده</span>
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -757,6 +1029,35 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   </div>
                 </div>
               )}
+              {reviewLedgerSummary.totalRows > 0 && (
+                <div className="rounded-lg border border-[#CAD6E6] bg-[#F4F7FB] p-3 text-xs space-y-2">
+                  <div className="font-bold text-[#1D3250]">
+                    خلاصه دفتر کل رسیدگی دستورکارها ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده یکتا — مستقل از دفتر مالی اصلی و بدون دوباره‌شماری)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 tabular-nums">
+                    <div>
+                      <span className="block text-[10.5px] text-[#526071]">اسناد هزینه</span>
+                      <span className="font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10.5px] text-[#526071]">کارکرد بررسی‌شده</span>
+                      <span className="font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10.5px] text-[#1E4D38]">کارکرد قابل‌قبول</span>
+                      <span className="font-bold text-[#1E4D38]">{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10.5px] text-[#526071]">صورت‌وضعیت تأییدشده</span>
+                      <span className="font-bold text-[#1D3250]">{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10.5px] text-[#526071]">پرداخت قطعی</span>
+                      <span className="font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
             </section>
 
             {/* 5. Execution Stages (dynamic from real project.stages, exact 6 columns!) */}
@@ -876,12 +1177,14 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                         <th className="px-3 py-2 font-semibold">موضوعات مرتبط</th>
                         <th className="px-3 py-2 font-semibold">عنوان / مناسبت</th>
                         <th className="px-3 py-2 font-semibold">مبلغ کل</th>
+                        <th className="px-3 py-2 font-semibold">پیشرفت تأییدشده فنی</th>
                         <th className="px-3 py-2 font-semibold">وضعیت</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#ECE7DD]">
                       {uniqueWos.map((wo) => {
                         const tIds = getEffectiveWorkOrderItemIds(wo);
+                        const prog = woProgressMap.get(wo.id);
                         return (
                           <tr key={wo.id}>
                             <td className="px-3 py-2 font-medium tabular-nums text-[#1F2933]">
@@ -897,6 +1200,9 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                             </td>
                             <td className="px-3 py-2">{wo.title || wo.occasion || '—'}</td>
                             <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(wo.totalCost)}</td>
+                            <td className="px-3 py-2 tabular-nums text-[#1D3250]">
+                              {prog ? prog.statusLabel : 'غیرقابل محاسبه مقداری'}
+                            </td>
                             <td className="px-3 py-2">{getEffectiveWorkOrderStatus(wo)}</td>
                           </tr>
                         );
@@ -1080,6 +1386,36 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 </div>
               </div>
             </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs tabular-nums">
+              <div className="rounded-lg border border-[#CAD6E6] bg-[#F4F7FB] p-3">
+                <div className="text-[11px] text-[#526071]">کارکرد واقعی ثبت‌شده (گزارش اجرا)</div>
+                <div className="mt-1 font-bold text-[#1D3250]">
+                  {formatRialFaSigned(executionSummary.totalRecordedAmount)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-3">
+                <div className="text-[11px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
+                <div className="mt-1 font-bold text-[#1E4D38]">
+                  {formatRialFaSigned(executionSummary.totalApprovedAmount)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
+                <div className="text-[11px] text-[#64707D]">میانگین پیشرفت تأییدشده دستورکارها</div>
+                <div className="mt-1 font-bold text-[#1D3250]">
+                  {avgApprovedWoProgress
+                    ? `${formatPercentFa(avgApprovedWoProgress.avg, 1)} (${toPersianDigits(avgApprovedWoProgress.count)} دستورکار)`
+                    : 'غیرقابل محاسبه'}
+                </div>
+              </div>
+            </div>
+            {hasDossierWorkWithoutExecReports && (
+              <div className="flex items-start gap-2 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] p-2.5 text-xs text-[#785616]">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  در پرونده‌های رسیدگی کارکرد کمی ثبت شده است، اما هنوز هیچ «گزارش انجام کار» تأیید فنی‌شده‌ای برای این پروژه ثبت نشده؛ بنابراین کارکرد تأییدشده فنی و پیشرفت دستورکارها از اسناد هزینه یا مقادیر دستی پرونده رسیدگی محاسبه نمی‌شوند.
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs tabular-nums">
                 {finCards.map((c) => (
@@ -1420,6 +1756,39 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 consumedPercent={summary.costConsumedPercent}
                 remainingPercent={summary.costRemainingPercent}
               />
+            </div>
+            <div className="rounded-lg border border-[#CAD6E6] bg-[#F4F7FB] p-3.5 space-y-2 text-xs">
+              <div className="font-bold text-[#1D3250]">
+                دفتر کل رسیدگی به کارکرد و هزینه دستورکارها ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده یکتا — مستقل از دفتر کل مالی اصلی و بدون دوباره‌شماری)
+              </div>
+              {reviewLedgerSummary.totalRows === 0 ? (
+                <p className="text-[#526071]">
+                  هنوز پرونده رسیدگی نهایی‌شده‌ای برای این پروژه به دفتر کل رسیدگی منتقل نشده است.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 tabular-nums">
+                  <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#526071]">اسناد هزینه</div>
+                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#526071]">کارکرد بررسی‌شده</div>
+                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
+                    <div className="text-[10.5px] text-[#1E4D38]">کارکرد قابل‌قبول</div>
+                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#1D3250]">صورت‌وضعیت تأییدشده</div>
+                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</div>
+                  </div>
+                  <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
+                    <div className="text-[10.5px] text-[#526071]">پرداخت قطعی</div>
+                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         );

@@ -46,6 +46,7 @@ import {
 } from '../../utils/format';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { runWithConfirmBypass } from '../../utils/globalConfirm';
 import { HelpSectionId } from '../help/helpContent';
 import { SectionHelpLink } from '../help/SectionHelpLink';
 import { BudgetProposalEditor } from './BudgetProposalEditor';
@@ -1967,10 +1968,11 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
         message={`آیا از حذف پیشنهاد «${deletingProposal?.title ?? ''}» اطمینان دارید؟`}
         confirmLabel="حذف"
         danger
+        requireAcknowledge
         onCancel={() => setDeletingProposal(null)}
         onConfirm={async () => {
           if (deletingProposal) {
-            await store.deleteProposal(deletingProposal);
+            await runWithConfirmBypass(() => store.deleteProposal(deletingProposal));
             setDeletingProposal(null);
           }
         }}

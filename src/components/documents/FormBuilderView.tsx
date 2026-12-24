@@ -91,6 +91,11 @@ import {
 } from '../../utils/statementCalculations';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import {
+  confirmBatch,
+  isConfirmCancelledError,
+  runWithConfirmBypass,
+} from '../../utils/globalConfirm';
 import { SignatureBlockEditor } from './SignatureBlockEditor';
 import { CumulativeStatementSheetEditor } from './CumulativeStatementSheetEditor';
 import { JalaliDateInput } from '../common/JalaliDateInput';
@@ -1105,10 +1110,11 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
         message={`آیا از حذف قالب «${deletingTemplate?.title ?? ''}» اطمینان دارید؟ فرم‌های تکمیل‌شده قبلی حفظ خواهند شد.`}
         confirmLabel="حذف قالب"
         danger
+        requireAcknowledge
         onCancel={() => setDeletingTemplate(null)}
         onConfirm={async () => {
           if (deletingTemplate) {
-            await store.deleteFormTemplate(deletingTemplate);
+            await runWithConfirmBypass(() => store.deleteFormTemplate(deletingTemplate));
             setDeletingTemplate(null);
           }
         }}
@@ -1120,10 +1126,11 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
         message={`آیا از حذف فرم «${deletingSubmission?.templateTitle ?? ''}» به شماره ${deletingSubmission?.submissionNumber ?? '—'} اطمینان دارید؟`}
         confirmLabel="حذف"
         danger
+        requireAcknowledge
         onCancel={() => setDeletingSubmission(null)}
         onConfirm={async () => {
           if (deletingSubmission) {
-            await store.deleteFormSubmission(deletingSubmission);
+            await runWithConfirmBypass(() => store.deleteFormSubmission(deletingSubmission));
             setDeletingSubmission(null);
           }
         }}
@@ -1206,7 +1213,9 @@ const TemplateEditorWindow: React.FC<{
       setOriginalFileMimeType(att.mimeType);
       setShowPdfPreview(true);
     } catch (err) {
-      setPdfUploadError(err instanceof Error ? err.message : 'بارگذاری فایل مرجع ناموفق بود.');
+      if (!isConfirmCancelledError(err)) {
+        setPdfUploadError(err instanceof Error ? err.message : 'بارگذاری فایل مرجع ناموفق بود.');
+      }
     } finally {
       e.target.value = '';
     }
@@ -2119,60 +2128,72 @@ const FormFillerWindow: React.FC<{
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const archiveDocId = `doc_fsub_${submissionId}`;
-    const finalSysCode = systemDocumentNumber.trim() || computeAutoSysCode(projectId);
-    const nextAttIds = new Set<string>(attachmentIds);
+    const batch = await confirmBatch(
+      {
+        kind: isNew ? 'create' : 'update',
+        title: isNew ? 'تأیید ثبت فرم تکمیل‌شده' : 'تأیید تغییر فرم تکمیل‌شده',
+        message: isNew
+          ? `آیا ثبت فرم «${template.title}»${pendingFiles.length > 0 ? ` همراه با ${toPersianDigits(pendingFiles.length)} فایل پیوست` : ''} را تأیید می‌کنید؟`
+          : `آیا اعمال تغییرات در فرم «${template.title}» را تأیید می‌کنید؟`,
+      },
+      async () => {
+        const archiveDocId = `doc_fsub_${submissionId}`;
+        const finalSysCode = systemDocumentNumber.trim() || computeAutoSysCode(projectId);
+        const nextAttIds = new Set<string>(attachmentIds);
 
-    for (const file of pendingFiles) {
-      const savedAtt = await store.addAttachment(file, {
-        projectId: projectId || undefined,
-        formSubmissionId: submissionId,
-        documentId: syncToArchive ? archiveDocId : undefined,
-        documentType: template.title,
-        documentNumber: finalSysCode || submissionNumber.trim() || undefined,
-        documentDate: submissionDate,
-      });
-      nextAttIds.add(savedAtt.id);
-    }
+        for (const file of pendingFiles) {
+          const savedAtt = await store.addAttachment(file, {
+            projectId: projectId || undefined,
+            formSubmissionId: submissionId,
+            documentId: syncToArchive ? archiveDocId : undefined,
+            documentType: template.title,
+            documentNumber: finalSysCode || submissionNumber.trim() || undefined,
+            documentDate: submissionDate,
+          });
+          nextAttIds.add(savedAtt.id);
+        }
 
-    const mergedAttIds = Array.from(nextAttIds);
-    setAttachmentIds(mergedAttIds);
-    setPendingFiles([]);
+        const mergedAttIds = Array.from(nextAttIds);
+        setAttachmentIds(mergedAttIds);
+        setPendingFiles([]);
 
-    const sub = buildCurrentSubmission(mergedAttIds);
-    await store.saveFormSubmission(sub, isNew);
+        const sub = buildCurrentSubmission(mergedAttIds);
+        await store.saveFormSubmission(sub, isNew);
 
-    if (syncToArchive) {
-      const existingArchiveDoc = store.documents.find((d) => d.id === archiveDocId);
-      const linkedProj = projectId ? store.projects.find((p) => p.id === projectId) : undefined;
-      const now = new Date().toISOString();
-      const archiveDoc: DocumentItem = {
-        id: archiveDocId,
-        category: inferArchiveCategoryForFormTemplate(template),
-        systemDocumentNumber: sub.systemDocumentNumber,
-        documentNumber: sub.submissionNumber,
-        date: sub.submissionDate,
-        subject: linkedProj
-          ? `${sub.templateTitle} — ${linkedProj.title}`
-          : sub.templateTitle,
-        senderOrReceiver: linkedProj?.contractor || linkedProj?.client || '',
-        projectId: sub.projectId,
-        formSubmissionId: sub.id,
-        summary: `ثبت‌شده از بخش فرم‌ساز (${template.code}) · وضعیت: ${sub.status}${
-          mergedAttIds.length > 0
-            ? ` · ${toPersianDigits(mergedAttIds.length)} فایل پیوست`
-            : ''
-        }`,
-        status: sub.status === 'تأییدشده' ? 'بایگانی‌شده' : 'جاری',
-        attachmentIds: mergedAttIds,
-        signatures: sub.signatures,
-        isSample: false,
-        createdAt: existingArchiveDoc?.createdAt ?? now,
-        updatedAt: now,
-        updatedByDevice: store.settings.deviceId,
-      };
-      await store.saveDocument(archiveDoc, !existingArchiveDoc);
-    }
+        if (syncToArchive) {
+          const existingArchiveDoc = store.documents.find((d) => d.id === archiveDocId);
+          const linkedProj = projectId ? store.projects.find((p) => p.id === projectId) : undefined;
+          const now = new Date().toISOString();
+          const archiveDoc: DocumentItem = {
+            id: archiveDocId,
+            category: inferArchiveCategoryForFormTemplate(template),
+            systemDocumentNumber: sub.systemDocumentNumber,
+            documentNumber: sub.submissionNumber,
+            date: sub.submissionDate,
+            subject: linkedProj
+              ? `${sub.templateTitle} — ${linkedProj.title}`
+              : sub.templateTitle,
+            senderOrReceiver: linkedProj?.contractor || linkedProj?.client || '',
+            projectId: sub.projectId,
+            formSubmissionId: sub.id,
+            summary: `ثبت‌شده از بخش فرم‌ساز (${template.code}) · وضعیت: ${sub.status}${
+              mergedAttIds.length > 0
+                ? ` · ${toPersianDigits(mergedAttIds.length)} فایل پیوست`
+                : ''
+            }`,
+            status: sub.status === 'تأییدشده' ? 'بایگانی‌شده' : 'جاری',
+            attachmentIds: mergedAttIds,
+            signatures: sub.signatures,
+            isSample: false,
+            createdAt: existingArchiveDoc?.createdAt ?? now,
+            updatedAt: now,
+            updatedByDevice: store.settings.deviceId,
+          };
+          await store.saveDocument(archiveDoc, !existingArchiveDoc);
+        }
+      }
+    );
+    if (!batch.confirmed) return;
 
     onSaved();
   };
@@ -3239,102 +3260,116 @@ const OfficialStatementFormWindow: React.FC<{
     try {
       const snap = buildSnapshotStatement();
       const now = new Date().toISOString();
-      const archiveDocId = `doc_fsub_${submissionId}`;
-      const finalSysCode =
-        systemDocumentNumber.trim() || computeAutoSysCode(selectedProjectId);
-      const subNumber =
-        snap.statementNumber.trim() ||
-        initialSubmission?.submissionNumber ||
-        `${template.code}-${Math.floor(10 + Math.random() * 89)}`;
-
-      const nextAttIds = new Set<string>(attachmentIds);
-      for (const file of pendingFiles) {
-        const savedAtt = await store.addAttachment(file, {
-          projectId: selectedProjectId || undefined,
-          formSubmissionId: submissionId,
-          documentId: syncToArchive ? archiveDocId : undefined,
-          documentType: template.title,
-          documentNumber: finalSysCode || subNumber,
-          documentDate: snap.receiptDate || todayIsoDate(),
-        });
-        nextAttIds.add(savedAtt.id);
-      }
-      const mergedAttIds = Array.from(nextAttIds);
-      setAttachmentIds(mergedAttIds);
-      setPendingFiles([]);
-
-      const submission: FormSubmission = {
-        id: submissionId,
-        templateId: template.id,
-        templateCode: template.code,
-        templateTitle: template.title,
-        templateVersion: initialSubmission?.templateVersion ?? template.version,
-        templateSnapshot: initialSubmission?.templateSnapshot ?? {
-          id: template.id,
-          code: template.code,
-          title: template.title,
-          version: template.version,
-          documentKind: template.documentKind,
-          specialEditorKind: 'official-statement-sheet',
-          blocks: template.blocks,
+      const batch = await confirmBatch(
+        {
+          kind: isNew ? 'create' : 'update',
+          title: isNew ? 'تأیید ثبت فرم صورت‌وضعیت' : 'تأیید تغییر فرم صورت‌وضعیت',
+          message: isNew
+            ? `آیا ثبت «${template.title}»${pendingFiles.length > 0 ? ` همراه با ${toPersianDigits(pendingFiles.length)} فایل پیوست` : ''} را تأیید می‌کنید؟`
+            : `آیا اعمال تغییرات در «${template.title}» را تأیید می‌کنید؟`,
         },
-        projectId: selectedProjectId || undefined,
-        systemDocumentNumber: finalSysCode,
-        submissionNumber: subNumber,
-        submissionDate: snap.receiptDate || todayIsoDate(),
-        values: {
-          statementDraft: snap,
-          statementNumber: snap.statementNumber,
-          projectTitle: snap.projectTitle,
-          contractorName: snap.contractorName,
-          contractOrOrderNumber: snap.contractOrOrderNumber,
-          currentStatementAmount: snap.currentStatementAmount,
-          netPayableAmount: snap.netPayableAmount,
-          budgetCode: snap.budgetCode ?? '',
-        },
-        signatures: snap.signatures ?? [],
-        attachmentIds: mergedAttIds.length > 0 ? mergedAttIds : undefined,
-        status,
-        isSample: false,
-        createdAt: initialSubmission?.createdAt ?? now,
-        updatedAt: now,
-        updatedByDevice: store.settings.deviceId,
-      };
-      await store.saveFormSubmission(submission, isNew);
+        async () => {
+          const archiveDocId = `doc_fsub_${submissionId}`;
+          const finalSysCode =
+            systemDocumentNumber.trim() || computeAutoSysCode(selectedProjectId);
+          const subNumber =
+            snap.statementNumber.trim() ||
+            initialSubmission?.submissionNumber ||
+            `${template.code}-${Math.floor(10 + Math.random() * 89)}`;
 
-      if (syncToArchive) {
-        const existingArchiveDoc = store.documents.find((d) => d.id === archiveDocId);
-        const archiveDoc: DocumentItem = {
-          id: archiveDocId,
-          category: 'صورت‌وضعیت',
-          systemDocumentNumber: finalSysCode,
-          documentNumber: subNumber,
-          date: submission.submissionDate,
-          subject: snap.projectTitle
-            ? `${template.title} — ${snap.projectTitle}`
-            : template.title,
-          senderOrReceiver: snap.contractorName || '',
-          projectId: selectedProjectId || undefined,
-          formSubmissionId: submissionId,
-          summary: `ثبت‌شده از فرم رسمی رسیدگی به صورت‌وضعیت${
-            mergedAttIds.length > 0
-              ? ` · ${toPersianDigits(mergedAttIds.length)} فایل پیوست`
-              : ''
-          }`,
-          status: status === 'تأییدشده' ? 'بایگانی‌شده' : 'جاری',
-          attachmentIds: mergedAttIds,
-          signatures: snap.signatures ?? [],
-          isSample: false,
-          createdAt: existingArchiveDoc?.createdAt ?? now,
-          updatedAt: now,
-          updatedByDevice: store.settings.deviceId,
-        };
-        await store.saveDocument(archiveDoc, !existingArchiveDoc);
-      }
+          const nextAttIds = new Set<string>(attachmentIds);
+          for (const file of pendingFiles) {
+            const savedAtt = await store.addAttachment(file, {
+              projectId: selectedProjectId || undefined,
+              formSubmissionId: submissionId,
+              documentId: syncToArchive ? archiveDocId : undefined,
+              documentType: template.title,
+              documentNumber: finalSysCode || subNumber,
+              documentDate: snap.receiptDate || todayIsoDate(),
+            });
+            nextAttIds.add(savedAtt.id);
+          }
+          const mergedAttIds = Array.from(nextAttIds);
+          setAttachmentIds(mergedAttIds);
+          setPendingFiles([]);
+
+          const submission: FormSubmission = {
+            id: submissionId,
+            templateId: template.id,
+            templateCode: template.code,
+            templateTitle: template.title,
+            templateVersion: initialSubmission?.templateVersion ?? template.version,
+            templateSnapshot: initialSubmission?.templateSnapshot ?? {
+              id: template.id,
+              code: template.code,
+              title: template.title,
+              version: template.version,
+              documentKind: template.documentKind,
+              specialEditorKind: 'official-statement-sheet',
+              blocks: template.blocks,
+            },
+            projectId: selectedProjectId || undefined,
+            systemDocumentNumber: finalSysCode,
+            submissionNumber: subNumber,
+            submissionDate: snap.receiptDate || todayIsoDate(),
+            values: {
+              statementDraft: snap,
+              statementNumber: snap.statementNumber,
+              projectTitle: snap.projectTitle,
+              contractorName: snap.contractorName,
+              contractOrOrderNumber: snap.contractOrOrderNumber,
+              currentStatementAmount: snap.currentStatementAmount,
+              netPayableAmount: snap.netPayableAmount,
+              budgetCode: snap.budgetCode ?? '',
+            },
+            signatures: snap.signatures ?? [],
+            attachmentIds: mergedAttIds.length > 0 ? mergedAttIds : undefined,
+            status,
+            isSample: false,
+            createdAt: initialSubmission?.createdAt ?? now,
+            updatedAt: now,
+            updatedByDevice: store.settings.deviceId,
+          };
+          await store.saveFormSubmission(submission, isNew);
+
+          if (syncToArchive) {
+            const existingArchiveDoc = store.documents.find((d) => d.id === archiveDocId);
+            const archiveDoc: DocumentItem = {
+              id: archiveDocId,
+              category: 'صورت‌وضعیت',
+              systemDocumentNumber: finalSysCode,
+              documentNumber: subNumber,
+              date: submission.submissionDate,
+              subject: snap.projectTitle
+                ? `${template.title} — ${snap.projectTitle}`
+                : template.title,
+              senderOrReceiver: snap.contractorName || '',
+              projectId: selectedProjectId || undefined,
+              formSubmissionId: submissionId,
+              summary: `ثبت‌شده از فرم رسمی رسیدگی به صورت‌وضعیت${
+                mergedAttIds.length > 0
+                  ? ` · ${toPersianDigits(mergedAttIds.length)} فایل پیوست`
+                  : ''
+              }`,
+              status: status === 'تأییدشده' ? 'بایگانی‌شده' : 'جاری',
+              attachmentIds: mergedAttIds,
+              signatures: snap.signatures ?? [],
+              isSample: false,
+              createdAt: existingArchiveDoc?.createdAt ?? now,
+              updatedAt: now,
+              updatedByDevice: store.settings.deviceId,
+            };
+            await store.saveDocument(archiveDoc, !existingArchiveDoc);
+          }
+        }
+      );
+      if (!batch.confirmed) return;
 
       onSaved();
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'ذخیره فرم ناموفق بود.');
+      if (!isConfirmCancelledError(err)) {
+        setExportError(err instanceof Error ? err.message : 'ذخیره فرم ناموفق بود.');
+      }
     } finally {
       setSaving(false);
     }
@@ -3796,104 +3831,118 @@ const CumulativeStatementFormWindow: React.FC<{
     try {
       const now = new Date().toISOString();
       const archiveDocId = `doc_fsub_${submissionId}`;
-      const finalSysCode =
-        systemDocumentNumber.trim() || computeAutoSysCode(selectedProjectId);
-      const subNumber =
-        draft.letterNumber.trim() ||
-        initialSubmission?.submissionNumber ||
-        `${template.code}-${Math.floor(10 + Math.random() * 89)}`;
-      const totalAmount = computeCumulativeStatementTotal(draft);
-
-      const nextAttIds = new Set<string>(attachmentIds);
-      for (const file of pendingFiles) {
-        const savedAtt = await store.addAttachment(file, {
-          projectId: selectedProjectId || undefined,
-          formSubmissionId: submissionId,
-          documentId: syncToArchive ? archiveDocId : undefined,
-          documentType: template.title,
-          documentNumber: finalSysCode || subNumber,
-          documentDate: draft.letterDate || todayIsoDate(),
-        });
-        nextAttIds.add(savedAtt.id);
-      }
-      const mergedAttIds = Array.from(nextAttIds);
-      setAttachmentIds(mergedAttIds);
-      setPendingFiles([]);
-
-      const submission: FormSubmission = {
-        id: submissionId,
-        templateId: template.id,
-        templateCode: template.code,
-        templateTitle: template.title,
-        templateVersion: initialSubmission?.templateVersion ?? template.version,
-        templateSnapshot: initialSubmission?.templateSnapshot ?? {
-          id: template.id,
-          code: template.code,
-          title: template.title,
-          version: template.version,
-          documentKind: template.documentKind,
-          specialEditorKind: 'cumulative-statement-sheet',
-          blocks: template.blocks,
+      const batch = await confirmBatch(
+        {
+          kind: isNew ? 'create' : 'update',
+          title: isNew ? 'تأیید ثبت صورت‌وضعیت تجمیعی' : 'تأیید تغییر صورت‌وضعیت تجمیعی',
+          message: isNew
+            ? `آیا ثبت «${template.title}»${pendingFiles.length > 0 ? ` همراه با ${toPersianDigits(pendingFiles.length)} فایل پیوست` : ''} را تأیید می‌کنید؟`
+            : `آیا اعمال تغییرات در «${template.title}» را تأیید می‌کنید؟`,
         },
-        projectId: selectedProjectId || undefined,
-        systemDocumentNumber: finalSysCode,
-        submissionNumber: subNumber,
-        submissionDate: draft.letterDate || todayIsoDate(),
-        values: {
-          cumulativeDraft: draft,
-          letterNumber: draft.letterNumber,
-          subjectProjectName: draft.subjectProjectName || draft.contractTopic,
-          executorName: draft.executorName || draft.subjectExecutor,
-          contractNumber: draft.contractNumber,
-          orderLetterNumber: draft.orderLetterNumber,
-          totalAmount,
-        },
-        signatures: [],
-        attachmentIds: mergedAttIds.length > 0 ? mergedAttIds : undefined,
-        status,
-        isSample: false,
-        createdAt: initialSubmission?.createdAt ?? now,
-        updatedAt: now,
-        updatedByDevice: store.settings.deviceId,
-      };
-      await store.saveFormSubmission(submission, isNew);
+        async () => {
+          const finalSysCode =
+            systemDocumentNumber.trim() || computeAutoSysCode(selectedProjectId);
+          const subNumber =
+            draft.letterNumber.trim() ||
+            initialSubmission?.submissionNumber ||
+            `${template.code}-${Math.floor(10 + Math.random() * 89)}`;
+          const totalAmount = computeCumulativeStatementTotal(draft);
 
-      if (syncToArchive) {
-        const existingArchiveDoc = store.documents.find((d) => d.id === archiveDocId);
-        const projectTitleLabel = draft.subjectProjectName || draft.contractTopic;
-        const archiveDoc: DocumentItem = {
-          id: archiveDocId,
-          category: 'صورت‌وضعیت',
-          systemDocumentNumber: finalSysCode,
-          documentNumber: subNumber,
-          date: submission.submissionDate,
-          subject: projectTitleLabel
-            ? `${template.title} — ${projectTitleLabel}`
-            : template.title,
-          senderOrReceiver: draft.executorName || draft.subjectExecutor || '',
-          projectId: selectedProjectId || undefined,
-          formSubmissionId: submissionId,
-          summary: `ثبت‌شده از فرم رسمی صورت وضعیت تجمیعی${
-            totalAmount > 0 ? ` · جمع کل: ${formatAmount(totalAmount)} ریال` : ''
-          }${
-            mergedAttIds.length > 0
-              ? ` · ${toPersianDigits(mergedAttIds.length)} فایل پیوست`
-              : ''
-          }`,
-          status: status === 'تأییدشده' ? 'بایگانی‌شده' : 'جاری',
-          attachmentIds: mergedAttIds,
-          signatures: [],
-          isSample: false,
-          createdAt: existingArchiveDoc?.createdAt ?? now,
-          updatedAt: now,
-          updatedByDevice: store.settings.deviceId,
-        };
-        await store.saveDocument(archiveDoc, !existingArchiveDoc);
-      }
+          const nextAttIds = new Set<string>(attachmentIds);
+          for (const file of pendingFiles) {
+            const savedAtt = await store.addAttachment(file, {
+              projectId: selectedProjectId || undefined,
+              formSubmissionId: submissionId,
+              documentId: syncToArchive ? archiveDocId : undefined,
+              documentType: template.title,
+              documentNumber: finalSysCode || subNumber,
+              documentDate: draft.letterDate || todayIsoDate(),
+            });
+            nextAttIds.add(savedAtt.id);
+          }
+          const mergedAttIds = Array.from(nextAttIds);
+          setAttachmentIds(mergedAttIds);
+          setPendingFiles([]);
+
+          const submission: FormSubmission = {
+            id: submissionId,
+            templateId: template.id,
+            templateCode: template.code,
+            templateTitle: template.title,
+            templateVersion: initialSubmission?.templateVersion ?? template.version,
+            templateSnapshot: initialSubmission?.templateSnapshot ?? {
+              id: template.id,
+              code: template.code,
+              title: template.title,
+              version: template.version,
+              documentKind: template.documentKind,
+              specialEditorKind: 'cumulative-statement-sheet',
+              blocks: template.blocks,
+            },
+            projectId: selectedProjectId || undefined,
+            systemDocumentNumber: finalSysCode,
+            submissionNumber: subNumber,
+            submissionDate: draft.letterDate || todayIsoDate(),
+            values: {
+              cumulativeDraft: draft,
+              letterNumber: draft.letterNumber,
+              subjectProjectName: draft.subjectProjectName || draft.contractTopic,
+              executorName: draft.executorName || draft.subjectExecutor,
+              contractNumber: draft.contractNumber,
+              orderLetterNumber: draft.orderLetterNumber,
+              totalAmount,
+            },
+            signatures: [],
+            attachmentIds: mergedAttIds.length > 0 ? mergedAttIds : undefined,
+            status,
+            isSample: false,
+            createdAt: initialSubmission?.createdAt ?? now,
+            updatedAt: now,
+            updatedByDevice: store.settings.deviceId,
+          };
+          await store.saveFormSubmission(submission, isNew);
+
+          if (syncToArchive) {
+            const existingArchiveDoc = store.documents.find((d) => d.id === archiveDocId);
+            const projectTitleLabel = draft.subjectProjectName || draft.contractTopic;
+            const archiveDoc: DocumentItem = {
+              id: archiveDocId,
+              category: 'صورت‌وضعیت',
+              systemDocumentNumber: finalSysCode,
+              documentNumber: subNumber,
+              date: submission.submissionDate,
+              subject: projectTitleLabel
+                ? `${template.title} — ${projectTitleLabel}`
+                : template.title,
+              senderOrReceiver: draft.executorName || draft.subjectExecutor || '',
+              projectId: selectedProjectId || undefined,
+              formSubmissionId: submissionId,
+              summary: `ثبت‌شده از فرم رسمی صورت وضعیت تجمیعی${
+                totalAmount > 0 ? ` · جمع کل: ${formatAmount(totalAmount)} ریال` : ''
+              }${
+                mergedAttIds.length > 0
+                  ? ` · ${toPersianDigits(mergedAttIds.length)} فایل پیوست`
+                  : ''
+              }`,
+              status: status === 'تأییدشده' ? 'بایگانی‌شده' : 'جاری',
+              attachmentIds: mergedAttIds,
+              signatures: [],
+              isSample: false,
+              createdAt: existingArchiveDoc?.createdAt ?? now,
+              updatedAt: now,
+              updatedByDevice: store.settings.deviceId,
+            };
+            await store.saveDocument(archiveDoc, !existingArchiveDoc);
+          }
+        }
+      );
+      if (!batch.confirmed) return;
 
       onSaved();
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'ذخیره فرم ناموفق بود.');
+      if (!isConfirmCancelledError(err)) {
+        setExportError(err instanceof Error ? err.message : 'ذخیره فرم ناموفق بود.');
+      }
     } finally {
       setSaving(false);
     }

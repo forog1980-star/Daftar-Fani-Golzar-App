@@ -548,6 +548,24 @@ export function formatRial(amount: number | undefined | null): string {
   return `${formatAmount(amount)} ریال`;
 }
 
+/**
+ * Display-only conversion from Rial to Toman (Toman = Rial / 10)
+ * formatted with Persian digits and 3-digit separator (`٬`).
+ * Never mutates stored Rial values.
+ */
+export function formatTomanNumericFromRial(amount: number | undefined | null): string {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num === 0) return '۰ تومان';
+  const toman = num / 10;
+  const rounded = Math.round(toman);
+  if (Math.abs(toman - rounded) < 1e-6) {
+    const absFormatted = formatGroupedNumericString(String(Math.abs(rounded)));
+    return `${rounded < 0 ? '-' : ''}${absFormatted || '۰'} تومان`;
+  }
+  const absStr = Math.abs(toman).toFixed(2).replace(/\.?0+$/, '');
+  return `${toman < 0 ? '-' : ''}${formatGroupedNumericString(absStr)} تومان`;
+}
+
 export function formatNumber(value: number | undefined | null): string {
   return new Intl.NumberFormat('fa-IR').format(Number(value || 0));
 }

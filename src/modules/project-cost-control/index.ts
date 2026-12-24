@@ -7,6 +7,8 @@ export { ProjectControlHub } from './components/ProjectControlHub';
 export { CostControlDonutChart } from './components/CostControlDonutChart';
 export { WorkOrdersRegister } from './components/WorkOrdersRegister';
 export { WorkOrderExecutionReportsPanel } from './components/WorkOrderExecutionReportsPanel';
+export { WorkOrderReviewDossierRegister } from './components/WorkOrderReviewDossierRegister';
+export { WorkOrderReviewQuickPanel } from './components/WorkOrderReviewQuickPanel';
 export { TopicsRegister } from './components/TopicsRegister';
 export {
   ProjectOverviewDashboard,

@@ -8,16 +8,25 @@ import {
   CostControlItemStatus,
   CostControlTrackingMode,
   CostControlUnitSummary,
+  ComputedProjectReviewLedgerSummary,
   CostControlWarning,
   CostControlWorkOrder,
   IntegratedFinancialBreakdown,
   ManagementInsightItem,
   ProjectCostControlLedger,
+  ProjectReviewLedgerRow,
+  ReviewDossierDocument,
+  ReviewDossierDuplicateHit,
+  ReviewDossierHistoryEntry,
+  ReviewDossierLedgerTransfer,
+  ReviewDossierStage,
+  ReviewLedgerFilter,
   WorkOrderExecutionReport,
+  WorkOrderReviewDossier,
   WorkOrderStatus,
   WorkOrderTopicAllocation,
 } from './types';
-import { toPersianDigits } from '../../utils/format';
+import { formatJalaliDate, toPersianDigits } from '../../utils/format';
 
 export const COST_CONTROL_SCHEMA_VERSION = 2;
 export const DEFAULT_FREE_FIELD_1_LABEL = 'ستون آزاد اول';
@@ -167,6 +176,7 @@ export function createEmptyCostControlLedger(projectId: string): ProjectCostCont
     items: [],
     workOrders: [],
     executionReports: [],
+    reviewDossiers: [],
     stageControls: [],
     entityLinks: [],
     updatedAt: new Date().toISOString(),
@@ -1035,4 +1045,827 @@ export function computeProjectExecutionSummary(
     byTopic,
   };
 }
+
+// ==================== WORK ORDER REVIEW DOSSIER (7-STAGE) & PROJECT LEDGER ====================
+
+function createReviewHistoryId(): string {
+  return `rdh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function normalizeDocTitleKey(raw: string | undefined): string {
+  return normalizeLetterKey(raw || '').replace(/[-_/\\.,]/g, ' ');
+}
+
+export function nextReviewDossierCaseNumber(
+  existingDossiers: WorkOrderReviewDossier[],
+  projectCode?: string
+): string {
+  let maxSeq = 0;
+  for (const d of existingDossiers) {
+    const normalized = String(d.caseNumber || '')
+      .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+      .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660));
+    const m = normalized.match(/(\d+)\s*$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  const seqStr = String(maxSeq + 1).padStart(3, '0');
+  const prefix = (projectCode || 'PRJ').replace(/\s+/g, '');
+  return `RD-${prefix}-${seqStr}`;
+}
+
+export function createNewReviewDossier(params: {
+  id: string;
+  caseNumber: string;
+  projectId: string;
+  projectTitle: string;
+  workOrder: CostControlWorkOrder;
+  itemId?: string;
+  topicTitle?: string;
+  contractOrAmendmentRef?: string;
+  contractorName?: string;
+  responsibleName?: string;
+  createdDate: string;
+  periodStart?: string;
+  periodEnd?: string;
+  periodLabel: string;
+  description: string;
+  actor?: string;
+}): WorkOrderReviewDossier {
+  const now = new Date().toISOString();
+  const unit = params.workOrder.unit || 'عدد';
+  const unitRate = Number(params.workOrder.unitCost) || 0;
+  const linkedItemIds = Array.from(
+    new Set([
+      ...(params.itemId ? [params.itemId] : []),
+      ...getEffectiveWorkOrderItemIds(params.workOrder),
+    ])
+  );
+  const linkedStageIds = Array.from(
+    new Set([
+      ...(params.workOrder.linkedStageIds ?? []),
+      ...(params.workOrder.linkedStageId ? [params.workOrder.linkedStageId] : []),
+    ])
+  );
+  const linkedDocumentIds = Array.from(
+    new Set([
+      ...(params.workOrder.linkedDocumentIds ?? []),
+      ...(params.workOrder.linkedDocumentId ? [params.workOrder.linkedDocumentId] : []),
+      ...(params.workOrder.linkedMinuteDocId ? [params.workOrder.linkedMinuteDocId] : []),
+    ])
+  );
+
+  return {
+    id: params.id,
+    caseNumber: params.caseNumber,
+    projectId: params.projectId,
+    projectTitle: params.projectTitle,
+    workOrderId: params.workOrder.id,
+    workOrderNumber:
+      params.workOrder.letterNumber || params.workOrder.internalNumber || params.workOrder.id,
+    itemId: params.itemId || params.workOrder.itemId || undefined,
+    topicTitle: params.topicTitle || undefined,
+    contractOrAmendmentRef: params.contractOrAmendmentRef || undefined,
+    contractorName: params.contractorName || params.workOrder.executorName || '',
+    responsibleName: params.responsibleName || params.workOrder.responsibleName || '',
+    createdDate: params.createdDate,
+    periodStart: params.periodStart,
+    periodEnd: params.periodEnd,
+    periodLabel: params.periodLabel,
+    description: params.description,
+    currentStage: 1,
+    status: 'پیش‌نویس',
+    documents: [],
+    linkedStageIds,
+    linkedItemIds,
+    linkedDocumentIds,
+    linkedStatementIds: [],
+    linkedExecutionReportIds: [],
+    technical: {
+      reportedQuantity: 0,
+      unit,
+      reviewedQuantity: 0,
+      acceptedQuantity: 0,
+      rejectedQuantity: 0,
+      unitRate,
+      computedReportedAmount: 0,
+      computedReviewedAmount: 0,
+      computedAcceptedAmount: 0,
+      technicalOpinion: '',
+    },
+    financial: {
+      expenseDocsAmount: 0,
+      reportedWorkAmount: 0,
+      reviewedWorkAmount: 0,
+      submittedStatementAmount: 0,
+      approvedStatementAmount: 0,
+      confirmedPaidAmount: 0,
+      technicalOfficeApproval: 'ثبت‌نشده',
+      supervisorApproval: 'ثبت‌نشده',
+      financeApproval: 'ثبت‌نشده',
+      paymentOrderStatus: 'صادرنشده',
+    },
+    finalCheck: {
+      documentsComplete: false,
+      quantitiesAndAmountsReconciled: false,
+      discrepanciesResolved: false,
+      discrepancyNotes: '',
+      finalTechnicalNote: '',
+      financialReferralStatus: 'ارجاع‌نشده',
+    },
+    history: [
+      {
+        id: createReviewHistoryId(),
+        timestamp: now,
+        actor: params.actor,
+        action: 'تشکیل پرونده',
+        toStage: 1,
+        toStatus: 'پیش‌نویس',
+        summary: `پرونده ${params.caseNumber} برای دستورکار ${params.workOrder.letterNumber || params.workOrder.internalNumber || ''} تشکیل شد.`,
+      },
+    ],
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Computes total expense documents amount strictly from unique 'فاکتور' & 'سند هزینه' documents.
+ * Never merges with execution work amounts, statements, or payments.
+ */
+export function computeReviewDossierExpenseDocsTotal(
+  documents: ReviewDossierDocument[]
+): number {
+  const seenIds = new Set<string>();
+  let total = 0;
+  for (const doc of documents) {
+    if (!doc || !doc.id || seenIds.has(doc.id)) continue;
+    seenIds.add(doc.id);
+    if (doc.kind === 'فاکتور' || doc.kind === 'سند هزینه') {
+      const amt = Number(doc.amount);
+      if (Number.isFinite(amt) && amt >= 0) total += amt;
+    }
+  }
+  return total;
+}
+
+/**
+ * Computes total reported execution documents amount strictly from unique 'گزارش انجام کار' docs.
+ */
+export function computeReviewDossierReportedDocsTotal(
+  documents: ReviewDossierDocument[]
+): { totalQuantity: number; totalAmount: number; count: number } {
+  const seenIds = new Set<string>();
+  let totalQuantity = 0;
+  let totalAmount = 0;
+  let count = 0;
+  for (const doc of documents) {
+    if (!doc || !doc.id || seenIds.has(doc.id)) continue;
+    seenIds.add(doc.id);
+    if (doc.kind === 'گزارش انجام کار') {
+      count++;
+      if (Number.isFinite(Number(doc.quantity))) totalQuantity += Number(doc.quantity);
+      if (Number.isFinite(Number(doc.amount))) totalAmount += Number(doc.amount);
+    }
+  }
+  return { totalQuantity, totalAmount, count };
+}
+
+/**
+ * Detects exact or probable duplicate documents within a review dossier.
+ * Never auto-deletes any document — returns warnings so the user decides.
+ */
+export function detectDuplicateReviewDocuments(
+  existingDocs: ReviewDossierDocument[],
+  candidate: {
+    id?: string;
+    sourceRefType?: ReviewDossierDocument['sourceRefType'];
+    sourceRefId?: string;
+    documentNumber?: string;
+    documentDate: string;
+    amount?: number;
+    title: string;
+    kind: ReviewDossierDocument['kind'];
+  }
+): ReviewDossierDuplicateHit[] {
+  const hits: ReviewDossierDuplicateHit[] = [];
+  const candNum = normalizeLetterKey(candidate.documentNumber || '');
+  const candTitle = normalizeDocTitleKey(candidate.title);
+  const candAmt =
+    candidate.amount !== undefined && Number.isFinite(Number(candidate.amount))
+      ? Number(candidate.amount)
+      : null;
+
+  for (const doc of existingDocs) {
+    if (candidate.id && doc.id === candidate.id) continue;
+
+    // 1. Exact reference duplicate (already linked record ID)
+    if (
+      candidate.sourceRefId &&
+      doc.sourceRefId &&
+      candidate.sourceRefId === doc.sourceRefId &&
+      (!candidate.sourceRefType || !doc.sourceRefType || candidate.sourceRefType === doc.sourceRefType)
+    ) {
+      hits.push({
+        candidateKey: `${candidate.sourceRefType || 'ref'}:${candidate.sourceRefId}`,
+        existingDocId: doc.id,
+        existingTitle: doc.title,
+        existingNumber: doc.documentNumber,
+        existingDate: doc.documentDate,
+        existingAmount: doc.amount,
+        reason: 'این سند با همین شناسه مرجع قبلاً به همین پرونده متصل شده است.',
+        severity: 'exact',
+      });
+      continue;
+    }
+
+    const docNum = normalizeLetterKey(doc.documentNumber || '');
+    const docAmt =
+      doc.amount !== undefined && Number.isFinite(Number(doc.amount)) ? Number(doc.amount) : null;
+
+    // 2. Same normalized document number + same kind
+    if (candNum && docNum && candNum === docNum && candidate.kind === doc.kind) {
+      hits.push({
+        candidateKey: `${candNum}:${doc.kind}`,
+        existingDocId: doc.id,
+        existingTitle: doc.title,
+        existingNumber: doc.documentNumber,
+        existingDate: doc.documentDate,
+        existingAmount: doc.amount,
+        reason: 'شماره سند و نوع مدرک با سند ثبت‌شده قبلی یکسان است.',
+        severity: doc.documentDate === candidate.documentDate ? 'exact' : 'probable',
+      });
+      continue;
+    }
+
+    // 3. Same date + same positive amount + same kind
+    if (
+      candAmt !== null &&
+      candAmt > 0 &&
+      docAmt !== null &&
+      Math.abs(candAmt - docAmt) < 0.01 &&
+      doc.documentDate === candidate.documentDate &&
+      doc.kind === candidate.kind
+    ) {
+      hits.push({
+        candidateKey: `${doc.documentDate}:${candAmt}:${doc.kind}`,
+        existingDocId: doc.id,
+        existingTitle: doc.title,
+        existingNumber: doc.documentNumber,
+        existingDate: doc.documentDate,
+        existingAmount: doc.amount,
+        reason: 'تاریخ، مبلغ و نوع مدرک با سند ثبت‌شده قبلی کاملاً مشابه است.',
+        severity: 'probable',
+      });
+      continue;
+    }
+
+    // 4. Same normalized title + same date + same kind
+    if (
+      candTitle &&
+      candTitle.length >= 6 &&
+      candTitle === normalizeDocTitleKey(doc.title) &&
+      doc.documentDate === candidate.documentDate &&
+      doc.kind === candidate.kind
+    ) {
+      hits.push({
+        candidateKey: `${candTitle}:${doc.documentDate}`,
+        existingDocId: doc.id,
+        existingTitle: doc.title,
+        existingNumber: doc.documentNumber,
+        existingDate: doc.documentDate,
+        existingAmount: doc.amount,
+        reason: 'عنوان، نوع و تاریخ مدرک مشابه سند قبلی است.',
+        severity: 'probable',
+      });
+    }
+  }
+
+  return hits;
+}
+
+/**
+ * Validates multi-topic allocations on a single review dossier document (sum <= 100% and <= totalAmount).
+ */
+export function validateReviewDocumentTopicAllocations(
+  allocations: WorkOrderTopicAllocation[] | undefined,
+  totalAmount?: number
+): { valid: boolean; error?: string; totalPercent: number; totalAllocatedAmount: number } {
+  if (!allocations || allocations.length === 0) {
+    return { valid: true, totalPercent: 0, totalAllocatedAmount: 0 };
+  }
+  const baseTotal = Number(totalAmount) || 0;
+  return validateTopicAllocations(baseTotal > 0 ? baseTotal : 0, allocations);
+}
+
+/**
+ * Recomputes derived monetary totals inside Technical Control without overwriting Financial fields.
+ */
+export function recomputeTechnicalControlAmounts(
+  tech: WorkOrderReviewDossier['technical']
+): WorkOrderReviewDossier['technical'] {
+  const rate = Number(tech.unitRate) || 0;
+  const reportedQty = Number(tech.reportedQuantity) || 0;
+  const reviewedQty = Number(tech.reviewedQuantity) || 0;
+  const acceptedQty = Number(tech.acceptedQuantity) || 0;
+  return {
+    ...tech,
+    computedReportedAmount: reportedQty * rate,
+    computedReviewedAmount: reviewedQty * rate,
+    computedAcceptedAmount: acceptedQty * rate,
+  };
+}
+
+/**
+ * Returns a dossier from any stage to an earlier stage with a mandatory reason.
+ * Preserves ALL documents, financial/technical inputs, and full audit history.
+ */
+export function returnReviewDossierToStage(
+  dossier: WorkOrderReviewDossier,
+  targetStage: ReviewDossierStage,
+  reason: string,
+  actor?: string
+): { ok: boolean; error?: string; dossier: WorkOrderReviewDossier } {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    return {
+      ok: false,
+      error: 'ثبت دلیل برگشت پرونده الزامی است.',
+      dossier,
+    };
+  }
+  if (dossier.status === 'نهایی‌شده' || dossier.status === 'بسته‌شده') {
+    return {
+      ok: false,
+      error: 'پرونده نهایی‌شده را نمی‌توان مستقیم برگشت داد؛ ابتدا اصلاحیه کنترل‌شده باز کنید.',
+      dossier,
+    };
+  }
+  if (targetStage >= dossier.currentStage) {
+    return {
+      ok: false,
+      error: 'مرحله مقصد برگشت باید پیش از مرحله فعلی پرونده باشد.',
+      dossier,
+    };
+  }
+  const now = new Date().toISOString();
+  const entry: ReviewDossierHistoryEntry = {
+    id: createReviewHistoryId(),
+    timestamp: now,
+    actor,
+    action: `برگشت از مرحله ${toPersianDigits(dossier.currentStage)} به مرحله ${toPersianDigits(targetStage)}`,
+    fromStage: dossier.currentStage,
+    toStage: targetStage,
+    fromStatus: dossier.status,
+    toStatus: 'برگشت برای اصلاح',
+    reason: cleanReason,
+    summary: cleanReason,
+  };
+  return {
+    ok: true,
+    dossier: {
+      ...dossier,
+      currentStage: targetStage,
+      status: 'برگشت برای اصلاح',
+      history: [entry, ...dossier.history],
+      updatedAt: now,
+    },
+  };
+}
+
+export interface ReviewDossierFinalizationCheck {
+  canFinalize: boolean;
+  blockers: string[];
+  checklist: Array<{
+    key: string;
+    label: string;
+    ok: boolean;
+    detail: string;
+  }>;
+}
+
+/**
+ * Evaluates whether a review dossier is eligible for explicit finalization and transfer
+ * to the Project General Ledger. Confirmed payment = 0 is ALWAYS permitted!
+ */
+export function evaluateReviewDossierFinalization(
+  dossier: WorkOrderReviewDossier
+): ReviewDossierFinalizationCheck {
+  const headerOk = Boolean(
+    dossier.projectId &&
+      dossier.workOrderId &&
+      dossier.createdDate &&
+      dossier.periodLabel.trim() &&
+      dossier.description.trim() &&
+      dossier.responsibleName.trim()
+  );
+
+  const docsOk = dossier.documents.length > 0;
+
+  let docAllocOk = true;
+  let docAllocDetail = 'همه تخصیص‌های موضوعی معتبر است (حداکثر ۱۰۰٪).';
+  for (const doc of dossier.documents) {
+    if (doc.topicAllocations && doc.topicAllocations.length > 0) {
+      const v = validateReviewDocumentTopicAllocations(doc.topicAllocations, doc.amount);
+      if (!v.valid) {
+        docAllocOk = false;
+        docAllocDetail = `سند «${doc.title}»: ${v.error}`;
+        break;
+      }
+    }
+  }
+
+  const accepted = Number(dossier.technical.acceptedQuantity) || 0;
+  const rejected = Number(dossier.technical.rejectedQuantity) || 0;
+  const reviewed = Number(dossier.technical.reviewedQuantity) || 0;
+  const qtyBalanceOk = accepted >= 0 && rejected >= 0 && reviewed >= 0 && accepted + rejected <= reviewed + 1e-6;
+  const techOk = Boolean(
+    dossier.technical.unit.trim() &&
+      dossier.technical.technicalOpinion.trim() &&
+      qtyBalanceOk
+  );
+
+  const financialOk =
+    Number(dossier.financial.expenseDocsAmount) >= 0 &&
+    Number(dossier.financial.reportedWorkAmount) >= 0 &&
+    Number(dossier.financial.reviewedWorkAmount) >= 0 &&
+    Number(dossier.financial.submittedStatementAmount) >= 0 &&
+    Number(dossier.financial.approvedStatementAmount) >= 0 &&
+    Number(dossier.financial.confirmedPaidAmount) >= 0;
+
+  const finalCheckOk = Boolean(
+    dossier.finalCheck.documentsComplete &&
+      dossier.finalCheck.quantitiesAndAmountsReconciled &&
+      dossier.finalCheck.discrepanciesResolved
+  );
+
+  const stageOk = dossier.currentStage >= 6;
+  const statusNotStopped = dossier.status !== 'متوقف';
+
+  const checklist = [
+    {
+      key: 'header',
+      label: 'تکمیل مشخصات پایه پرونده (دوره، شرح، مسئول پیگیری)',
+      ok: headerOk,
+      detail: headerOk ? 'مشخصات پایه کامل است.' : 'فیلدهای دوره رسیدگی، شرح یا مسئول پیگیری ناقص است.',
+    },
+    {
+      key: 'docs',
+      label: 'ثبت حداقل یک گزارش کار یا سند پشتیبان',
+      ok: docsOk,
+      detail: docsOk
+        ? `${toPersianDigits(dossier.documents.length)} سند/گزارش متصل شده است.`
+        : 'هیچ گزارش کار یا سند پشتیبانی به پرونده متصل نشده است.',
+    },
+    {
+      key: 'allocations',
+      label: 'اعتبار تخصیص موضوعی اسناد (حداکثر ۱۰۰٪ بدون دوباره‌شماری)',
+      ok: docAllocOk,
+      detail: docAllocDetail,
+    },
+    {
+      key: 'technical',
+      label: 'تکمیل کنترل فنی کارکرد و نظر فنی',
+      ok: techOk,
+      detail: techOk
+        ? `واحد «${dossier.technical.unit}» — قابل قبول: ${toPersianDigits(accepted)} / مردود: ${toPersianDigits(rejected)}`
+        : !qtyBalanceOk
+          ? 'جمع مقدار قابل قبول و مردود از مقدار بررسی‌شده بیشتر است.'
+          : 'واحد اندازه‌گیری یا نظر فنی مرحله ۴ تکمیل نشده است.',
+    },
+    {
+      key: 'financial',
+      label: 'اعتبار ارقام مالی تفکیک‌شده (پرداخت صفر مجاز است)',
+      ok: financialOk,
+      detail: financialOk
+        ? 'ارقام مالی معتبر و تفکیک‌شده است (مبلغ پرداخت قطعی صفر نیز مجاز است).'
+        : 'مقادیر مالی نباید منفی باشند.',
+    },
+    {
+      key: 'finalCheck',
+      label: 'تأیید چک‌لیست کنترل نهایی مرحله ۶ (تکمیل مدارک، تطبیق، رفع مغایرت)',
+      ok: finalCheckOk,
+      detail: finalCheckOk
+        ? 'کنترل نهایی تکمیل شده است.'
+        : 'هر سه گزینه کنترل نهایی مرحله ۶ باید تأیید شوند.',
+    },
+    {
+      key: 'stage',
+      label: 'قرار داشتن در مرحله ۶ یا ۷ و نبود توقف پرونده',
+      ok: stageOk && statusNotStopped,
+      detail: !statusNotStopped
+        ? 'پرونده در وضعیت «متوقف» است.'
+        : stageOk
+          ? `مرحله فعلی: ${toPersianDigits(dossier.currentStage)}`
+          : `پرونده در مرحله ${toPersianDigits(dossier.currentStage)} است؛ باید به مرحله ۶ برسد.`,
+    },
+  ];
+
+  const blockers = checklist.filter((c) => !c.ok).map((c) => c.detail);
+  return {
+    canFinalize: blockers.length === 0,
+    blockers,
+    checklist,
+  };
+}
+
+/**
+ * Explicitly finalizes a complete dossier and creates an IDEMPOTENT ledger transfer snapshot.
+ * Calling this repeatedly on an already-finalized revision NEVER duplicates or double-counts!
+ */
+export function finalizeReviewDossier(
+  dossier: WorkOrderReviewDossier,
+  actor?: string
+): {
+  ok: boolean;
+  alreadyFinalized?: boolean;
+  error?: string;
+  blockers?: string[];
+  dossier: WorkOrderReviewDossier;
+} {
+  // Idempotency guard: if already finalized on current revision and not reopened for amendment
+  if (
+    (dossier.status === 'نهایی‌شده' || dossier.status === 'بسته‌شده') &&
+    dossier.ledgerTransfer &&
+    dossier.ledgerTransfer.revision === dossier.revision &&
+    !dossier.isAmendmentOpen
+  ) {
+    return {
+      ok: true,
+      alreadyFinalized: true,
+      dossier,
+    };
+  }
+
+  const check = evaluateReviewDossierFinalization(dossier);
+  if (!check.canFinalize) {
+    return {
+      ok: false,
+      error: 'پرونده ناقص است و شرایط لازم برای نهایی‌سازی و انتقال به دفتر کل را ندارد.',
+      blockers: check.blockers,
+      dossier,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const transferId = `ledger_tx_${dossier.id}_r${dossier.revision}`;
+  const snapshot: ReviewDossierLedgerTransfer = {
+    transferId,
+    revision: dossier.revision,
+    transferredAt: now,
+    transferredBy: actor,
+    reviewedQuantity: Number(dossier.technical.reviewedQuantity) || 0,
+    acceptedQuantity: Number(dossier.technical.acceptedQuantity) || 0,
+    rejectedQuantity: Number(dossier.technical.rejectedQuantity) || 0,
+    unit: dossier.technical.unit,
+    expenseDocsAmount: Number(dossier.financial.expenseDocsAmount) || 0,
+    reportedWorkAmount: Number(dossier.financial.reportedWorkAmount) || 0,
+    reviewedWorkAmount: Number(dossier.financial.reviewedWorkAmount) || 0,
+    submittedStatementAmount: Number(dossier.financial.submittedStatementAmount) || 0,
+    approvedStatementAmount: Number(dossier.financial.approvedStatementAmount) || 0,
+    confirmedPaidAmount: Number(dossier.financial.confirmedPaidAmount) || 0,
+  };
+
+  const entry: ReviewDossierHistoryEntry = {
+    id: createReviewHistoryId(),
+    timestamp: now,
+    actor,
+    action: dossier.isAmendmentOpen
+      ? `نهایی‌سازی مجدد اصلاحیه (نسخه ${toPersianDigits(dossier.revision)})`
+      : 'نهایی‌سازی و انتقال به دفتر کل',
+    fromStage: dossier.currentStage,
+    toStage: 7,
+    fromStatus: dossier.status,
+    toStatus: 'نهایی‌شده',
+    summary: `اطلاعات پرونده ${dossier.caseNumber} با شناسه انتقال ${transferId} در دفتر کل ثبت شد (پرداخت قطعی: ${formatRialFaSigned(snapshot.confirmedPaidAmount)}).`,
+    isAmendment: Boolean(dossier.isAmendmentOpen),
+  };
+
+  return {
+    ok: true,
+    alreadyFinalized: false,
+    dossier: {
+      ...dossier,
+      currentStage: 7,
+      status: 'نهایی‌شده',
+      isAmendmentOpen: false,
+      ledgerTransfer: snapshot,
+      history: [entry, ...dossier.history],
+      updatedAt: now,
+    },
+  };
+}
+
+/**
+ * Opens a controlled amendment on a finalized dossier while preserving the previous ledger transfer
+ * snapshot and full audit trail (never deletes or overwrites prior history).
+ */
+export function openReviewDossierAmendment(
+  dossier: WorkOrderReviewDossier,
+  reason: string,
+  actor?: string
+): { ok: boolean; error?: string; dossier: WorkOrderReviewDossier } {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    return { ok: false, error: 'ثبت دلیل اصلاحیه پرونده نهایی‌شده الزامی است.', dossier };
+  }
+  if (dossier.status !== 'نهایی‌شده' && dossier.status !== 'بسته‌شده') {
+    return { ok: false, error: 'اصلاحیه فقط برای پرونده‌های نهایی‌شده یا بسته‌شده تعریف می‌شود.', dossier };
+  }
+  const now = new Date().toISOString();
+  const nextRevision = (dossier.revision || 1) + 1;
+  const previousTransfers = [
+    ...(dossier.ledgerTransfer ? [dossier.ledgerTransfer] : []),
+    ...(dossier.previousTransfers ?? []),
+  ];
+  const entry: ReviewDossierHistoryEntry = {
+    id: createReviewHistoryId(),
+    timestamp: now,
+    actor,
+    action: `باز کردن اصلاحیه کنترل‌شده (نسخه ${toPersianDigits(nextRevision)})`,
+    fromStage: dossier.currentStage,
+    toStage: 6,
+    fromStatus: dossier.status,
+    toStatus: 'در حال رسیدگی',
+    reason: cleanReason,
+    summary: `اصلاحیه جدید با حفظ کامل سابقه انتقال نسخه ${toPersianDigits(dossier.revision || 1)} ایجاد شد: ${cleanReason}`,
+    isAmendment: true,
+  };
+
+  return {
+    ok: true,
+    dossier: {
+      ...dossier,
+      revision: nextRevision,
+      isAmendmentOpen: true,
+      currentStage: 6,
+      status: 'در حال رسیدگی',
+      previousTransfers,
+      history: [entry, ...dossier.history],
+      updatedAt: now,
+    },
+  };
+}
+
+function getJalaliYearMonth(isoDate: string): { jy: number; jm: number } | null {
+  const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const jStr = formatJalaliDate(`${m[1]}-${m[2]}-${m[3]}`);
+  const norm = jStr
+    .replace(/[\u200c\u200d\u200e\u200f\u202a-\u202e\ufeff\s]/g, '')
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660));
+  const jm = norm.match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  if (!jm) return null;
+  return { jy: Number(jm[1]), jm: Number(jm[2]) };
+}
+
+/**
+ * Computes the Project General Ledger STRICTLY from finalized & eligible dossiers
+ * stored in the single source of truth (`ledger.reviewDossiers`).
+ * Idempotent by `dossier.id` — repeated reads or re-finalizations NEVER double-count.
+ */
+export function computeProjectReviewLedgerRows(
+  projectId: string,
+  dossiers: WorkOrderReviewDossier[] = [],
+  filter: ReviewLedgerFilter = { preset: 'all' }
+): ComputedProjectReviewLedgerSummary {
+  const byDossierId = new Map<string, WorkOrderReviewDossier>();
+  for (const d of dossiers) {
+    if (!d || d.projectId !== projectId || !d.id) continue;
+    // STRICT eligibility: ONLY finalized/closed dossiers with an explicit ledgerTransfer snapshot
+    if (d.status !== 'نهایی‌شده' && d.status !== 'بسته‌شده') continue;
+    if (!d.ledgerTransfer) continue;
+    const prev = byDossierId.get(d.id);
+    if (!prev || (d.revision || 0) >= (prev.revision || 0)) {
+      byDossierId.set(d.id, d);
+    }
+  }
+
+  const allRows: ProjectReviewLedgerRow[] = [];
+  for (const d of byDossierId.values()) {
+    const tx = d.ledgerTransfer!;
+    const finalizedDate = tx.transferredAt.slice(0, 10);
+    allRows.push({
+      dossierId: d.id,
+      transferId: tx.transferId,
+      revision: tx.revision,
+      caseNumber: d.caseNumber,
+      workOrderId: d.workOrderId,
+      workOrderNumber: d.workOrderNumber,
+      topicTitle: d.topicTitle || 'بدون موضوع مشخص',
+      contractorName: d.contractorName || '—',
+      periodLabel: d.periodLabel || '—',
+      periodStart: d.periodStart,
+      periodEnd: d.periodEnd,
+      reviewedQuantity: tx.reviewedQuantity,
+      acceptedQuantity: tx.acceptedQuantity,
+      rejectedQuantity: tx.rejectedQuantity,
+      unit: tx.unit || 'عدد',
+      expenseDocsAmount: tx.expenseDocsAmount,
+      reportedWorkAmount: tx.reportedWorkAmount,
+      reviewedWorkAmount: tx.reviewedWorkAmount,
+      submittedStatementAmount: tx.submittedStatementAmount,
+      approvedStatementAmount: tx.approvedStatementAmount,
+      confirmedPaidAmount: tx.confirmedPaidAmount,
+      finalizedDate,
+      status: d.status,
+      paymentOrderStatus: d.financial.paymentOrderStatus,
+      technicalOfficeApproval: d.financial.technicalOfficeApproval,
+      supervisorApproval: d.financial.supervisorApproval,
+      financeApproval: d.financial.financeApproval,
+    });
+  }
+
+  const queryNorm = normalizeLetterKey(filter.searchQuery || '');
+  const filtered = allRows.filter((row) => {
+    if (filter.workOrderId && row.workOrderId !== filter.workOrderId) return false;
+    if (queryNorm) {
+      const hay = normalizeLetterKey(
+        `${row.caseNumber} ${row.workOrderNumber} ${row.topicTitle} ${row.contractorName} ${row.periodLabel}`
+      );
+      if (!hay.includes(queryNorm)) return false;
+    }
+
+    const refIso = row.periodEnd || row.periodStart || row.finalizedDate;
+    if (filter.preset === 'custom') {
+      if (filter.fromDate && refIso < filter.fromDate) return false;
+      if (filter.toDate && refIso > filter.toDate) return false;
+      return true;
+    }
+    if (filter.preset === 'all') return true;
+
+    const jDate = getJalaliYearMonth(refIso);
+    if (!jDate) return true;
+    if (filter.jalaliYear && String(jDate.jy) !== String(filter.jalaliYear).trim()) {
+      return false;
+    }
+    if (filter.preset === 'monthly' && filter.jalaliMonth) {
+      return jDate.jm === filter.jalaliMonth;
+    }
+    if (filter.preset === 'quarterly' && filter.jalaliQuarter) {
+      const q = Math.ceil(jDate.jm / 3);
+      return q === filter.jalaliQuarter;
+    }
+    if (filter.preset === 'semi-annual' && filter.jalaliHalf) {
+      const h = jDate.jm <= 6 ? 1 : 2;
+      return h === filter.jalaliHalf;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => (b.finalizedDate || '').localeCompare(a.finalizedDate || ''));
+
+  let totalExpenseDocsAmount = 0;
+  let totalReportedWorkAmount = 0;
+  let totalReviewedWorkAmount = 0;
+  let totalSubmittedStatementAmount = 0;
+  let totalApprovedStatementAmount = 0;
+  let totalConfirmedPaidAmount = 0;
+
+  const unitMap = new Map<
+    string,
+    { unit: string; reviewedQuantity: number; acceptedQuantity: number; rejectedQuantity: number; count: number }
+  >();
+
+  for (const row of filtered) {
+    totalExpenseDocsAmount += row.expenseDocsAmount;
+    totalReportedWorkAmount += row.reportedWorkAmount;
+    totalReviewedWorkAmount += row.reviewedWorkAmount;
+    totalSubmittedStatementAmount += row.submittedStatementAmount;
+    totalApprovedStatementAmount += row.approvedStatementAmount;
+    totalConfirmedPaidAmount += row.confirmedPaidAmount;
+
+    const uKey = row.unit || 'عدد';
+    const existing = unitMap.get(uKey) ?? {
+      unit: uKey,
+      reviewedQuantity: 0,
+      acceptedQuantity: 0,
+      rejectedQuantity: 0,
+      count: 0,
+    };
+    existing.reviewedQuantity += row.reviewedQuantity;
+    existing.acceptedQuantity += row.acceptedQuantity;
+    existing.rejectedQuantity += row.rejectedQuantity;
+    existing.count += 1;
+    unitMap.set(uKey, existing);
+  }
+
+  return {
+    projectId,
+    rows: filtered,
+    totalRows: filtered.length,
+    totalExpenseDocsAmount,
+    totalReportedWorkAmount,
+    totalReviewedWorkAmount,
+    totalSubmittedStatementAmount,
+    totalApprovedStatementAmount,
+    totalConfirmedPaidAmount,
+    quantityByUnit: Array.from(unitMap.values()),
+  };
+}
+
 

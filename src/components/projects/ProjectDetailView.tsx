@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ClipboardCheck,
   ClipboardList,
   Download,
   Edit2,
@@ -77,6 +78,7 @@ import {
   saveProjectCostControlLedger,
   saveProjectRelation,
   TopicsRegister,
+  WorkOrderReviewDossierRegister,
   WorkOrdersRegister,
 } from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
@@ -176,10 +178,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [relations, setRelations] = useState<ProjectRelation[]>([]);
   const [costLedgerLoaded, setCostLedgerLoaded] = useState(false);
 
-  // Cross-register deep link targets (Topic Detail <-> Work Order Detail / Create)
+  // Cross-register deep link targets (Topic Detail <-> Work Order Detail <-> Review Dossier)
   const [jumpTopicId, setJumpTopicId] = useState<string | null>(null);
   const [jumpWoId, setJumpWoId] = useState<string | null>(null);
   const [jumpCreateWoTopicId, setJumpCreateWoTopicId] = useState<string | null>(null);
+  const [jumpReviewDossierId, setJumpReviewDossierId] = useState<string | null>(null);
+  const [jumpCreateReviewWoId, setJumpCreateReviewWoId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -1035,6 +1039,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       icon: <ClipboardList className="h-3.5 w-3.5 shrink-0" />,
     },
     {
+      id: 'review-ledger',
+      label: 'رسیدگی و دفتر کل کارکرد',
+      count: (costLedger.reviewDossiers ?? []).length,
+      icon: <ClipboardCheck className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
       id: 'contracts',
       label: 'قراردادها و الحاقیه‌ها',
       count: (project.contractAmendments ?? []).length,
@@ -1689,7 +1699,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             {!costLedgerLoaded &&
               (activeRegister === 'dashboard' ||
                 activeRegister === 'topics' ||
-                activeRegister === 'work-orders') && (
+                activeRegister === 'work-orders' ||
+                activeRegister === 'review-ledger') && (
                 <div className="py-10 text-center text-xs text-[#64707D]">
                   در حال بارگذاری اطلاعات کنترل پروژه...
                 </div>
@@ -1758,7 +1769,39 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   setJumpTopicId(topicId);
                   handleSelectRegister('topics');
                 }}
+                onOpenReviewDossier={(dossierId) => {
+                  setJumpReviewDossierId(dossierId);
+                  setJumpCreateReviewWoId(null);
+                  handleSelectRegister('review-ledger');
+                }}
+                onCreateReviewDossierForWorkOrder={(woId) => {
+                  setJumpCreateReviewWoId(woId);
+                  setJumpReviewDossierId(null);
+                  handleSelectRegister('review-ledger');
+                }}
                 onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+              />
+            )}
+
+            {costLedgerLoaded && activeRegister === 'review-ledger' && (
+              <WorkOrderReviewDossierRegister
+                project={project}
+                ledger={costLedger}
+                projectDocs={projectDocs}
+                projectAttachments={projectAttachments}
+                projectStatements={projectStatements}
+                globalSearchQuery={activeDossierQuery}
+                initialOpenDossierId={jumpReviewDossierId}
+                initialCreateForWorkOrderId={jumpCreateReviewWoId}
+                onClearInitialTarget={() => {
+                  setJumpReviewDossierId(null);
+                  setJumpCreateReviewWoId(null);
+                }}
+                onSaveLedger={handleSaveCostLedger}
+                onOpenWorkOrderDetail={(woId) => {
+                  setJumpWoId(woId);
+                  handleSelectRegister('work-orders');
+                }}
               />
             )}
 

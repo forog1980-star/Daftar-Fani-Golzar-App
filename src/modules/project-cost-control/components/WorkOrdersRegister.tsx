@@ -64,6 +64,7 @@ import {
   WorkOrderTopicAllocation,
 } from '../types';
 import { WorkOrderExecutionReportsPanel } from './WorkOrderExecutionReportsPanel';
+import { WorkOrderReviewQuickPanel } from './WorkOrderReviewQuickPanel';
 
 interface WorkOrdersRegisterProps {
   project: Project;
@@ -80,6 +81,8 @@ interface WorkOrdersRegisterProps {
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
   onOpenTopicsRegister?: () => void;
   onOpenTopicDetail?: (topicId: string) => void;
+  onOpenReviewDossier?: (dossierId: string) => void;
+  onCreateReviewDossierForWorkOrder?: (workOrderId: string) => void;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
 }
 
@@ -145,6 +148,8 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   onSaveLedger,
   onOpenTopicsRegister,
   onOpenTopicDetail,
+  onOpenReviewDossier,
+  onCreateReviewDossierForWorkOrder,
   onPreviewAttachment,
 }) => {
   const [mode, setMode] = useState<ViewMode>('list');
@@ -867,6 +872,16 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           onSaveLedger={onSaveLedger}
           onPreviewAttachment={onPreviewAttachment}
         />
+
+        {/* Shared 7-Stage Work Order Review Dossiers Panel (Single Source of Truth) */}
+        {onOpenReviewDossier && onCreateReviewDossierForWorkOrder && (
+          <WorkOrderReviewQuickPanel
+            workOrder={activeWo}
+            ledger={ledger}
+            onCreateNewForWorkOrder={onCreateReviewDossierForWorkOrder}
+            onOpenDossier={onOpenReviewDossier}
+          />
+        )}
 
         {/* Linked Project Statements / Payments Context */}
         {(projectStatements.length > 0 || projectPayments.length > 0) && (

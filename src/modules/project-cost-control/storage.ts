@@ -63,6 +63,9 @@ function normalizeLedger(
   const executionReports = Array.isArray(raw.executionReports)
     ? raw.executionReports.filter((r) => r && r.projectId === projectId && r.id && r.workOrderId)
     : [];
+  const reviewDossiers = Array.isArray(raw.reviewDossiers)
+    ? raw.reviewDossiers.filter((d) => d && d.projectId === projectId && d.id && d.workOrderId)
+    : [];
   const stageControls = Array.isArray(raw.stageControls) ? raw.stageControls : [];
   const entityLinks = Array.isArray(raw.entityLinks)
     ? raw.entityLinks.filter((l) => l && l.projectId === projectId)
@@ -74,6 +77,7 @@ function normalizeLedger(
     items,
     workOrders,
     executionReports,
+    reviewDossiers,
     stageControls,
     entityLinks,
     updatedAt: raw.updatedAt || new Date().toISOString(),
@@ -265,6 +269,7 @@ export async function exportAllCostControlLedgers(): Promise<ProjectCostControlL
       l.items.length > 0 ||
       l.workOrders.length > 0 ||
       (l.executionReports?.length ?? 0) > 0 ||
+      (l.reviewDossiers?.length ?? 0) > 0 ||
       (l.stageControls?.length ?? 0) > 0 ||
       (l.entityLinks?.length ?? 0) > 0
   );
@@ -285,6 +290,9 @@ export async function importAllCostControlLedgers(
 
   if (mode === 'replace') {
     const fallbackMap: Record<string, ProjectCostControlLedger> = {};
+    for (const ledger of validIncoming) {
+      fallbackMap[ledger.projectId] = ledger;
+    }
     try {
       const db = await getCostControlDB();
       if (db) {
@@ -292,14 +300,11 @@ export async function importAllCostControlLedgers(
         await tx.store.clear();
         for (const ledger of validIncoming) {
           await tx.store.put(ledger);
-          fallbackMap[ledger.projectId] = ledger;
         }
         await tx.done;
       }
     } catch {
-      for (const ledger of validIncoming) {
-        fallbackMap[ledger.projectId] = ledger;
-      }
+      // fallbackMap already populated above
     }
     try {
       writeFallbackMap(fallbackMap);
@@ -334,6 +339,13 @@ export async function importAllCostControlLedgers(
         reportMap.set(rep.id, rep);
       }
     }
+    const dossierMap = new Map((existing.reviewDossiers ?? []).map((d) => [d.id, d]));
+    for (const dos of inc.reviewDossiers ?? []) {
+      const prev = dossierMap.get(dos.id);
+      if (!prev || (dos.updatedAt || '') > (prev.updatedAt || '')) {
+        dossierMap.set(dos.id, dos);
+      }
+    }
     const stageMap = new Map((existing.stageControls ?? []).map((s) => [s.stageId, s]));
     for (const sc of inc.stageControls ?? []) {
       const prev = stageMap.get(sc.stageId);
@@ -355,6 +367,7 @@ export async function importAllCostControlLedgers(
       items: Array.from(itemMap.values()),
       workOrders: Array.from(woMap.values()),
       executionReports: Array.from(reportMap.values()),
+      reviewDossiers: Array.from(dossierMap.values()),
       stageControls: Array.from(stageMap.values()),
       entityLinks: Array.from(linkMap.values()),
       updatedAt:
@@ -465,6 +478,9 @@ export async function importAllProjectRelations(
 
   if (mode === 'replace') {
     const fallbackMap: Record<string, ProjectRelation> = {};
+    for (const rel of valid) {
+      fallbackMap[rel.id] = rel;
+    }
     try {
       const db = await getCostControlDB();
       if (db && db.objectStoreNames.contains('projectRelations')) {
@@ -472,14 +488,11 @@ export async function importAllProjectRelations(
         await tx.store.clear();
         for (const rel of valid) {
           await tx.store.put(rel);
-          fallbackMap[rel.id] = rel;
         }
         await tx.done;
       }
     } catch {
-      for (const rel of valid) {
-        fallbackMap[rel.id] = rel;
-      }
+      // fallbackMap already populated above
     }
     try {
       writeFallbackRelations(fallbackMap);

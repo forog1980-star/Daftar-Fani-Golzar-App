@@ -337,6 +337,7 @@ export interface ProjectCostControlLedger {
   items: CostControlItem[];
   workOrders: CostControlWorkOrder[];
   executionReports?: WorkOrderExecutionReport[];
+  reviewDossiers?: WorkOrderReviewDossier[];
   stageControls?: StageExtendedControl[];
   entityLinks?: ProjectControlEntityLink[];
   updatedAt: string;
@@ -490,3 +491,365 @@ export const PROJECT_RELATION_TYPES: ProjectRelationType[] = [
   'ارتباط مالی یا اجرایی',
   'ادامه‌دهنده / فاز بعدی',
 ];
+
+// ==================== WORK ORDER REVIEW DOSSIER (7-STAGE) & PROJECT LEDGER ====================
+
+export type ReviewDossierStage = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export const REVIEW_DOSSIER_STAGES: Array<{
+  stage: ReviewDossierStage;
+  title: string;
+  shortTitle: string;
+  description: string;
+}> = [
+  {
+    stage: 1,
+    title: 'مرحله ۱: تشکیل پرونده و ارجاع',
+    shortTitle: 'تشکیل و ارجاع',
+    description: 'ثبت پروژه، دستورکار، موضوع، مجری، مسئول پیگیری، تاریخ تشکیل، دوره رسیدگی و شرح کار.',
+  },
+  {
+    stage: 2,
+    title: 'مرحله ۲: دریافت گزارش کار و مستندات',
+    shortTitle: 'دریافت مستندات',
+    description: 'ثبت تدریجی و چندباره گزارش انجام کار، فاکتور، سند هزینه، صورت‌جلسه، بازدید، عکس، نقشه و پیوست.',
+  },
+  {
+    stage: 3,
+    title: 'مرحله ۳: تطبیق اسناد',
+    shortTitle: 'تطبیق اسناد',
+    description: 'اتصال به دستورکار، موضوع، مرحله اجرایی، قرارداد/الحاقیه، مکاتبه، صورت‌جلسه و صورت‌وضعیت و کنترل تکراری‌ها.',
+  },
+  {
+    stage: 4,
+    title: 'مرحله ۴: کنترل فنی کارکرد',
+    shortTitle: 'کنترل فنی',
+    description: 'ثبت مقدار گزارش‌شده، واحد، مقدار بررسی‌شده، قابل قبول، مردود، نرخ، مبلغ محاسباتی و نظر فنی.',
+  },
+  {
+    stage: 5,
+    title: 'مرحله ۵: رسیدگی به مبالغ و صورت‌وضعیت',
+    shortTitle: 'رسیدگی مالی',
+    description: 'تفکیک مبلغ اسناد هزینه، کارکرد گزارش‌شده، کارکرد بررسی‌شده، صورت‌وضعیت ارائه‌شده، تأییدشده و پرداخت قطعی.',
+  },
+  {
+    stage: 6,
+    title: 'مرحله ۶: کنترل نهایی',
+    shortTitle: 'کنترل نهایی',
+    description: 'بررسی تکمیل مدارک، تطبیق کارکرد و مبالغ، تعیین تکلیف مغایرت‌ها، نظر نهایی و وضعیت ارجاع مالی.',
+  },
+  {
+    stage: 7,
+    title: 'مرحله ۷: نهایی‌سازی و انتقال به دفتر کل',
+    shortTitle: 'انتقال به دفتر کل',
+    description: 'انتقال کنترل‌شده و یک‌باره (Idempotent) اطلاعات واجد شرایط به دفتر کل کارکرد و هزینه پروژه.',
+  },
+];
+
+export type ReviewDossierStatus =
+  | 'پیش‌نویس'
+  | 'در حال رسیدگی'
+  | 'در انتظار دریافت مدرک'
+  | 'در انتظار بررسی فنی'
+  | 'در انتظار تکمیل اطلاعات مالی'
+  | 'برگشت برای اصلاح'
+  | 'متوقف'
+  | 'آماده نهایی‌سازی'
+  | 'نهایی‌شده'
+  | 'بسته‌شده';
+
+export const REVIEW_DOSSIER_STATUSES: ReviewDossierStatus[] = [
+  'پیش‌نویس',
+  'در حال رسیدگی',
+  'در انتظار دریافت مدرک',
+  'در انتظار بررسی فنی',
+  'در انتظار تکمیل اطلاعات مالی',
+  'برگشت برای اصلاح',
+  'متوقف',
+  'آماده نهایی‌سازی',
+  'نهایی‌شده',
+  'بسته‌شده',
+];
+
+export type ReviewDossierDocKind =
+  | 'گزارش انجام کار'
+  | 'فاکتور'
+  | 'سند هزینه'
+  | 'صورت‌جلسه'
+  | 'گزارش بازدید'
+  | 'عکس'
+  | 'نقشه'
+  | 'صورت‌وضعیت'
+  | 'مکاتبه'
+  | 'پیوست';
+
+export const REVIEW_DOSSIER_DOC_KINDS: ReviewDossierDocKind[] = [
+  'گزارش انجام کار',
+  'فاکتور',
+  'سند هزینه',
+  'صورت‌جلسه',
+  'گزارش بازدید',
+  'عکس',
+  'نقشه',
+  'صورت‌وضعیت',
+  'مکاتبه',
+  'پیوست',
+];
+
+export type ReviewApprovalDecision =
+  | 'ثبت‌نشده'
+  | 'در انتظار'
+  | 'تأیید‌شده'
+  | 'برگشت برای اصلاح'
+  | 'ردشده';
+
+export const REVIEW_APPROVAL_DECISIONS: ReviewApprovalDecision[] = [
+  'ثبت‌نشده',
+  'در انتظار',
+  'تأیید‌شده',
+  'برگشت برای اصلاح',
+  'ردشده',
+];
+
+export type ReviewFinancialReferralStatus =
+  | 'ارجاع‌نشده'
+  | 'آماده ارجاع'
+  | 'ارجاع‌شده به امور مالی'
+  | 'نیازمند اصلاح';
+
+export const REVIEW_FINANCIAL_REFERRAL_STATUSES: ReviewFinancialReferralStatus[] = [
+  'ارجاع‌نشده',
+  'آماده ارجاع',
+  'ارجاع‌شده به امور مالی',
+  'نیازمند اصلاح',
+];
+
+export interface ReviewDossierDocument {
+  id: string;
+  kind: ReviewDossierDocKind;
+  title: string;
+  documentNumber?: string;
+  documentDate: string; // ISO YYYY-MM-DD (entered/displayed in Jalali)
+  /** Optional execution date (تاریخ اجرا) */
+  executionDate?: string;
+  /** Optional document submission date (تاریخ ارسال مدارک) */
+  submissionDate?: string;
+  amount?: number;
+  quantity?: number;
+  /** Optional unit price (نرخ واحد به ریال) used to auto-calculate amount = quantity * unitPrice */
+  unitPrice?: number;
+  unit?: string;
+  description?: string;
+  /** References an existing record in the app by real ID without duplicating it */
+  sourceRefType?:
+    | 'manual'
+    | 'execution-report'
+    | 'app-document'
+    | 'app-attachment'
+    | 'progress-statement';
+  sourceRefId?: string;
+  /** Optional multi-topic allocation (sum <= 100%, total amount counted only ONCE) */
+  topicAllocations?: WorkOrderTopicAllocation[];
+  addedBy?: string;
+  addedAt: string;
+}
+
+export interface ReviewDossierDuplicateHit {
+  candidateKey: string;
+  existingDocId: string;
+  existingTitle: string;
+  existingNumber?: string;
+  existingDate: string;
+  existingAmount?: number;
+  reason: string;
+  severity: 'exact' | 'probable';
+}
+
+export interface ReviewDossierTechnicalControl {
+  reportedQuantity: number;
+  unit: string;
+  reviewedQuantity: number;
+  acceptedQuantity: number;
+  rejectedQuantity: number;
+  unitRate: number;
+  computedReportedAmount: number;
+  computedReviewedAmount: number;
+  computedAcceptedAmount: number;
+  technicalOpinion: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+}
+
+export interface ReviewDossierFinancialControl {
+  /** Strictly separated monetary dimensions — never merged into a single sum */
+  expenseDocsAmount: number;
+  reportedWorkAmount: number;
+  reviewedWorkAmount: number;
+  submittedStatementAmount: number;
+  approvedStatementAmount: number;
+  confirmedPaidAmount: number;
+  /** Independent authority statuses (Technical Office approval != Supervisor != Finance != Payment) */
+  technicalOfficeApproval: ReviewApprovalDecision;
+  supervisorApproval: ReviewApprovalDecision;
+  financeApproval: ReviewApprovalDecision;
+  paymentOrderStatus: 'صادرنشده' | 'در دست اقدام' | 'صادرشده' | 'پرداخت‌شده';
+  financialNote?: string;
+}
+
+export interface ReviewDossierFinalCheck {
+  documentsComplete: boolean;
+  quantitiesAndAmountsReconciled: boolean;
+  discrepanciesResolved: boolean;
+  discrepancyNotes: string;
+  finalTechnicalNote: string;
+  financialReferralStatus: ReviewFinancialReferralStatus;
+  checkedBy?: string;
+  checkedAt?: string;
+}
+
+export interface ReviewDossierHistoryEntry {
+  id: string;
+  timestamp: string;
+  actor?: string;
+  action: string;
+  fromStage?: ReviewDossierStage;
+  toStage?: ReviewDossierStage;
+  fromStatus?: ReviewDossierStatus;
+  toStatus?: ReviewDossierStatus;
+  reason?: string;
+  summary: string;
+  isAmendment?: boolean;
+}
+
+export interface ReviewDossierLedgerTransfer {
+  transferId: string;
+  revision: number;
+  transferredAt: string;
+  transferredBy?: string;
+  reviewedQuantity: number;
+  acceptedQuantity: number;
+  rejectedQuantity: number;
+  unit: string;
+  expenseDocsAmount: number;
+  reportedWorkAmount: number;
+  reviewedWorkAmount: number;
+  submittedStatementAmount: number;
+  approvedStatementAmount: number;
+  confirmedPaidAmount: number;
+}
+
+export interface WorkOrderReviewDossier {
+  id: string;
+  caseNumber: string;
+  projectId: string;
+  projectTitle: string;
+  workOrderId: string;
+  workOrderNumber: string;
+  itemId?: string;
+  topicTitle?: string;
+  contractOrAmendmentRef?: string;
+  contractorName: string;
+  responsibleName: string;
+  createdDate: string; // ISO YYYY-MM-DD
+  periodStart?: string;
+  periodEnd?: string;
+  periodLabel: string;
+  description: string;
+  currentStage: ReviewDossierStage;
+  status: ReviewDossierStatus;
+  documents: ReviewDossierDocument[];
+  linkedStageIds: string[];
+  linkedItemIds: string[];
+  linkedDocumentIds: string[];
+  linkedStatementIds: string[];
+  linkedExecutionReportIds: string[];
+  technical: ReviewDossierTechnicalControl;
+  financial: ReviewDossierFinancialControl;
+  finalCheck: ReviewDossierFinalCheck;
+  history: ReviewDossierHistoryEntry[];
+  revision: number;
+  isAmendmentOpen?: boolean;
+  /** Idempotent ledger transfer snapshot written ONLY on explicit user finalization */
+  ledgerTransfer?: ReviewDossierLedgerTransfer;
+  /** Preserved prior snapshots whenever a finalized dossier undergoes controlled amendment */
+  previousTransfers?: ReviewDossierLedgerTransfer[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ReviewLedgerPeriodPreset =
+  | 'all'
+  | 'monthly'
+  | 'quarterly'
+  | 'semi-annual'
+  | 'annual'
+  | 'custom';
+
+export interface ReviewLedgerFilter {
+  preset: ReviewLedgerPeriodPreset;
+  /** ISO YYYY-MM-DD reference or custom start date */
+  fromDate?: string;
+  /** ISO YYYY-MM-DD custom end date */
+  toDate?: string;
+  /** Optional Jalali year filter (e.g. '1405') */
+  jalaliYear?: string;
+  /** Optional Jalali month filter (1..12) */
+  jalaliMonth?: number;
+  /** Optional Jalali quarter filter (1..4) */
+  jalaliQuarter?: number;
+  /** Optional Jalali half filter (1 | 2) */
+  jalaliHalf?: 1 | 2;
+  searchQuery?: string;
+  workOrderId?: string;
+}
+
+export interface ProjectReviewLedgerRow {
+  dossierId: string;
+  transferId: string;
+  revision: number;
+  caseNumber: string;
+  workOrderId: string;
+  workOrderNumber: string;
+  topicTitle: string;
+  contractorName: string;
+  periodLabel: string;
+  periodStart?: string;
+  periodEnd?: string;
+  reviewedQuantity: number;
+  acceptedQuantity: number;
+  rejectedQuantity: number;
+  unit: string;
+  expenseDocsAmount: number;
+  reportedWorkAmount: number;
+  reviewedWorkAmount: number;
+  submittedStatementAmount: number;
+  approvedStatementAmount: number;
+  confirmedPaidAmount: number;
+  finalizedDate: string; // ISO YYYY-MM-DD or timestamp
+  status: ReviewDossierStatus;
+  paymentOrderStatus: ReviewDossierFinancialControl['paymentOrderStatus'];
+  technicalOfficeApproval: ReviewApprovalDecision;
+  supervisorApproval: ReviewApprovalDecision;
+  financeApproval: ReviewApprovalDecision;
+}
+
+export interface ComputedProjectReviewLedgerSummary {
+  projectId: string;
+  rows: ProjectReviewLedgerRow[];
+  totalRows: number;
+  totalExpenseDocsAmount: number;
+  totalReportedWorkAmount: number;
+  totalReviewedWorkAmount: number;
+  totalSubmittedStatementAmount: number;
+  totalApprovedStatementAmount: number;
+  totalConfirmedPaidAmount: number;
+  /** Grouped strictly by unit so heterogeneous units are NEVER mixed */
+  quantityByUnit: Array<{
+    unit: string;
+    reviewedQuantity: number;
+    acceptedQuantity: number;
+    rejectedQuantity: number;
+    count: number;
+  }>;
+}
+

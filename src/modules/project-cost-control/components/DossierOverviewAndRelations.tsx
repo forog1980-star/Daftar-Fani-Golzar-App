@@ -36,6 +36,7 @@ import {
   computeManagementInsights,
   computeProjectCostControlSummary,
   computeProjectExecutionSummary,
+  computeProjectReviewLedgerRows,
   formatNumberFaSigned,
   formatPercentFa,
   formatRialFaSigned,
@@ -62,6 +63,7 @@ export type DossierRegisterId =
   | 'stages'
   | 'topics'
   | 'work-orders'
+  | 'review-ledger'
   | 'contracts'
   | 'minutes'
   | 'correspondence'
@@ -152,6 +154,14 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         ledger.executionReports ?? []
       ),
     [project.id, ledger.items, ledger.workOrders, ledger.executionReports]
+  );
+
+  const reviewLedgerSummary = useMemo(
+    () =>
+      computeProjectReviewLedgerRows(project.id, ledger.reviewDossiers ?? [], {
+        preset: 'all',
+      }),
+    [project.id, ledger.reviewDossiers]
   );
 
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
@@ -310,6 +320,13 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
           </button>
           <button
             type="button"
+            onClick={() => onJumpRegister('review-ledger')}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#243B5A] bg-[#EEF3F9] px-3 py-1.5 text-xs font-semibold text-[#1D3250] hover:bg-[#E0E9F4] cursor-pointer"
+          >
+            رسیدگی و دفتر کل کارکرد ({toPersianDigits((ledger.reviewDossiers ?? []).length)})
+          </button>
+          <button
+            type="button"
             onClick={() => onJumpRegister('topics')}
             className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F2EEE6] cursor-pointer"
           >
@@ -333,6 +350,28 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
           </button>
         </div>
       </div>
+
+      {/* Finalized Review Ledger Summary Strip (read-only, zero double-counting) */}
+      {(ledger.reviewDossiers ?? []).length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#CAD6E6] bg-[#F4F7FB] px-3.5 py-2.5 text-[11px] tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#1D3250]">
+            <span className="font-bold">
+              دفتر کل کارکرد و هزینه ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده از {toPersianDigits((ledger.reviewDossiers ?? []).length)}):
+            </span>
+            <span>اسناد هزینه: <strong>{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</strong></span>
+            <span>کارکرد بررسی‌شده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</strong></span>
+            <span className="text-[#1E4D38]">صورت‌وضعیت تأییدشده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</strong></span>
+            <span>پرداخت قطعی: <strong>{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</strong></span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onJumpRegister('review-ledger')}
+            className="font-semibold text-[#243B5A] underline hover:text-[#1D3250] cursor-pointer"
+          >
+            مشاهده دفتر کل
+          </button>
+        </div>
+      )}
 
       {/* Top Executive KPI Strip */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">

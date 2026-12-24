@@ -28,7 +28,7 @@ import {
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
-import { runWithConfirmBypass } from '../../../utils/globalConfirm';
+import { isConfirmCancelledError, runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   calculateExecutionReportAmount,
   computeWorkOrderExecutionSummary,
@@ -347,10 +347,21 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       ? allReports.map((r) => (r.id === existing.id ? record : r))
       : [...allReports, record];
 
-    await onSaveLedger({
-      ...ledger,
-      executionReports: nextReports,
-    });
+    try {
+      await onSaveLedger({
+        ...ledger,
+        executionReports: nextReports,
+      });
+    } catch (err) {
+      if (isConfirmCancelledError(err)) {
+        return false;
+      }
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی گزارش انجام کار.',
+      });
+      return false;
+    }
     initialSnapshotRef.current = '';
     setShowForm(false);
     setEditingId(null);
@@ -991,7 +1002,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         cancelLabel="ادامه ویرایش"
         danger
         secondaryAction={{
-          label: 'ثبت تغییرات',
+          label: 'ذخیره و خروج',
           onClick: async () => {
             const ok = await executeSave();
             setPendingCloseOpen(false);

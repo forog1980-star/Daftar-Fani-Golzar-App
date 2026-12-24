@@ -36,7 +36,7 @@ import {
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
-import { runWithConfirmBypass } from '../../../utils/globalConfirm';
+import { isConfirmCancelledError, runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   computeProjectReviewLedgerRows,
   computeReviewDossierExpenseDocsTotal,
@@ -423,6 +423,9 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       if (successText) showToast(true, successText);
       return true;
     } catch (err) {
+      if (isConfirmCancelledError(err)) {
+        return false;
+      }
       showToast(false, err instanceof Error ? err.message : 'خطا در ذخیره پرونده رسیدگی.');
       return false;
     } finally {
@@ -1115,7 +1118,9 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
           <div className="inline-flex rounded-lg border border-[#DCD6C8] bg-[#FAF8F3] p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setSubTab('cases')}
+              onClick={() => {
+                if (subTab !== 'cases') setSubTab('cases');
+              }}
               className={`rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
                 subTab === 'cases'
                   ? 'bg-[#243B5A] text-white'
@@ -1126,7 +1131,10 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             </button>
             <button
               type="button"
-              onClick={() => setSubTab('ledger')}
+              onClick={() => {
+                if (subTab === 'ledger') return;
+                requestGuardedBack(() => setSubTab('ledger'));
+              }}
               className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
                 subTab === 'ledger'
                   ? 'bg-[#243B5A] text-white'
@@ -1406,7 +1414,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setViewMode('list')}
+              onClick={() => requestGuardedBack(() => setViewMode('list'))}
               className="rounded-lg border border-[#CEC8BA] bg-white px-4 py-2 text-xs font-semibold text-[#526071] cursor-pointer"
             >
               انصراف
@@ -2932,7 +2940,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
         secondaryAction={
           viewMode === 'workspace' && !isLocked && hasWorkspaceDraftDirty
             ? {
-                label: 'ثبت تغییرات',
+                label: 'ذخیره و خروج',
                 onClick: async () => {
                   const fn = pendingBackAction;
                   const ok = await handleSaveAllChanges();

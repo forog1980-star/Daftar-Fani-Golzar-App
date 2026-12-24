@@ -88,6 +88,7 @@ import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
   confirmBatch,
+  ConfirmCancelledError,
   isConfirmCancelledError,
   requestGlobalConfirm,
   runWithConfirmBypass,
@@ -347,7 +348,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       title: 'تأیید ثبت تغییرات دفتر کنترل پروژه',
       message: `آیا اعمال و ثبت این تغییرات در دفتر کنترل پروژه «${project?.title ?? ''}» را تأیید می‌کنید؟`,
     });
-    if (!ok) return;
+    if (!ok) {
+      throw new ConfirmCancelledError();
+    }
     const saved = await saveProjectCostControlLedger(next);
     setCostLedger(saved);
   };
@@ -1567,11 +1570,26 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const hasUnsavedChanges =
     activeRegisterDirty ||
     isAmendmentDraftDirty ||
-    (registerReturnStack.length === 0 && woDirty);
+    woDirty;
 
-  const runGuardedNavigation = (action: () => void) => {
-    if (hasUnsavedChanges) {
-      const saveFn = getActiveRegisterSaveFn();
+  const getCloseSaveFn = (): (() => Promise<boolean>) | null => {
+    if (activeRegisterDirty) return getActiveRegisterSaveFn();
+    if (woDirty) return woSaveHandlerRef.current;
+    return null;
+  };
+
+  const clearActiveRegisterDirty = () => {
+    if (activeRegister === 'work-orders') setWoDirty(false);
+    else if (activeRegister === 'topics') setTopicsDirty(false);
+    else if (activeRegister === 'review-ledger') setReviewDirty(false);
+  };
+
+  const runGuardedNavigation = (action: () => void, includeHiddenWorkOrder = true) => {
+    const dirty = includeHiddenWorkOrder
+      ? hasUnsavedChanges
+      : activeRegisterDirty || isAmendmentDraftDirty;
+    if (dirty) {
+      const saveFn = includeHiddenWorkOrder ? getCloseSaveFn() : getActiveRegisterSaveFn();
       setPendingNavSaveFn(saveFn ? () => saveFn : null);
       setPendingNavAction(() => action);
       return;
@@ -1590,7 +1608,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       setManageSubViewOpen(false);
       lastSelfEmittedTabRef.current = 'overview';
       onTabChange?.('overview');
-    });
+    }, true);
   };
 
   const popRegisterReturn = () => {
@@ -1612,8 +1630,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         const saveFn = getActiveRegisterSaveFn();
         setPendingNavSaveFn(saveFn ? () => saveFn : null);
         setPendingNavAction(() => () => {
-          setTopicsDirty(false);
-          setReviewDirty(false);
+          clearActiveRegisterDirty();
           popRegisterReturn();
         });
         return;
@@ -1638,7 +1655,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       } else {
         setActiveWindow(null);
       }
-    });
+    }, true);
+  };
+
+  const handleWindowDismiss = () => {
+    if (activeWindow === 'manage' && registerReturnStack.length > 0) {
+      handleManageBack();
+      return;
+    }
+    closeActiveWindow();
   };
 
   const activeGroupMeta = manageGroup
@@ -1863,7 +1888,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {activeWindow !== null && (
         <FloatingWindow
           title={activeWindowTitle}
-          onClose={closeActiveWindow}
+          onClose={handleWindowDismiss}
           width={activeWindow === 'details' ? 920 : 1240}
           maxHeightClass="max-h-[84vh]"
         >
@@ -3354,17 +3379,20 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         secondaryAction={
           pendingNavSaveFn
             ? {
-                label: 'ثبت تغییرات',
+                label: 'ذخیره و خروج',
                 onClick: async () => {
                   const fn = pendingNavAction;
                   const ok = await pendingNavSaveFn();
                   setPendingNavAction(null);
                   setPendingNavSaveFn(null);
                   if (ok) {
-                    setWoDirty(false);
-                    setTopicsDirty(false);
-                    setReviewDirty(false);
                     fn?.();
+                  } else if (
+                    !activeRegisterDirty &&
+                    woDirty &&
+                    registerReturnStack.some((s) => s.preserveWorkOrders)
+                  ) {
+                    popRegisterReturn();
                   }
                 },
               }
@@ -3378,9 +3406,6 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           const fn = pendingNavAction;
           setPendingNavAction(null);
           setPendingNavSaveFn(null);
-          setWoDirty(false);
-          setTopicsDirty(false);
-          setReviewDirty(false);
           fn?.();
         }}
       />

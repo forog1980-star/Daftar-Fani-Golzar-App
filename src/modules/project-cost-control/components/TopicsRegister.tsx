@@ -38,7 +38,7 @@ import { matchesPersianSearch } from '../../../utils/searchEngine';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
-import { runWithConfirmBypass } from '../../../utils/globalConfirm';
+import { isConfirmCancelledError, runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   computeProjectCostControlSummary,
   computeProjectExecutionSummary,
@@ -500,6 +500,9 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
       notify(editingTopicId ? 'تغییرات موضوع ذخیره شد.' : 'موضوع جدید با موفقیت ثبت شد.');
       return true;
     } catch (err) {
+      if (isConfirmCancelledError(err)) {
+        return false;
+      }
       setFormError(
         err instanceof Error ? err.message : 'خطا در ذخیره‌سازی موضوع.'
       );
@@ -1897,7 +1900,7 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
         cancelLabel="ادامه ویرایش"
         danger
         secondaryAction={{
-          label: 'ثبت تغییرات',
+          label: 'ذخیره و خروج',
           onClick: async () => {
             const fn = pendingBackAction;
             const ok = await executeSaveTopic();

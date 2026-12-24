@@ -38,7 +38,7 @@ import { indexableDateText, matchesPersianSearch } from '../../../utils/searchEn
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
-import { runWithConfirmBypass } from '../../../utils/globalConfirm';
+import { isConfirmCancelledError, runWithConfirmBypass } from '../../../utils/globalConfirm';
 import {
   calculateWorkOrderRowTotal,
   computeReviewDossierExpenseDocsTotal,
@@ -547,7 +547,16 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       createdAt: now,
       updatedAt: now,
     };
-    await onSaveLedger({ ...ledger, items: [...ledger.items, newTopic] });
+    try {
+      await onSaveLedger({ ...ledger, items: [...ledger.items, newTopic] });
+    } catch (err) {
+      if (isConfirmCancelledError(err)) return;
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در ثبت موضوع جدید.',
+      });
+      return;
+    }
     setFLinkedItemIds((prev) => [...prev, newTopic.id]);
     if (!fUnit.trim() || fUnit === 'عدد') setFUnit(newTopic.unit || 'عدد');
     setQtTitle('');
@@ -684,7 +693,18 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       nextWorkOrders = [...ledger.workOrders, created];
     }
 
-    await onSaveLedger({ ...ledger, workOrders: nextWorkOrders });
+    try {
+      await onSaveLedger({ ...ledger, workOrders: nextWorkOrders });
+    } catch (err) {
+      if (isConfirmCancelledError(err)) {
+        return false;
+      }
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی دستورکار.',
+      });
+      return false;
+    }
     formSnapshotRef.current = '';
     setActiveWoId(savedId);
     setDetailView('overview');
@@ -866,15 +886,13 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
             secondaryAction={
               execSaveHandlerRef.current
                 ? {
-                    label: 'ثبت تغییرات',
+                    label: 'ذخیره و خروج',
                     onClick: async () => {
                       const fn = pendingBackAction;
                       const ok = await execSaveHandlerRef.current?.();
+                      setPendingBackAction(null);
                       if (ok) {
-                        setPendingBackAction(null);
                         fn?.();
-                      } else {
-                        setPendingBackAction(null);
                       }
                     },
                   }
@@ -1799,7 +1817,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           cancelLabel="ادامه ویرایش"
           danger
           secondaryAction={{
-            label: 'ثبت تغییرات',
+            label: 'ذخیره و خروج',
             onClick: async () => {
               const fn = pendingBackAction;
               const ok = await executeSave();

@@ -1773,7 +1773,10 @@ export function finalizeReviewDossier(
     preservedPreviousTransfers.unshift(dossier.ledgerTransfer);
   }
 
-  const recomputedTech = recomputeTechnicalControlAmounts(dossier.technical);
+  const recomputedTech =
+    (dossier.linkedExecutionReportIds ?? []).length > 0
+      ? dossier.technical
+      : recomputeTechnicalControlAmounts(dossier.technical);
   const explicitAcceptedWorkAmount = Number(dossier.financial.acceptedWorkAmount);
   const resolvedAcceptedWorkAmount =
     Number.isFinite(explicitAcceptedWorkAmount) &&

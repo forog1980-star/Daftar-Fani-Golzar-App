@@ -1084,10 +1084,15 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
     () =>
       draft
         ? evaluateReviewDossierFinalization(
-            {
-              ...draft,
-              currentStage: inferCompletedStage(draft),
-            },
+            syncFinancialsFromTechnicalAndDocs(
+              {
+                ...draft,
+                currentStage: inferCompletedStage(draft),
+              },
+              executionReports,
+              items,
+              workOrders
+            ).dossier,
             {
               projectStatements,
               projectPayments,

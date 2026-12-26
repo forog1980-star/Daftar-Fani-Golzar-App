@@ -168,7 +168,7 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         ledger.items,
         ledger.workOrders
       ),
-    [project.id, ledger.reviewDossiers]
+    [project.id, ledger.reviewDossiers, ledger.items, ledger.workOrders]
   );
 
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;

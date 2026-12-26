@@ -322,6 +322,39 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
     [summary.itemMetrics, selectedTopicId]
   );
 
+  const projectExecutionSummary = useMemo(
+    () =>
+      computeProjectExecutionSummary(
+        project.id,
+        ledger.items,
+        ledger.workOrders,
+        ledger.executionReports ?? []
+      ),
+    [project.id, ledger.items, ledger.workOrders, ledger.executionReports]
+  );
+  const selectedExecution = selectedMetric
+    ? projectExecutionSummary.byTopic[selectedMetric.item.id] ?? {
+        recordedAmount: 0,
+        approvedAmount: 0,
+        recordedQuantity: 0,
+        approvedQuantity: 0,
+        linkedStatementIds: [],
+      }
+    : null;
+  const actualConsumedCost = selectedExecution?.approvedAmount ?? 0;
+  const actualRemainingCost = (selectedMetric?.initialTotalCost ?? 0) - actualConsumedCost;
+  const actualCostConsumedPercent =
+    (selectedMetric?.initialTotalCost ?? 0) > 0
+      ? (actualConsumedCost / (selectedMetric?.initialTotalCost ?? 1)) * 100
+      : null;
+  const actualConsumedQuantity = selectedExecution?.approvedQuantity ?? 0;
+  const actualRemainingQuantity =
+    (selectedMetric?.initialQuantity ?? 0) - actualConsumedQuantity;
+  const actualQtyConsumedPercent =
+    (selectedMetric?.initialQuantity ?? 0) > 0
+      ? (actualConsumedQuantity / (selectedMetric?.initialQuantity ?? 1)) * 100
+      : null;
+
   const noWoTopicsCount = useMemo(
     () => summary.activeMetrics.filter((m) => m.workOrders.length === 0).length,
     [summary.activeMetrics]
@@ -1155,16 +1188,16 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
               </div>
               <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-                  <span>درصد مصرف مالی</span>
+                  <span>درصد مصرف واقعی تأییدشده</span>
                   <span
                     className={`tabular-nums ${
-                      selectedMetric.costConsumedPercent !== null &&
-                      selectedMetric.costConsumedPercent > 100
+                      actualCostConsumedPercent !== null &&
+                      actualCostConsumedPercent > 100
                         ? 'text-[#9E3B3B]'
                         : 'text-[#2D6A4F]'
                     }`}
                   >
-                    {formatPercentFa(selectedMetric.costConsumedPercent)}
+                    {formatPercentFa(actualCostConsumedPercent)}
                   </span>
                 </div>
                 <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
@@ -1176,23 +1209,23 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                         : 'bg-[#2D6A4F]'
                     }`}
                     style={{
-                      width: `${Math.max(0, Math.min(100, selectedMetric.costConsumedPercent ?? 0))}%`,
+                      width: `${Math.max(0, Math.min(100, actualCostConsumedPercent ?? 0))}%`,
                     }}
                   />
                 </div>
                 <p className="mt-1.5 text-[11px] text-[#64707D]">
-                  مصرف: {formatRialFaSigned(selectedMetric.consumedTotalCost)}
+                  کارکرد تأییدشده: {formatRialFaSigned(actualConsumedCost)}
                 </p>
               </div>
               <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-                  <span>مانده اعتبار واقعی</span>
+                  <span>مانده اعتبار پس از کارکرد تأییدشده</span>
                   <span
                     className={`tabular-nums ${
-                      selectedMetric.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'
+                      actualRemainingCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'
                     }`}
                   >
-                    {formatRialFaSigned(selectedMetric.remainingTotalCost)}
+                    {formatRialFaSigned(actualRemainingCost)}
                   </span>
                 </div>
                 <p className="mt-2 text-[11px] text-[#64707D]">
@@ -1200,7 +1233,7 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                 </p>
                 {selectedMetric.trackingMode === 'quantity' && (
                   <p className="mt-0.5 text-[11px] text-[#64707D]">
-                    مانده مقداری: {formatNumberFaSigned(selectedMetric.remainingQuantity, 2)} {selectedMetric.unitLabel}
+                    مانده مقداری پس از کارکرد تأییدشده: {formatNumberFaSigned(actualRemainingQuantity, 2)} {selectedMetric.unitLabel}
                   </p>
                 )}
               </div>
@@ -1338,26 +1371,34 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
 
               <div className="flex flex-col gap-3">
                 <CostControlDonutChart
-                  title="نمودار مصرف و مانده مالی"
+                  title="نمودار کارکرد واقعی و مانده اعتبار"
                   unit="rial"
                   size="sm"
                   initialTotal={selectedMetric.initialTotalCost}
-                  consumed={selectedMetric.consumedTotalCost}
-                  remaining={selectedMetric.remainingTotalCost}
-                  consumedPercent={selectedMetric.costConsumedPercent}
-                  remainingPercent={selectedMetric.costRemainingPercent}
+                  consumed={actualConsumedCost}
+                  remaining={actualRemainingCost}
+                  consumedPercent={actualCostConsumedPercent}
+                  remainingPercent={
+                    selectedMetric.initialTotalCost > 0
+                      ? (actualRemainingCost / selectedMetric.initialTotalCost) * 100
+                      : null
+                  }
                 />
                 {selectedMetric.trackingMode === 'quantity' &&
                   selectedMetric.initialQuantity > 0 && (
                     <CostControlDonutChart
-                      title={`نمودار مقداری (${selectedMetric.unitLabel})`}
+                      title={`نمودار کارکرد تأییدشده مقداری (${selectedMetric.unitLabel})`}
                       unit="qty"
                       size="sm"
                       initialTotal={selectedMetric.initialQuantity}
-                      consumed={selectedMetric.consumedQuantity}
-                      remaining={selectedMetric.remainingQuantity}
-                      consumedPercent={selectedMetric.qtyConsumedPercent}
-                      remainingPercent={selectedMetric.qtyRemainingPercent}
+                      consumed={actualConsumedQuantity}
+                      remaining={actualRemainingQuantity}
+                      consumedPercent={actualQtyConsumedPercent}
+                      remainingPercent={
+                        selectedMetric.initialQuantity > 0
+                          ? (actualRemainingQuantity / selectedMetric.initialQuantity) * 100
+                          : null
+                      }
                     />
                   )}
               </div>

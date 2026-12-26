@@ -1303,9 +1303,9 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                     <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedPaid)}</div>
                   </div>
                   <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">مانده اعتبار / مقدار</div>
-                    <div className={`mt-0.5 font-bold ${selectedMetric.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
-                      {formatRialFaSigned(selectedMetric.remainingTotalCost)}
+                    <div className="text-[10.5px] text-[#64707D]">مانده اعتبار پس از کارکرد تأییدشده</div>
+                    <div className={`mt-0.5 font-bold ${actualRemainingCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
+                      {formatRialFaSigned(actualRemainingCost)}
                     </div>
                   </div>
                 </div>

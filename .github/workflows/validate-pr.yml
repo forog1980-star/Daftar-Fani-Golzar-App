@@ -50,6 +50,9 @@ jobs:
       - name: Verify current-year project codes, percentages, and relationships
         run: bun run test:budget-tracking
 
+      - name: Verify integrated work-order, cost basket, and dossier reconciliation
+        run: bun run tsx scripts/verify-integrated-workflow.ts
+
       - name: Verify Windows first-run folder selection, 2-generation backup, safe exit, and README
         run: bun run test:storage-backup
 

@@ -1522,7 +1522,25 @@ export function evaluateReviewDossierFinalization(
       rateOk
   );
 
-  const recomputedTech = recomputeTechnicalControlAmounts(dossier.technical);
+  const linkedExecutionIds = new Set<string>([
+    ...(dossier.linkedExecutionReportIds ?? []),
+    ...dossier.documents
+      .filter((doc) => doc.sourceRefType === 'execution-report' && doc.sourceRefId)
+      .map((doc) => doc.sourceRefId as string),
+  ]);
+  const matchedLinkedReports = (context?.executionReports ?? []).filter(
+    (report) =>
+      linkedExecutionIds.has(report.id) &&
+      report.projectId === dossier.projectId &&
+      report.workOrderId === dossier.workOrderId
+  );
+  const linkedApprovedQuantity = matchedLinkedReports
+    .filter((report) => report.status === 'تأیید فنی')
+    .reduce((sum, report) => sum + safeFiniteNumber(report.quantity), 0);
+  const recomputedTech =
+    linkedExecutionIds.size > 0
+      ? dossier.technical
+      : recomputeTechnicalControlAmounts(dossier.technical);
   const expectedExpenseDocsTotal = computeReviewDossierExpenseDocsTotal(dossier.documents);
   const finExpense = Number(dossier.financial.expenseDocsAmount) || 0;
   const finReported = Number(dossier.financial.reportedWorkAmount) || 0;
@@ -1545,7 +1563,7 @@ export function evaluateReviewDossierFinalization(
     finPaid >= 0;
 
   const mismatchReasons: string[] = [];
-  if (expectedExpenseDocsTotal > 0 && Math.abs(finExpense - expectedExpenseDocsTotal) >= 1) {
+  if (Math.abs(finExpense - expectedExpenseDocsTotal) >= 1) {
     mismatchReasons.push(
       `مبلغ اسناد هزینه (${formatRialFaSigned(finExpense)}) با جمع فاکتورها و اسناد هزینه ثبت‌شده (${formatRialFaSigned(expectedExpenseDocsTotal)}) مطابقت ندارد.`
     );
@@ -1586,12 +1604,19 @@ export function evaluateReviewDossierFinalization(
 
   // Transparent warning (never hides missing real execution reports!)
   const warnings: string[] = [];
-  const hasLinkedRealExecReport =
-    (dossier.linkedExecutionReportIds ?? []).length > 0 ||
-    dossier.documents.some(
-      (doc) => doc.kind === 'گزارش انجام کار' && doc.sourceRefType === 'execution-report' && Boolean(doc.sourceRefId)
-    );
-  if ((accepted > 0 || reviewed > 0 || reported > 0) && !hasLinkedRealExecReport) {
+  const hasLinkedRealExecReport = matchedLinkedReports.length > 0;
+  const requiresExecutionSource =
+    reported > 0 ||
+    reviewed > 0 ||
+    accepted > 0 ||
+    finReported > 0 ||
+    finReviewed > 0 ||
+    (finAccepted ?? 0) > 0;
+  const executionSourceOk =
+    !requiresExecutionSource ||
+    (hasLinkedRealExecReport &&
+      (accepted <= 0 || linkedApprovedQuantity + 1e-6 >= accepted));
+  if (requiresExecutionSource && !hasLinkedRealExecReport) {
     warnings.push(
       'مقدار فنی کارکرد در پرونده رسیدگی وارد شده، اما هیچ گزارش اجرای واقعی از دفتر گزارش‌های دستورکار به این پرونده متصل نیست. سند هزینه هرگز جایگزین گزارش انجام کار نمی‌شود.'
     );
@@ -1601,16 +1626,10 @@ export function evaluateReviewDossierFinalization(
       'فقط فاکتور/سند هزینه ثبت شده و گزارش اجرای واقعی متصل نیست؛ پیشرفت تأییدشده دستورکار بدون گزارش واقعی تأیید فنی افزایش نمی‌یابد.'
     );
   }
-  if (context?.executionReports && hasLinkedRealExecReport) {
-    const linkedSet = new Set(dossier.linkedExecutionReportIds ?? []);
-    const matchedApproved = context.executionReports.some(
-      (r) => r.projectId === dossier.projectId && r.workOrderId === dossier.workOrderId && linkedSet.has(r.id) && r.status === 'تأیید فنی'
+  if (accepted > 0 && hasLinkedRealExecReport && linkedApprovedQuantity + 1e-6 < accepted) {
+    warnings.push(
+      'مقدار قابل‌قبول پرونده از مقدار گزارش‌های اجرای متصل با وضعیت «تأیید فنی» بیشتر است.'
     );
-    if (accepted > 0 && !matchedApproved) {
-      warnings.push(
-        'مقدار قابل‌قبول در پرونده رسیدگی ثبت شده، اما گزارش اجرای واقعی متصل هنوز وضعیت «تأیید فنی» نگرفته است.'
-      );
-    }
   }
 
   const finalCheckOk = Boolean(
@@ -1654,6 +1673,16 @@ export function evaluateReviewDossierFinalization(
           : !rateOk
             ? 'با وجود مقدار بررسی‌شده یا قابل‌قبول، نرخ واحد باید بزرگ‌تر از صفر باشد.'
             : 'واحد اندازه‌گیری یا نظر فنی مرحله ۴ تکمیل نشده است.',
+    },
+    {
+      key: 'execution-source',
+      label: 'وجود گزارش اجرای واقعی متصل و منطبق با مقدار قابل‌قبول',
+      ok: executionSourceOk,
+      detail: executionSourceOk
+        ? 'گزارش اجرای واقعی متصل با مقدار کارکرد قابل‌قبول تطبیق دارد.'
+        : !hasLinkedRealExecReport
+          ? 'برای مقدار کارکرد ثبت‌شده، گزارش اجرای واقعی از دفتر دستورکار به پرونده متصل نشده است؛ سند هزینه جایگزین گزارش اجرا نیست.'
+          : 'مقدار قابل‌قبول پرونده از مقدار گزارش‌های اجرای تأییدشده بیشتر است.',
     },
     {
       key: 'financial',
@@ -1744,10 +1773,15 @@ export function finalizeReviewDossier(
     preservedPreviousTransfers.unshift(dossier.ledgerTransfer);
   }
 
-  const recomputedTech = recomputeTechnicalControlAmounts(dossier.technical);
+  const recomputedTech =
+    (dossier.linkedExecutionReportIds ?? []).length > 0
+      ? dossier.technical
+      : recomputeTechnicalControlAmounts(dossier.technical);
+  const explicitAcceptedWorkAmount = Number(dossier.financial.acceptedWorkAmount);
   const resolvedAcceptedWorkAmount =
-    dossier.financial.acceptedWorkAmount !== undefined && Number.isFinite(Number(dossier.financial.acceptedWorkAmount))
-      ? Number(dossier.financial.acceptedWorkAmount)
+    Number.isFinite(explicitAcceptedWorkAmount) &&
+    !(explicitAcceptedWorkAmount === 0 && Number(dossier.technical.acceptedQuantity) > 0)
+      ? explicitAcceptedWorkAmount
       : recomputedTech.computedAcceptedAmount;
 
   const snapshot: ReviewDossierLedgerTransfer = {
@@ -1872,7 +1906,9 @@ function getJalaliYearMonth(isoDate: string): { jy: number; jm: number } | null 
 export function computeProjectReviewLedgerRows(
   projectId: string,
   dossiers: WorkOrderReviewDossier[] = [],
-  filter: ReviewLedgerFilter = { preset: 'all' }
+  filter: ReviewLedgerFilter = { preset: 'all' },
+  items: CostControlItem[] = [],
+  workOrders: CostControlWorkOrder[] = []
 ): ComputedProjectReviewLedgerSummary {
   const byDossierId = new Map<string, WorkOrderReviewDossier>();
   for (const d of dossiers) {
@@ -1886,10 +1922,34 @@ export function computeProjectReviewLedgerRows(
     }
   }
 
+  const itemById = new Map(
+    items.filter((item) => item.projectId === projectId).map((item) => [item.id, item])
+  );
+  const workOrderById = new Map(
+    workOrders.filter((workOrder) => workOrder.projectId === projectId).map((workOrder) => [workOrder.id, workOrder])
+  );
   const allRows: ProjectReviewLedgerRow[] = [];
   for (const d of byDossierId.values()) {
     const tx = d.ledgerTransfer!;
     const finalizedDate = tx.transferredAt.slice(0, 10);
+    const linkedWorkOrder = workOrderById.get(d.workOrderId);
+    const topicId =
+      d.itemId ||
+      linkedWorkOrder?.itemId ||
+      linkedWorkOrder?.linkedItemIds?.[0] ||
+      d.linkedItemIds?.[0] ||
+      '';
+    const resolvedTopicTitle = itemById.get(topicId)?.title || d.topicTitle || 'بدون موضوع مشخص';
+    const technicalAcceptedAmount =
+      safeFiniteNumber(d.technical.computedAcceptedAmount) ||
+      safeFiniteNumber(d.technical.acceptedQuantity) * safeFiniteNumber(d.technical.unitRate);
+    const technicalReviewedAmount =
+      safeFiniteNumber(d.technical.computedReviewedAmount) ||
+      safeFiniteNumber(d.technical.reviewedQuantity) * safeFiniteNumber(d.technical.unitRate);
+    const technicalReportedAmount =
+      safeFiniteNumber(d.technical.computedReportedAmount) ||
+      safeFiniteNumber(d.technical.reportedQuantity) * safeFiniteNumber(d.technical.unitRate);
+    const allExpenseDocsAmount = computeReviewDossierExpenseDocsTotal(d.documents);
     allRows.push({
       dossierId: d.id,
       transferId: tx.transferId,
@@ -1897,7 +1957,7 @@ export function computeProjectReviewLedgerRows(
       caseNumber: d.caseNumber,
       workOrderId: d.workOrderId,
       workOrderNumber: d.workOrderNumber,
-      topicTitle: d.topicTitle || 'بدون موضوع مشخص',
+      topicTitle: resolvedTopicTitle,
       contractorName: d.contractorName || '—',
       periodLabel: d.periodLabel || '—',
       periodStart: d.periodStart,
@@ -1906,10 +1966,14 @@ export function computeProjectReviewLedgerRows(
       acceptedQuantity: tx.acceptedQuantity,
       rejectedQuantity: tx.rejectedQuantity,
       unit: tx.unit || 'عدد',
-      expenseDocsAmount: tx.expenseDocsAmount,
-      reportedWorkAmount: tx.reportedWorkAmount,
-      reviewedWorkAmount: tx.reviewedWorkAmount,
-      acceptedWorkAmount: tx.acceptedWorkAmount ?? 0,
+      expenseDocsAmount:
+        tx.expenseDocsAmount || allExpenseDocsAmount,
+      reportedWorkAmount:
+        tx.reportedWorkAmount || technicalReportedAmount,
+      reviewedWorkAmount:
+        tx.reviewedWorkAmount || technicalReviewedAmount,
+      acceptedWorkAmount:
+        tx.acceptedWorkAmount || technicalAcceptedAmount,
       submittedStatementAmount: tx.submittedStatementAmount,
       approvedStatementAmount: tx.approvedStatementAmount,
       confirmedPaidAmount: tx.confirmedPaidAmount,

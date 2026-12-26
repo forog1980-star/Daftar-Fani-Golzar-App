@@ -37,6 +37,7 @@ import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
 import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import { isConfirmCancelledError, runWithConfirmBypass } from '../../../utils/globalConfirm';
+import { syncFinancialsFromTechnicalAndDocs } from '../integratedWorkflow';
 import {
   computeProjectReviewLedgerRows,
   computeReviewDossierExpenseDocsTotal,
@@ -411,15 +412,22 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   ): Promise<boolean> => {
     setBusy(true);
     try {
-      const nextList = dossiers.some((d) => d.id === updated.id)
-        ? dossiers.map((d) => (d.id === updated.id ? updated : d))
-        : [updated, ...dossiers];
+      const synchronized = syncFinancialsFromTechnicalAndDocs(
+        updated,
+        executionReports,
+        items,
+        workOrders
+      );
+      const record = synchronized.dossier;
+      const nextList = dossiers.some((d) => d.id === record.id)
+        ? dossiers.map((d) => (d.id === record.id ? record : d))
+        : [record, ...dossiers];
       await onSaveLedger({
         ...ledger,
         reviewDossiers: nextList,
         updatedAt: new Date().toISOString(),
       });
-      setDraft(structuredClone(updated));
+      setDraft(structuredClone(record));
       if (successText) showToast(true, successText);
       return true;
     } catch (err) {
@@ -900,9 +908,15 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   const handleFinalizeConfirm = async () => {
     if (!draft) return;
     // First ensure stage is auto-evaluated cleanly if all fields are completed
+    const synchronized = syncFinancialsFromTechnicalAndDocs(
+      draft,
+      executionReports,
+      items,
+      workOrders
+    );
     const prepared: WorkOrderReviewDossier = {
-      ...draft,
-      currentStage: inferCompletedStage(draft),
+      ...synchronized.dossier,
+      currentStage: inferCompletedStage(synchronized.dossier),
     };
     const res = finalizeReviewDossier(prepared, prepared.responsibleName || undefined, {
       projectStatements,
@@ -992,32 +1006,21 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
 
   const handleAutoFillFinancials = () => {
     if (!draft) return;
-    const expTotal = computeReviewDossierExpenseDocsTotal(draft.documents);
-    const repSummary = computeReviewDossierReportedDocsTotal(draft.documents);
-    const tech = recomputeTechnicalControlAmounts(draft.technical);
-    setDraft({
-      ...draft,
-      technical: tech,
-      financial: {
-        ...draft.financial,
-        expenseDocsAmount: expTotal > 0 ? expTotal : draft.financial.expenseDocsAmount,
-        reportedWorkAmount:
-          tech.computedReportedAmount > 0
-            ? tech.computedReportedAmount
-            : repSummary.totalAmount > 0
-              ? repSummary.totalAmount
-              : draft.financial.reportedWorkAmount,
-        reviewedWorkAmount:
-          tech.computedReviewedAmount > 0
-            ? tech.computedReviewedAmount
-            : draft.financial.reviewedWorkAmount,
-        acceptedWorkAmount:
-          tech.computedAcceptedAmount > 0
-            ? tech.computedAcceptedAmount
-            : (draft.financial.acceptedWorkAmount ?? 0),
-      },
-    });
-    showToast(true, 'مبالغ تفکیک‌شده از مدارک و کنترل فنی بارگذاری شد. در صورت نیاز بررسی و ذخیره کنید.');
+    const synchronized = syncFinancialsFromTechnicalAndDocs(
+      draft,
+      executionReports,
+      items,
+      workOrders
+    );
+    setDraft(synchronized.dossier);
+    const warningText =
+      synchronized.warnings.length > 0
+        ? ` هشدار: ${synchronized.warnings.join(' ')}`
+        : '';
+    showToast(
+      true,
+      `مبالغ اسناد هزینه و کارکرد از منابع متصل محاسبه شد (${toPersianDigits(synchronized.linkedReportsCount)} گزارش اجرا).${warningText} سپس تغییرات را ذخیره کنید.`
+    );
   };
 
   // Derived data
@@ -1038,17 +1041,23 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
 
   const ledgerSummary = useMemo(
     () =>
-      computeProjectReviewLedgerRows(project.id, dossiers, {
-        preset: ledgerPreset,
-        jalaliYear: ledgerYear,
-        jalaliMonth: ledgerMonth,
-        jalaliQuarter: ledgerQuarter,
-        jalaliHalf: ledgerHalf,
-        fromDate: ledgerFromDate || undefined,
-        toDate: ledgerToDate || undefined,
-        workOrderId: ledgerWoFilter || undefined,
-        searchQuery: ledgerSearch || globalSearchQuery || undefined,
-      }),
+      computeProjectReviewLedgerRows(
+        project.id,
+        dossiers,
+        {
+          preset: ledgerPreset,
+          jalaliYear: ledgerYear,
+          jalaliMonth: ledgerMonth,
+          jalaliQuarter: ledgerQuarter,
+          jalaliHalf: ledgerHalf,
+          fromDate: ledgerFromDate || undefined,
+          toDate: ledgerToDate || undefined,
+          workOrderId: ledgerWoFilter || undefined,
+          searchQuery: ledgerSearch || globalSearchQuery || undefined,
+        },
+        items,
+        workOrders
+      ),
     [
       project.id,
       dossiers,
@@ -1062,6 +1071,8 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       ledgerWoFilter,
       ledgerSearch,
       globalSearchQuery,
+      items,
+      workOrders,
     ]
   );
 
@@ -1073,10 +1084,15 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
     () =>
       draft
         ? evaluateReviewDossierFinalization(
-            {
-              ...draft,
-              currentStage: inferCompletedStage(draft),
-            },
+            syncFinancialsFromTechnicalAndDocs(
+              {
+                ...draft,
+                currentStage: inferCompletedStage(draft),
+              },
+              executionReports,
+              items,
+              workOrders
+            ).dossier,
             {
               projectStatements,
               projectPayments,

@@ -172,6 +172,8 @@ export interface WorkOrderExecutionReport {
   unit: string;
   unitCost: number;
   computedAmount: number;
+  /** Mandatory explanation when this stage uses a rate different from its parent work order. */
+  rateVarianceReason?: string;
   description: string;
   recorderName?: string;
   executorName?: string;

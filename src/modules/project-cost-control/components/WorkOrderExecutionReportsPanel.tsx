@@ -132,10 +132,11 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   const [fQty, setFQty] = useState('');
   const [fUnit, setFUnit] = useState(workOrder.unit || 'عدد');
   const [fUnitCost, setFUnitCost] = useState(String(workOrder.unitCost || ''));
+  const [fRateVarianceReason, setFRateVarianceReason] = useState('');
   const [fDesc, setFDesc] = useState('');
   const [fRecorder, setFRecorder] = useState('');
   const [fExecutor, setFExecutor] = useState(workOrder.executorName || '');
-  const [fStatus, setFStatus] = useState<ExecutionReportStatus>('ثبت اولیه گزارش اجرا');
+  const [fStatus, setFStatus] = useState<ExecutionReportStatus>('تأیید فنی');
   const [fSupervisorNote, setFSupervisorNote] = useState('');
   const [fLinkedStatementId, setFLinkedStatementId] = useState('');
   const [fLinkedStageIds, setFLinkedStageIds] = useState<string[]>([]);
@@ -161,10 +162,11 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFQty('');
     setFUnit(workOrder.unit || 'عدد');
     setFUnitCost(String(workOrder.unitCost || ''));
+    setFRateVarianceReason('');
     setFDesc('');
     setFRecorder('');
     setFExecutor(workOrder.executorName || '');
-    setFStatus('ثبت اولیه گزارش اجرا');
+    setFStatus('تأیید فنی');
     setFSupervisorNote('');
     setFLinkedStatementId('');
     setFLinkedStageIds(getEffectiveWorkOrderStageIds(workOrder));
@@ -179,10 +181,11 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       fQty: '',
       fUnit: workOrder.unit || 'عدد',
       fUnitCost: String(workOrder.unitCost || ''),
+      fRateVarianceReason: '',
       fDesc: '',
       fRecorder: '',
       fExecutor: workOrder.executorName || '',
-      fStatus: 'ثبت اولیه گزارش اجرا',
+      fStatus: 'تأیید فنی',
       fSupervisorNote: '',
       fLinkedStatementId: '',
       fLinkedStageIds: getEffectiveWorkOrderStageIds(workOrder),
@@ -211,6 +214,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     fQty,
     fUnit,
     fUnitCost,
+    fRateVarianceReason,
     fDesc,
     fRecorder,
     fExecutor,
@@ -246,6 +250,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFQty(String(rep.quantity));
     setFUnit(rep.unit || workOrder.unit || 'عدد');
     setFUnitCost(String(rep.unitCost));
+    setFRateVarianceReason(rep.rateVarianceReason || '');
     setFDesc(rep.description || '');
     setFRecorder(rep.recorderName || '');
     setFExecutor(rep.executorName || '');
@@ -264,6 +269,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       fQty: String(rep.quantity),
       fUnit: rep.unit || workOrder.unit || 'عدد',
       fUnitCost: String(rep.unitCost),
+      fRateVarianceReason: rep.rateVarianceReason || '',
       fDesc: rep.description || '',
       fRecorder: rep.recorderName || '',
       fExecutor: rep.executorName || '',
@@ -289,8 +295,28 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       setFeedback({ tone: 'error', text: 'مقدار کارکرد انجام‌شده باید بزرگ‌تر از صفر باشد.' });
       return false;
     }
-    if (unitCost < 0) {
-      setFeedback({ tone: 'error', text: 'بهای واحد کارکرد نمی‌تواند منفی باشد.' });
+    if (unitCost <= 0) {
+      setFeedback({ tone: 'error', text: 'بهای واحد کارکرد باید بزرگ‌تر از صفر باشد.' });
+      return false;
+    }
+    const rateChanged = Math.abs(unitCost - (Number(workOrder.unitCost) || 0)) > 0.01;
+    if (rateChanged && !fRateVarianceReason.trim()) {
+      setFeedback({ tone: 'error', text: 'برای تغییر بهای واحد نسبت به دستورکار اصلی، ثبت دلیل تغییر نرخ الزامی است.' });
+      return false;
+    }
+    const approvedQuantityWithoutCurrent = allReports
+      .filter((report) => report.workOrderId === workOrder.id && report.projectId === project.id && report.status === 'تأیید فنی' && report.id !== editingId)
+      .reduce((sum, report) => sum + Math.max(0, Number(report.quantity) || 0), 0);
+    if (
+      fStatus === 'تأیید فنی' &&
+      Number(workOrder.quantity) > 0 &&
+      approvedQuantityWithoutCurrent + qty > Number(workOrder.quantity) + 1e-6
+    ) {
+      const remaining = Math.max(0, Number(workOrder.quantity) - approvedQuantityWithoutCurrent);
+      setFeedback({
+        tone: 'error',
+        text: `ثبت این گزارش باعث بیش‌ثبت کارکرد می‌شود. مانده قابل تأیید دستورکار فقط ${toPersianDigits(remaining)} ${workOrder.unit || 'عدد'} است.`,
+      });
       return false;
     }
     if (
@@ -329,6 +355,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       unit: fUnit.trim() || workOrder.unit || 'عدد',
       unitCost,
       computedAmount,
+      rateVarianceReason: rateChanged ? fRateVarianceReason.trim() : undefined,
       description: fDesc.trim(),
       recorderName: fRecorder.trim() || undefined,
       executorName: fExecutor.trim() || undefined,
@@ -401,6 +428,21 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     rep: WorkOrderExecutionReport,
     nextStatus: ExecutionReportStatus
   ) => {
+    if (nextStatus === 'تأیید فنی') {
+      const approvedWithoutTarget = allReports
+        .filter((report) => report.workOrderId === workOrder.id && report.projectId === project.id && report.status === 'تأیید فنی' && report.id !== rep.id)
+        .reduce((sum, report) => sum + Math.max(0, Number(report.quantity) || 0), 0);
+      if (
+        Number(workOrder.quantity) > 0 &&
+        approvedWithoutTarget + Math.max(0, Number(rep.quantity) || 0) > Number(workOrder.quantity) + 1e-6
+      ) {
+        setFeedback({
+          tone: 'error',
+          text: 'تأیید این گزارش از مقدار اولیه دستورکار عبور می‌کند؛ ابتدا مقدار گزارش یا دستورکار را بررسی کنید.',
+        });
+        return;
+      }
+    }
     const now = new Date().toISOString();
     const updated: WorkOrderExecutionReport = {
       ...rep,
@@ -690,6 +732,19 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
                 className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs"
               />
             </div>
+            {Math.abs(parseLocaleNum(fUnitCost) - (Number(workOrder.unitCost) || 0)) > 0.01 && (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#9A5B12]">دلیل تغییر نرخ نسبت به دستورکار *</label>
+                <input
+                  type="text"
+                  required
+                  value={fRateVarianceReason}
+                  onChange={(e) => setFRateVarianceReason(e.target.value)}
+                  placeholder="علت مستند تغییر نرخ را بنویسید..."
+                  className="h-9 w-full rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-2.5 text-xs"
+                />
+              </div>
+            )}
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[#526071]">
                 مبلغ کارکرد محاسبه‌شده

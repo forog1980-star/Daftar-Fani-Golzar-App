@@ -80,6 +80,7 @@ function computeFinancialBreakdown(params: {
   projectEvents: FinancialEvent[];
   estimatedTopicsCredit: number;
   workOrderActualCost: number;
+  workOrderCommitmentTotal: number;
   executionRecordedTotal: number;
   executionApprovedTotal: number;
 }): IntegratedFinancialBreakdown {
@@ -98,7 +99,7 @@ function computeFinancialBreakdown(params: {
     estimatedTopicsCredit: params.estimatedTopicsCredit,
     committedAmount: fin.committedAmount,
     workOrderActualCost: params.workOrderActualCost,
-    workOrderInitialTotal: params.workOrderActualCost,
+    workOrderInitialTotal: params.workOrderCommitmentTotal,
     executionRecordedTotal: params.executionRecordedTotal,
     executionApprovedTotal: params.executionApprovedTotal,
     submittedStatementsAmount: fin.submittedGrossTotal,
@@ -160,10 +161,14 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
 
   const reviewLedgerSummary = useMemo(
     () =>
-      computeProjectReviewLedgerRows(project.id, ledger.reviewDossiers ?? [], {
-        preset: 'all',
-      }),
-    [project.id, ledger.reviewDossiers]
+      computeProjectReviewLedgerRows(
+        project.id,
+        ledger.reviewDossiers ?? [],
+        { preset: 'all' },
+        ledger.items,
+        ledger.workOrders
+      ),
+    [project.id, ledger.reviewDossiers, ledger.items, ledger.workOrders]
   );
 
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
@@ -177,7 +182,8 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         projectPayments,
         projectEvents,
         estimatedTopicsCredit: summary.totalInitialCost,
-        workOrderActualCost: uniqueWoCost,
+        workOrderActualCost: execSummary.totalApprovedAmount,
+        workOrderCommitmentTotal: uniqueWoCost,
         executionRecordedTotal: execSummary.totalRecordedAmount,
         executionApprovedTotal: execSummary.totalApprovedAmount,
       }),

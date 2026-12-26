@@ -210,7 +210,9 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
       computeProjectReviewLedgerRows(
         project.id,
         ledger.reviewDossiers ?? [],
-        { preset: 'all' }
+        { preset: 'all' },
+        ledger.items,
+        ledger.workOrders
       ),
     [project.id, ledger.reviewDossiers]
   );
@@ -252,7 +254,11 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
       allocatedCredit: finLedger.allocatedCredit,
       estimatedTopicsCredit: summary.totalInitialCost,
       committedAmount: finLedger.committedAmount,
-      workOrderActualCost: uniqueWoCost,
+      workOrderActualCost: executionSummary.totalApprovedAmount,
+      workOrderInitialTotal: uniqueWoCost,
+      executionRecordedTotal: executionSummary.totalRecordedAmount,
+      executionApprovedTotal: executionSummary.totalApprovedAmount,
+      remainingCommitmentAmount: uniqueWoCost - executionSummary.totalApprovedAmount,
       submittedStatementsAmount: finLedger.submittedGrossTotal,
       approvedStatementsAmount: finLedger.approvedPayableTotal,
       confirmedPaidAmount: finLedger.confirmedPaidTotal,
@@ -755,7 +761,9 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
     { label: 'اعتبار تخصیص‌یافته', value: integratedFinancial.allocatedCredit },
     { label: 'اعتبار برآوردی موضوعات', value: integratedFinancial.estimatedTopicsCredit },
     { label: 'مبلغ تعهدشده', value: integratedFinancial.committedAmount },
-    { label: 'هزینه واقعی دستورکار (یکتا)', value: integratedFinancial.workOrderActualCost },
+    { label: 'مبلغ کل دستورکارها (تعهد)', value: integratedFinancial.workOrderInitialTotal ?? 0 },
+    { label: 'کارکرد گزارش‌شده', value: integratedFinancial.executionRecordedTotal ?? 0 },
+    { label: 'کارکرد تأییدشده فنی', value: integratedFinancial.executionApprovedTotal ?? integratedFinancial.workOrderActualCost },
     { label: 'صورت‌وضعیت ارائه‌شده', value: integratedFinancial.submittedStatementsAmount },
     { label: 'صورت‌وضعیت تأییدشده', value: integratedFinancial.approvedStatementsAmount },
     { label: 'پرداخت‌شده قطعی با سند', value: integratedFinancial.confirmedPaidAmount },

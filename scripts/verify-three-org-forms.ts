@@ -383,12 +383,21 @@ async function main() {
     path.join(rootDir, 'src/components/budget/BudgetView.tsx'),
     'utf8'
   );
+  const proposalFormBlock = budgetViewSrc.match(
+    /\{subTab === 'org-proposal' && \([\s\S]*?<OrgBudgetProposalFormView[\s\S]*?\/>\s*\)\}/
+  )?.[0] ?? '';
+  const trackingFormBlock = budgetViewSrc.match(
+    /\{subTab === 'org-tracking' && \([\s\S]*?<OrgBudgetTrackingFormView[\s\S]*?\/>\s*\)\}/
+  )?.[0] ?? '';
+
   assert.ok(
     budgetViewSrc.includes("handleSelectSubTab('org-proposal')") &&
       budgetViewSrc.includes("handleSelectSubTab('org-tracking')") &&
-      budgetViewSrc.includes("onBack={() => handleSelectSubTab('proposals')}") &&
-      budgetViewSrc.includes("onBack={() => handleSelectSubTab('credits')}"),
-    'BudgetView must host org-proposal inside proposals and org-tracking inside credits with explicit internal onBack navigation'
+      proposalFormBlock.includes('onBack=') &&
+      /onBack\s*=\s*\{\(\)\s*=>\s*\(onBack\s*\?\s*onBack\(\)\s*:\s*handleSelectSubTab\('proposals'\)\)\}/.test(proposalFormBlock) &&
+      trackingFormBlock.includes('onBack=') &&
+      /onBack\s*=\s*\{\(\)\s*=>\s*\(onBack\s*\?\s*onBack\(\)\s*:\s*handleSelectSubTab\('credits'\)\)\}/.test(trackingFormBlock),
+    'BudgetView must render each organizational form under its matching subtab and provide a working return callback to proposals/credits'
   );
 
   console.log('[6/6] Binary PDF 1.4, FloatingWindow portal, Vite dev SW off, and Budget tab placement checks passed.');

@@ -1207,7 +1207,9 @@ export const UnifiedDossierExportsPanel: React.FC<UnifiedDossierExportsPanelProp
         projectPayments,
         projectEvents,
         estimatedTopicsCredit: summary.totalInitialCost,
-        workOrderActualCost: summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost,
+        workOrderActualCost: executionSummary.totalApprovedAmount,
+        workOrderCommitmentTotal:
+          summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost,
         executionRecordedTotal: executionSummary.totalRecordedAmount,
         executionApprovedTotal: executionSummary.totalApprovedAmount,
       }),

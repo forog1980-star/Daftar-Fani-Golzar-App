@@ -43,9 +43,15 @@ import {
   CostControlWorkOrder,
   EXECUTION_REPORT_STATUSES,
   ExecutionReportStatus,
+  ExecutionStageExpenseDoc,
+  ExecutionStageExpenseDocKind,
   ProjectCostControlLedger,
   WorkOrderExecutionReport,
 } from '../types';
+import {
+  computeWorkOrderRateVariance,
+  validateExecutionStageEntry,
+} from '../integratedWorkflow';
 
 interface WorkOrderExecutionReportsPanelProps {
   project: Project;
@@ -135,12 +141,25 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   const [fDesc, setFDesc] = useState('');
   const [fRecorder, setFRecorder] = useState('');
   const [fExecutor, setFExecutor] = useState(workOrder.executorName || '');
-  const [fStatus, setFStatus] = useState<ExecutionReportStatus>('ثبت اولیه گزارش اجرا');
+  // Policy §5-1: Technical Office registration counts as initial technical approval immediately
+  const [fStatus, setFStatus] = useState<ExecutionReportStatus>('تأیید فنی');
   const [fSupervisorNote, setFSupervisorNote] = useState('');
+  const [fRateVarianceReason, setFRateVarianceReason] = useState('');
+  const [fHasRealExecutionReport, setFHasRealExecutionReport] = useState(true);
+  const [fExpenseDocs, setFExpenseDocs] = useState<ExecutionStageExpenseDoc[]>([]);
+  const [expDocKind, setExpDocKind] = useState<ExecutionStageExpenseDocKind>('فاکتور');
+  const [expDocTitle, setExpDocTitle] = useState('');
+  const [expDocNumber, setExpDocNumber] = useState('');
+  const [expDocAmount, setExpDocAmount] = useState('');
   const [fLinkedStatementId, setFLinkedStatementId] = useState('');
   const [fLinkedStageIds, setFLinkedStageIds] = useState<string[]>([]);
   const [fLinkedItemIds, setFLinkedItemIds] = useState<string[]>([]);
   const [fLinkedAttIds, setFLinkedAttIds] = useState<string[]>([]);
+
+  const liveRateVariance = computeWorkOrderRateVariance(
+    workOrder,
+    parseLocaleNum(fUnitCost)
+  );
 
   const previewAmount = calculateExecutionReportAmount(
     parseLocaleNum(fQty),
@@ -164,8 +183,14 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFDesc('');
     setFRecorder('');
     setFExecutor(workOrder.executorName || '');
-    setFStatus('ثبت اولیه گزارش اجرا');
+    setFStatus('تأیید فنی');
     setFSupervisorNote('');
+    setFRateVarianceReason('');
+    setFHasRealExecutionReport(true);
+    setFExpenseDocs([]);
+    setExpDocTitle('');
+    setExpDocNumber('');
+    setExpDocAmount('');
     setFLinkedStatementId('');
     setFLinkedStageIds(getEffectiveWorkOrderStageIds(workOrder));
     setFLinkedItemIds(getEffectiveWorkOrderItemIds(workOrder));
@@ -182,8 +207,11 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       fDesc: '',
       fRecorder: '',
       fExecutor: workOrder.executorName || '',
-      fStatus: 'ثبت اولیه گزارش اجرا',
+      fStatus: 'تأیید فنی',
       fSupervisorNote: '',
+      fRateVarianceReason: '',
+      fHasRealExecutionReport: true,
+      fExpenseDocs: [],
       fLinkedStatementId: '',
       fLinkedStageIds: getEffectiveWorkOrderStageIds(workOrder),
       fLinkedItemIds: getEffectiveWorkOrderItemIds(workOrder),
@@ -216,6 +244,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     fExecutor,
     fStatus,
     fSupervisorNote,
+    fRateVarianceReason,
+    fHasRealExecutionReport,
+    fExpenseDocs,
     fLinkedStatementId,
     fLinkedStageIds,
     fLinkedItemIds,
@@ -251,6 +282,12 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFExecutor(rep.executorName || '');
     setFStatus(rep.status);
     setFSupervisorNote(rep.supervisorNote || '');
+    setFRateVarianceReason(rep.rateVarianceReason || '');
+    setFHasRealExecutionReport(rep.hasRealExecutionReport !== false);
+    setFExpenseDocs(rep.expenseDocs ?? []);
+    setExpDocTitle('');
+    setExpDocNumber('');
+    setExpDocAmount('');
     setFLinkedStatementId(rep.linkedStatementId || '');
     setFLinkedStageIds(rep.linkedStageIds ?? []);
     setFLinkedItemIds(rep.linkedItemIds ?? []);
@@ -269,6 +306,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       fExecutor: rep.executorName || '',
       fStatus: rep.status,
       fSupervisorNote: rep.supervisorNote || '',
+      fRateVarianceReason: rep.rateVarianceReason || '',
+      fHasRealExecutionReport: rep.hasRealExecutionReport !== false,
+      fExpenseDocs: rep.expenseDocs ?? [],
       fLinkedStatementId: rep.linkedStatementId || '',
       fLinkedStageIds: rep.linkedStageIds ?? [],
       fLinkedItemIds: rep.linkedItemIds ?? [],
@@ -304,16 +344,35 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       return false;
     }
 
+    const stageCheck = validateExecutionStageEntry({
+      workOrder,
+      existingReports: allReports,
+      editingReportId: editingId,
+      quantity: qty,
+      unitCost,
+      rateVarianceReason: fRateVarianceReason,
+      status: fStatus,
+    });
+    if (!stageCheck.valid) {
+      setFeedback({
+        tone: 'error',
+        text: stageCheck.error || 'اطلاعات مرحله اجرا معتبر نیست.',
+      });
+      return false;
+    }
+
     const now = new Date().toISOString();
     const existing = editingId ? allReports.find((r) => r.id === editingId) : undefined;
-    const computedAmount = calculateExecutionReportAmount(qty, unitCost);
+    const computedAmount = stageCheck.computedAmount;
+    const recorderClean = fRecorder.trim() || undefined;
+    const isTechApproved = fStatus === 'تأیید فنی';
     const historyEntry: CostControlHistoryEntry = {
       id: generateId('er_h'),
       timestamp: now,
-      action: existing ? 'ویرایش گزارش اجرا' : 'ثبت گزارش اجرا',
+      action: existing ? 'ویرایش مرحله اجرا' : isTechApproved ? 'ثبت و تأیید فنی اولیه مرحله' : 'ثبت مرحله اجرا',
       summary: existing
-        ? `به‌روزرسانی گزارش ${fNumber.trim()} — وضعیت: ${fStatus}`
-        : `ثبت اولیه گزارش ${fNumber.trim()} به مبلغ ${formatRialFaSigned(computedAmount)} (${fStatus})`,
+        ? `به‌روزرسانی مرحله ${fNumber.trim()} — مقدار: ${qty} ${fUnit.trim() || workOrder.unit || 'عدد'} — وضعیت: ${fStatus}`
+        : `ثبت مرحله ${fNumber.trim()} به مبلغ ${formatRialFaSigned(computedAmount)} (${fStatus})${stageCheck.rateVariance.hasVariance ? ` · اختلاف نرخ: ${formatRialFaSigned(stageCheck.rateVariance.diffPerUnit)}` : ''}`,
     };
 
     const record: WorkOrderExecutionReport = {
@@ -330,10 +389,22 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       unitCost,
       computedAmount,
       description: fDesc.trim(),
-      recorderName: fRecorder.trim() || undefined,
+      recorderName: recorderClean,
       executorName: fExecutor.trim() || undefined,
       status: fStatus,
       supervisorNote: fSupervisorNote.trim() || undefined,
+      workOrderInitialUnitCost: existing?.workOrderInitialUnitCost ?? workOrder.unitCost,
+      rateVarianceReason: stageCheck.rateVariance.hasVariance ? fRateVarianceReason.trim() : undefined,
+      expenseDocs: fExpenseDocs.length > 0 ? fExpenseDocs : undefined,
+      hasRealExecutionReport: fHasRealExecutionReport,
+      recordedBy: existing?.recordedBy ?? recorderClean,
+      recordedAt: existing?.recordedAt ?? now,
+      technicalApprovedBy: isTechApproved
+        ? existing?.technicalApprovedBy ?? recorderClean ?? 'کاربر دفتر فنی'
+        : existing?.technicalApprovedBy,
+      technicalApprovedAt: isTechApproved
+        ? existing?.technicalApprovedAt ?? now
+        : existing?.technicalApprovedAt,
       linkedStatementId: fLinkedStatementId || undefined,
       linkedStageIds: fLinkedStageIds,
       linkedItemIds: fLinkedItemIds,
@@ -537,9 +608,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         </div>
       )}
 
-      {/* Explicit Separation Notice */}
-      <div className="rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3 py-2 text-[11px] text-[#785616]">
-        درصد پیشرفت دستورکار فقط از گزارش‌های «تأیید فنی» محاسبه می‌شود. گزارش‌های پیش‌نویس، در انتظار بررسی، برگشتی و ردشده هرگز وارد پیشرفت تأییدشده نمی‌شوند و هیچ صورت‌وضعیت یا پرداختی خودکار ایجاد نمی‌شود.
+      {/* Explicit Policy & Separation Notice */}
+      <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-2 text-[11px] text-[#1E4D38]">
+        ثبت مرحله جدید توسط دفتر فنی به معنی <strong>تأیید فنی اولیه</strong> است و بلافاصله از مانده دستورکار کسر و در هزینه تجمعی پروژه منظور می‌شود. تأیید نهایی ناظر، رسیدگی مالی و پرداخت همچنان مراحل مستقل هستند و هیچ پرداختی خودکار ایجاد نمی‌شود.
       </div>
 
       {feedback && (
@@ -720,6 +791,136 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
                 placeholder="در صورت برگشت یا رد گزارش، دلیل را ثبت کنید..."
                 className="w-full rounded-lg border border-[#CEC8BA] bg-white p-2 text-xs"
               />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-[#D7D2C6] bg-white px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 tabular-nums">
+              <span>مقدار اولیه دستورکار: <strong>{formatNumberFaSigned(summary.initialQuantity)} {workOrder.unit || 'عدد'}</strong></span>
+              <span>نرخ اولیه: <strong>{formatRialFaSigned(workOrder.unitCost)}</strong></span>
+              <span>اجراشده معتبر تا این لحظه: <strong>{formatNumberFaSigned(summary.approvedQuantity)} {workOrder.unit || 'عدد'}</strong></span>
+              <span className="text-[#1D3250]">مانده دستورکار: <strong>{formatNumberFaSigned(summary.remainingQuantityVsApproved)} {workOrder.unit || 'عدد'}</strong></span>
+            </div>
+
+            {liveRateVariance.hasVariance && (
+              <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-[#E6C27A] bg-[#FDF6E4] p-3 space-y-2 text-xs text-[#7A520D]">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    اختلاف نرخ با دستورکار اولیه: {formatRialFaSigned(liveRateVariance.diffPerUnit)} به ازای هر {fUnit || workOrder.unit || 'عدد'} (نرخ اولیه دستورکار محفوظ می‌ماند)
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={fRateVarianceReason}
+                  onChange={(e) => setFRateVarianceReason(e.target.value)}
+                  placeholder="ثبت دلیل اختلاف نرخ واحد الزامی است..."
+                  className="h-9 w-full rounded-lg border border-[#E6C27A] bg-white px-2.5 text-xs text-[#1F2933]"
+                />
+              </div>
+            )}
+
+            <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-[#CAD6E6] bg-white p-3 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#1D3250]">اسناد هزینه و فاکتورهای مرتبط با این مرحله (بدون نیاز به ورود مجدد)</div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1E4D38] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fHasRealExecutionReport}
+                    onChange={(e) => setFHasRealExecutionReport(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#1E4D38]"
+                  />
+                  <span>دارای گزارش اجرای واقعی (سند هزینه جایگزین آن نمی‌شود)</span>
+                </label>
+              </div>
+              <div className="text-[10.5px] text-[#7A520D]">
+                توجه: فاکتور یا سند هزینه به‌تنهایی گزارش اجرای واقعی محسوب نمی‌شود؛ این اسناد صرفاً برای مستندسازی هزینه به همین مرحله متصل می‌شوند.
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
+                <select
+                  value={expDocKind}
+                  onChange={(e) => setExpDocKind(e.target.value as ExecutionStageExpenseDocKind)}
+                  className="h-8 rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px] sm:col-span-2"
+                >
+                  <option value="فاکتور">فاکتور</option>
+                  <option value="سند هزینه">سند هزینه</option>
+                  <option value="رسید">رسید</option>
+                  <option value="سایر">سایر</option>
+                </select>
+                <input
+                  type="text"
+                  value={expDocTitle}
+                  onChange={(e) => setExpDocTitle(e.target.value)}
+                  placeholder="عنوان سند / فاکتور..."
+                  className="h-8 rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px] sm:col-span-4"
+                />
+                <input
+                  type="text"
+                  value={expDocNumber}
+                  onChange={(e) => setExpDocNumber(e.target.value)}
+                  placeholder="شماره سند"
+                  className="h-8 rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px] sm:col-span-2"
+                />
+                <div className="sm:col-span-3">
+                  <MoneyInput
+                    unit="ریال"
+                    compact
+                    showWords={false}
+                    value={expDocAmount}
+                    onValueChange={(_, clean) => setExpDocAmount(clean)}
+                    placeholder="مبلغ (ریال)"
+                    ariaLabel="مبلغ سند هزینه"
+                    className="h-8 w-full rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanTitle = expDocTitle.trim();
+                    const amt = parseLocaleNum(expDocAmount);
+                    if (!cleanTitle || amt < 0) return;
+                    setFExpenseDocs((prev) => [
+                      ...prev,
+                      {
+                        id: generateId('stage_doc'),
+                        kind: expDocKind,
+                        title: cleanTitle,
+                        documentNumber: expDocNumber.trim() || undefined,
+                        documentDate: fDate || todayIsoDate(),
+                        amount: amt,
+                        isFieldExecutionReport: false,
+                        addedAt: new Date().toISOString(),
+                      },
+                    ]);
+                    setExpDocTitle('');
+                    setExpDocNumber('');
+                    setExpDocAmount('');
+                  }}
+                  className="h-8 rounded-lg bg-[#243B5A] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1D3250] cursor-pointer sm:col-span-1"
+                >
+                  افزودن
+                </button>
+              </div>
+              {fExpenseDocs.length > 0 && (
+                <div className="space-y-1">
+                  {fExpenseDocs.map((ed) => (
+                    <div
+                      key={ed.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2DDD2] bg-[#FAF8F3] px-2.5 py-1.5 text-[11px] tabular-nums"
+                    >
+                      <span>
+                        <strong>{ed.kind}</strong>: {ed.title}
+                        {ed.documentNumber ? ` (شماره ${toPersianDigits(ed.documentNumber)})` : ''} — {formatRialFaSigned(ed.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFExpenseDocs((prev) => prev.filter((x) => x.id !== ed.id))}
+                        className="text-[#8E2C2C] hover:underline cursor-pointer"
+                      >
+                        حذف
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-2">

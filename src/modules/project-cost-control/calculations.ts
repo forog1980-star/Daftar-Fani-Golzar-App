@@ -1395,6 +1395,43 @@ export function recomputeTechnicalControlAmounts(
 }
 
 /**
+ * Pure helper that synchronizes separated financial amounts from dossier documents,
+ * technical control, and (optionally) linked real execution reports WITHOUT manual re-typing.
+ * Never overwrites statement/payment amounts that belong to the authoritative Financial Engine.
+ */
+export function syncFinancialsFromTechnicalAndDocs(
+  dossier: WorkOrderReviewDossier
+): WorkOrderReviewDossier {
+  const expTotal = computeReviewDossierExpenseDocsTotal(dossier.documents);
+  const repSummary = computeReviewDossierReportedDocsTotal(dossier.documents);
+  const tech = recomputeTechnicalControlAmounts(dossier.technical);
+  return {
+    ...dossier,
+    technical: tech,
+    financial: {
+      ...dossier.financial,
+      expenseDocsAmount: expTotal > 0 ? expTotal : dossier.financial.expenseDocsAmount,
+      reportedWorkAmount:
+        tech.computedReportedAmount > 0
+          ? tech.computedReportedAmount
+          : repSummary.totalAmount > 0
+            ? repSummary.totalAmount
+            : dossier.financial.reportedWorkAmount,
+      reviewedWorkAmount:
+        tech.computedReviewedAmount > 0
+          ? tech.computedReviewedAmount
+          : dossier.financial.reviewedWorkAmount,
+      // Only set explicit acceptedWorkAmount when > 0, or preserve existing explicit value.
+      // Avoid stamping an accidental explicit 0 when computedAcceptedAmount is 0.
+      acceptedWorkAmount:
+        tech.computedAcceptedAmount > 0
+          ? tech.computedAcceptedAmount
+          : dossier.financial.acceptedWorkAmount,
+    },
+  };
+}
+
+/**
  * Returns a dossier from any stage to an earlier stage with a mandatory reason.
  * Preserves ALL documents, financial/technical inputs, and full audit history.
  */
@@ -1818,10 +1855,16 @@ export function openReviewDossierAmendment(
   }
   const now = new Date().toISOString();
   const nextRevision = (dossier.revision || 1) + 1;
-  const previousTransfers = [
+  const seenTransferIds = new Set<string>();
+  const previousTransfers: ReviewDossierLedgerTransfer[] = [];
+  for (const tx of [
     ...(dossier.ledgerTransfer ? [dossier.ledgerTransfer] : []),
     ...(dossier.previousTransfers ?? []),
-  ];
+  ]) {
+    if (!tx || !tx.transferId || seenTransferIds.has(tx.transferId)) continue;
+    seenTransferIds.add(tx.transferId);
+    previousTransfers.push(tx);
+  }
   const entry: ReviewDossierHistoryEntry = {
     id: createReviewHistoryId(),
     timestamp: now,
@@ -1872,8 +1915,41 @@ function getJalaliYearMonth(isoDate: string): { jy: number; jm: number } | null 
 export function computeProjectReviewLedgerRows(
   projectId: string,
   dossiers: WorkOrderReviewDossier[] = [],
-  filter: ReviewLedgerFilter = { preset: 'all' }
+  filter: ReviewLedgerFilter = { preset: 'all' },
+  refs?: {
+    items?: CostControlItem[];
+    workOrders?: CostControlWorkOrder[];
+  }
 ): ComputedProjectReviewLedgerSummary {
+  const itemById = new Map<string, CostControlItem>();
+  for (const it of refs?.items ?? []) {
+    if (it && it.id) itemById.set(it.id, it);
+  }
+  const woById = new Map<string, CostControlWorkOrder>();
+  for (const w of refs?.workOrders ?? []) {
+    if (w && w.id) woById.set(w.id, w);
+  }
+
+  const resolveLedgerTopicTitle = (d: WorkOrderReviewDossier): string => {
+    const directTitle = String(d.topicTitle || '').trim();
+    const candidateIds: string[] = [];
+    if (d.itemId && d.itemId.trim()) candidateIds.push(d.itemId.trim());
+    for (const id of d.linkedItemIds ?? []) {
+      if (id && id.trim()) candidateIds.push(id.trim());
+    }
+    const parentWo = woById.get(d.workOrderId);
+    if (parentWo) {
+      for (const id of getEffectiveWorkOrderItemIds(parentWo)) {
+        if (id && id.trim()) candidateIds.push(id.trim());
+      }
+    }
+    for (const id of candidateIds) {
+      const found = itemById.get(id);
+      if (found && found.title.trim()) return found.title.trim();
+    }
+    return directTitle || 'بدون موضوع مشخص';
+  };
+
   const byDossierId = new Map<string, WorkOrderReviewDossier>();
   for (const d of dossiers) {
     if (!d || d.projectId !== projectId || !d.id) continue;
@@ -1897,7 +1973,7 @@ export function computeProjectReviewLedgerRows(
       caseNumber: d.caseNumber,
       workOrderId: d.workOrderId,
       workOrderNumber: d.workOrderNumber,
-      topicTitle: d.topicTitle || 'بدون موضوع مشخص',
+      topicTitle: resolveLedgerTopicTitle(d),
       contractorName: d.contractorName || '—',
       periodLabel: d.periodLabel || '—',
       periodStart: d.periodStart,

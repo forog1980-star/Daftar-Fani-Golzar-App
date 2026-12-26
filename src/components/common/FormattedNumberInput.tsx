@@ -59,11 +59,12 @@ function isZeroLikeValue(value: number | string | undefined | null): boolean {
 
 function normalizeExternalNumericToCleanString(
   value: number | string | undefined | null,
-  options: { allowNegative?: boolean; allowDecimal?: boolean }
+  options: { allowNegative?: boolean; allowDecimal?: boolean; displayZero?: boolean }
 ): string {
   if (value === undefined || value === null || value === '') return '';
   if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value === 0) return '';
+    if (!Number.isFinite(value)) return '';
+    if (value === 0) return options.displayZero ? '0' : '';
     return String(value);
   }
   return sanitizeNumericInputString(value, options);
@@ -97,6 +98,8 @@ export interface MoneyInputProps {
   ariaLabel?: string;
   className?: string;
   inputRef?: React.Ref<HTMLInputElement>;
+  /** When true, numeric 0 renders as «۰» instead of empty string (distinguishes 0 vs unset) */
+  displayZero?: boolean;
 }
 
 /**
@@ -124,6 +127,7 @@ export const MoneyInput: React.FC<MoneyInputProps> = ({
   ariaLabel,
   className = '',
   inputRef,
+  displayZero = false,
 }) => {
   const localRef = useRef<HTMLInputElement | null>(null);
   const [draftNegativeOnly, setDraftNegativeOnly] = useState(false);
@@ -139,6 +143,7 @@ export const MoneyInput: React.FC<MoneyInputProps> = ({
     : normalizeExternalNumericToCleanString(value, {
         allowNegative,
         allowDecimal: effectiveAllowDecimal,
+        displayZero,
       });
   const rawParentNumeric =
     rawParentClean === '' || rawParentClean === '-' ? 0 : Number(rawParentClean);

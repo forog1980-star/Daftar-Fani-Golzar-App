@@ -2032,6 +2032,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 relations={relations}
                 letterhead={store.settings.letterhead}
                 primaryOnly
+                onSaveLedger={handleSaveCostLedger}
               />
             )
           )}

@@ -154,6 +154,24 @@ export const EXECUTION_REPORT_STATUSES: ExecutionReportStatus[] = [
   'ردشده',
 ];
 
+export type ExecutionStageExpenseDocKind = 'فاکتور' | 'سند هزینه' | 'رسید' | 'سایر';
+
+/**
+ * Expense document/invoice linked directly to a staged execution record.
+ * STRICTLY distinct from a field execution report (`isFieldExecutionReport: false`).
+ */
+export interface ExecutionStageExpenseDoc {
+  id: string;
+  kind: ExecutionStageExpenseDocKind;
+  title: string;
+  documentNumber?: string;
+  documentDate?: string;
+  amount: number;
+  description?: string;
+  isFieldExecutionReport: false;
+  addedAt: string;
+}
+
 /**
  * Independent execution report linked to a parent work order (`workOrderId`).
  * Stored in isolated `daftar_fani_project_cost_control_v1` ledger (strictly additive).
@@ -182,6 +200,16 @@ export interface WorkOrderExecutionReport {
   linkedStageIds?: string[];
   linkedItemIds?: string[];
   linkedAttachmentIds?: string[];
+  /** Additive v4 fields for unified single-entry stage workflow (all optional) */
+  workOrderInitialUnitCost?: number;
+  rateVarianceReason?: string;
+  expenseDocs?: ExecutionStageExpenseDoc[];
+  /** Explicit flag distinguishing real field execution report from invoice-only entry */
+  hasRealExecutionReport?: boolean;
+  recordedBy?: string;
+  recordedAt?: string;
+  technicalApprovedBy?: string;
+  technicalApprovedAt?: string;
   changeHistory?: CostControlHistoryEntry[];
   createdAt: string;
   updatedAt: string;
@@ -338,6 +366,7 @@ export interface ProjectCostControlLedger {
   workOrders: CostControlWorkOrder[];
   executionReports?: WorkOrderExecutionReport[];
   reviewDossiers?: WorkOrderReviewDossier[];
+  supervisorApprovals?: SupervisorStatementApproval[];
   stageControls?: StageExtendedControl[];
   entityLinks?: ProjectControlEntityLink[];
   updatedAt: string;
@@ -898,4 +927,122 @@ export interface ReviewDossierFinancialDiscrepancy {
   message: string;
 }
 
+export type SupervisorStatementApprovalStatus =
+  | 'در انتظار تأیید نهایی ناظر'
+  | 'تأیید نهایی ناظر';
 
+/**
+ * Independent supervisor final approval record for a project/work-order calculated statement.
+ * Supervisor approval NEVER creates financial approval, payment order, or payment.
+ */
+export interface SupervisorStatementApproval {
+  id: string;
+  projectId: string;
+  workOrderId?: string;
+  status: SupervisorStatementApprovalStatus;
+  approvedBy: string;
+  approvedAt: string; // ISO timestamp
+  note?: string;
+  snapshotTotals: {
+    approvedQuantityByUnit: Array<{ unit: string; quantity: number }>;
+    cumulativeApprovedCost: number;
+    remainingProjectBudget: number;
+    statementCalculatedAmount: number;
+  };
+  history: CostControlHistoryEntry[];
+}
+
+export interface ComputedWorkOrderRateVariance {
+  initialUnitCost: number;
+  stageUnitCost: number;
+  diffPerUnit: number;
+  hasVariance: boolean;
+}
+
+export interface ComputedIntegratedWorkOrderStage {
+  reportId: string;
+  reportNumber: string;
+  reportDate: string;
+  periodLabel?: string;
+  quantity: number;
+  unit: string;
+  unitCost: number;
+  initialUnitCost: number;
+  rateVariance: ComputedWorkOrderRateVariance;
+  rateVarianceReason?: string;
+  computedAmount: number;
+  expenseDocsAmount: number;
+  expenseDocsCount: number;
+  hasRealExecutionReport: boolean;
+  status: ExecutionReportStatus;
+  isApprovedForCalculations: boolean;
+  recorderName?: string;
+  technicalApprovedBy?: string;
+  technicalApprovedAt?: string;
+}
+
+export interface ComputedIntegratedWorkOrderSummary {
+  workOrderId: string;
+  workOrderNumber: string;
+  title: string;
+  topicId?: string;
+  topicTitle: string;
+  unit: string;
+  contractorName: string;
+  initialQuantity: number;
+  initialUnitCost: number;
+  initialTotalCost: number;
+  recordedQuantity: number;
+  approvedQuantity: number;
+  pendingQuantity: number;
+  returnedQuantity: number;
+  rejectedQuantity: number;
+  remainingQuantity: number;
+  cumulativeStageCost: number;
+  pendingStageCost: number;
+  expenseDocsTotal: number;
+  reviewedQuantityFromDossiers: number;
+  acceptedQuantityFromDossiers: number;
+  hasRateVariance: boolean;
+  hasAnyRealExecutionReport: boolean;
+  stages: ComputedIntegratedWorkOrderStage[];
+  statementSubmittedAmount: number;
+  statementApprovedAmount: number;
+  confirmedPaidAmount: number;
+}
+
+export interface ComputedIntegratedProjectWorkflowSummary {
+  projectId: string;
+  projectTitle: string;
+  projectCode: string;
+  /** Initial approved project budget in Rials (never mutated by stages) */
+  initialBudgetRial: number;
+  /** Initial commitment total of non-canceled work orders (separate from actual execution!) */
+  initialWorkOrdersCommitmentRial: number;
+  /** Sum of valid ('تأیید فنی') execution stage costs across all project work orders */
+  totalCumulativeApprovedCostRial: number;
+  /** Pending / under-review stage costs (excluded from cumulative approved cost) */
+  totalPendingStageCostRial: number;
+  /** Deduplicated sum of expense docs/invoices across stages & review dossiers */
+  totalExpenseDocsAmountRial: number;
+  /** Formula: initialBudgetRial - totalCumulativeApprovedCostRial */
+  remainingProjectBudgetRial: number;
+  /** Authoritative figures straight from locked `calculateProjectFinancialLedger` */
+  submittedStatementsAmountRial: number;
+  approvedStatementsAmountRial: number;
+  confirmedPaidAmountRial: number;
+  /** Quantity aggregates grouped strictly by unit (never mixes heterogeneous units) */
+  quantityByUnit: Array<{
+    unit: string;
+    initialQuantity: number;
+    recordedQuantity: number;
+    approvedQuantity: number;
+    remainingQuantity: number;
+  }>;
+  workOrders: ComputedIntegratedWorkOrderSummary[];
+  /** Independent Supervisor Final Approval gate for final statement issuance */
+  supervisorApprovalStatus: SupervisorStatementApprovalStatus;
+  latestSupervisorApproval: SupervisorStatementApproval | null;
+  canIssueFinalStatement: boolean;
+  supervisorWarningMessage: string | null;
+}

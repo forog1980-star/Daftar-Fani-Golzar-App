@@ -10,6 +10,9 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ActionItem,
@@ -59,6 +62,12 @@ import {
   ProjectCostControlLedger,
   ProjectRelation,
 } from '../types';
+import {
+  applySupervisorStatementApproval,
+  computeIntegratedProjectWorkflowSummary,
+  revokeSupervisorStatementApproval,
+  SUPERVISOR_PENDING_WARNING,
+} from '../integratedWorkflow';
 import { CostControlDonutChart } from './CostControlDonutChart';
 
 interface ProjectReportsCenterProps {
@@ -76,6 +85,7 @@ interface ProjectReportsCenterProps {
   relations: ProjectRelation[];
   letterhead: LetterheadConfig;
   primaryOnly?: boolean;
+  onSaveLedger?: (next: ProjectCostControlLedger) => Promise<void>;
 }
 
 const FORMAT_OPTIONS: Array<{
@@ -141,18 +151,30 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   relations,
   letterhead,
   primaryOnly = false,
+  onSaveLedger,
 }) => {
   const [selectedScope, setSelectedScope] = useState<CostControlExportScope | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<CostControlExportFormat | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [supervisorName, setSupervisorName] = useState(project.supervisorName || '');
+  const [supervisorNote, setSupervisorNote] = useState('');
+  const [revokeReason, setRevokeReason] = useState('');
+  const [showRevokeForm, setShowRevokeForm] = useState(false);
+  const [savingSupervisor, setSavingSupervisor] = useState(false);
+  const [supervisorFeedback, setSupervisorFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSelectedScope(null);
     setExportMenuOpen(false);
     setFeedback(null);
-  }, [project.id]);
+    setSupervisorName(project.supervisorName || '');
+    setSupervisorNote('');
+    setRevokeReason('');
+    setShowRevokeForm(false);
+    setSupervisorFeedback(null);
+  }, [project.id, project.supervisorName]);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -210,10 +232,89 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
       computeProjectReviewLedgerRows(
         project.id,
         ledger.reviewDossiers ?? [],
-        { preset: 'all' }
+        { preset: 'all' },
+        { items: ledger.items, workOrders: ledger.workOrders }
       ),
-    [project.id, ledger.reviewDossiers]
+    [project.id, ledger.reviewDossiers, ledger.items, ledger.workOrders]
   );
+
+  const integratedWorkflow = useMemo(
+    () =>
+      computeIntegratedProjectWorkflowSummary({
+        project,
+        budget,
+        ledger,
+        projectStatements,
+        projectPayments,
+        projectEvents,
+      }),
+    [project, budget, ledger, projectStatements, projectPayments, projectEvents]
+  );
+
+  const handleApproveSupervisor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveLedger) return;
+    setSupervisorFeedback(null);
+    const res = applySupervisorStatementApproval({
+      ledger,
+      summary: integratedWorkflow,
+      approverName: supervisorName,
+      note: supervisorNote,
+    });
+    if (!res.ok) {
+      setSupervisorFeedback({ ok: false, text: res.error || 'خطا در ثبت تأیید نهایی ناظر.' });
+      return;
+    }
+    setSavingSupervisor(true);
+    try {
+      await onSaveLedger(res.nextLedger);
+      setSupervisorNote('');
+      setSupervisorFeedback({
+        ok: true,
+        text: 'تأیید نهایی ناظر ثبت شد. این تأیید مستقل از تأیید مالی و پرداخت است.',
+      });
+    } catch (err) {
+      setSupervisorFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'خطا در ذخیره تأیید نهایی ناظر.',
+      });
+    } finally {
+      setSavingSupervisor(false);
+    }
+  };
+
+  const handleRevokeSupervisor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveLedger) return;
+    setSupervisorFeedback(null);
+    const res = revokeSupervisorStatementApproval({
+      ledger,
+      projectId: project.id,
+      actorName: supervisorName || project.supervisorName || 'کاربر',
+      reason: revokeReason,
+    });
+    if (!res.ok) {
+      setSupervisorFeedback({ ok: false, text: res.error || 'ثبت دلیل لغو تأیید ناظر الزامی است.' });
+      return;
+    }
+    setSavingSupervisor(true);
+    try {
+      await onSaveLedger(res.nextLedger);
+      setRevokeReason('');
+      setShowRevokeForm(false);
+      setSupervisorFeedback({
+        ok: true,
+        text: 'وضعیت صورت‌وضعیت به «در انتظار تأیید نهایی ناظر» برگشت و سابقه قبلی حفظ شد.',
+      });
+    } catch (err) {
+      setSupervisorFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'خطا در برگشت وضعیت تأیید ناظر.',
+      });
+    } finally {
+      setSavingSupervisor(false);
+    }
+  };
 
   const woProgressMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computeWorkOrderApprovedProgress>>();
@@ -622,6 +723,342 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
     ? DOSSIER_REPORTS_CATALOG.find((r) => r.scope === selectedScope) ?? null
     : null;
 
+  const renderCalculatedStatementPanel = () => {
+    const latestApproval = integratedWorkflow.latestSupervisorApproval;
+    const isApproved = integratedWorkflow.canIssueFinalStatement;
+
+    return (
+      <section className="overflow-hidden rounded-xl border border-[#CAD6E6] bg-[#FFFFFF] shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE5F0] bg-[#F4F7FB] px-4 py-3">
+          <div className="space-y-0.5">
+            <h4 className="flex items-center gap-1.5 text-sm font-bold text-[#1D3250]">
+              {isApproved ? (
+                <ShieldCheck className="h-4 w-4 text-[#1E4D38]" />
+              ) : (
+                <ShieldAlert className="h-4 w-4 text-[#7A520D]" />
+              )}
+              صورت‌وضعیت محاسبه‌شده (بدون ورود دوباره اطلاعات) و تأیید نهایی ناظر
+            </h4>
+            <p className="text-[11px] text-[#526071]">
+              تمامی مقادیر زیر به‌صورت مستقیم از مراحل تأییدشده اجرا، دستورکارها و دفتر کل مالی پروژه استخراج شده‌اند. تأیید ناظر مستقل از تأیید مالی و پرداخت است.
+            </p>
+          </div>
+          <span
+            className={`rounded-md border px-2.5 py-1 text-[11px] font-bold ${
+              isApproved
+                ? 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
+                : 'border-[#E6D3A7] bg-[#FDF8EC] text-[#7A520D]'
+            }`}
+          >
+            {integratedWorkflow.supervisorApprovalStatus}
+          </span>
+        </div>
+
+        <div className="p-4 space-y-4">
+          {!isApproved && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3.5 py-2.5 text-xs font-semibold text-[#7A520D]"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{SUPERVISOR_PENDING_WARNING}</span>
+            </div>
+          )}
+
+          {/* Unified Summary Strip */}
+          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7 text-xs tabular-nums">
+            {[
+              { label: 'بودجه اولیه پروژه', val: integratedWorkflow.initialBudgetRial },
+              {
+                label: 'تعهد اولیه دستورکارها',
+                val: integratedWorkflow.initialWorkOrdersCommitmentRial,
+                note: 'مجزا از هزینه واقعی',
+              },
+              {
+                label: 'هزینه تجمعی مراحل تأییدشده',
+                val: integratedWorkflow.totalCumulativeApprovedCostRial,
+                tone: 'green' as const,
+              },
+              {
+                label: 'اسناد هزینه (جدا از اجرا)',
+                val: integratedWorkflow.totalExpenseDocsAmountRial,
+                tone: 'amber' as const,
+              },
+              {
+                label: 'مانده بودجه پروژه',
+                val: integratedWorkflow.remainingProjectBudgetRial,
+                tone: integratedWorkflow.remainingProjectBudgetRial < 0 ? ('red' as const) : ('blue' as const),
+              },
+              {
+                label: 'صورت‌وضعیت ارائه‌شده / تأییدشده',
+                val: integratedWorkflow.approvedStatementsAmountRial,
+                note: `ارائه‌شده: ${formatRialFaSigned(integratedWorkflow.submittedStatementsAmountRial)}`,
+              },
+              {
+                label: 'پرداخت قطعی با سند',
+                val: integratedWorkflow.confirmedPaidAmountRial,
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className={`rounded-lg border p-2.5 ${
+                  item.tone === 'green'
+                    ? 'border-[#B6D1C2] bg-[#EEF6F1]'
+                    : item.tone === 'amber'
+                      ? 'border-[#E6D3A7] bg-[#FDF8EC]'
+                      : item.tone === 'red'
+                        ? 'border-[#E4B8B8] bg-[#FDF1F1]'
+                        : item.tone === 'blue'
+                          ? 'border-[#CAD6E6] bg-[#F4F7FB]'
+                          : 'border-[#E3DDD1] bg-[#FAF8F3]'
+                }`}
+              >
+                <div className="text-[10.5px] text-[#526071]">{item.label}</div>
+                <div
+                  className={`mt-1 font-bold ${
+                    item.tone === 'green'
+                      ? 'text-[#1E4D38]'
+                      : item.tone === 'amber'
+                        ? 'text-[#7A520D]'
+                        : item.tone === 'red'
+                          ? 'text-[#9E3B3B]'
+                          : item.tone === 'blue'
+                            ? 'text-[#1D3250]'
+                            : 'text-[#1F2933]'
+                  }`}
+                >
+                  {formatRialFaSigned(item.val)}
+                </div>
+                {item.note && (
+                  <div className="mt-0.5 text-[10px] text-[#64707D]">{item.note}</div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Per-Work-Order Breakdown Table */}
+          {integratedWorkflow.workOrders.length === 0 ? (
+            <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] px-3.5 py-4 text-center text-xs text-[#64707D]">
+              هنوز دستورکاری برای این پروژه ثبت نشده است.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-[#E3DDD1]">
+              <table className="w-full min-w-[920px] text-right text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-[#E3DDD1] bg-[#F6F2EA] text-[#425264]">
+                    <th className="px-3 py-2 font-semibold">شماره / موضوع</th>
+                    <th className="px-3 py-2 font-semibold">مقدار اولیه</th>
+                    <th className="px-3 py-2 font-semibold">ثبت‌شده</th>
+                    <th className="px-3 py-2 font-semibold">تأییدشده فنی</th>
+                    <th className="px-3 py-2 font-semibold">مانده</th>
+                    <th className="px-3 py-2 font-semibold">نرخ اولیه</th>
+                    <th className="px-3 py-2 font-semibold">هزینه تجمعی</th>
+                    <th className="px-3 py-2 font-semibold">اسناد هزینه</th>
+                    <th className="px-3 py-2 font-semibold">وضعیت نرخ / اجرا</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECE7DD]">
+                  {integratedWorkflow.workOrders.map((wo) => (
+                    <tr key={wo.workOrderId} className="hover:bg-[#FAF8F3]">
+                      <td className="px-3 py-2">
+                        <div className="font-bold text-[#1D3250]">{wo.workOrderNumber}</div>
+                        <div className="text-[11px] text-[#526071]">{wo.topicTitle}</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        {formatNumberFaSigned(wo.initialQuantity, 2)} {wo.unit}
+                      </td>
+                      <td className="px-3 py-2">
+                        {formatNumberFaSigned(wo.recordedQuantity, 2)} {wo.unit}
+                      </td>
+                      <td className="px-3 py-2 font-semibold text-[#1E4D38]">
+                        {formatNumberFaSigned(wo.approvedQuantity, 2)} {wo.unit}
+                      </td>
+                      <td
+                        className={`px-3 py-2 font-semibold ${
+                          wo.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'
+                        }`}
+                      >
+                        {formatNumberFaSigned(wo.remainingQuantity, 2)} {wo.unit}
+                      </td>
+                      <td className="px-3 py-2">{formatRialFaSigned(wo.initialUnitCost)}</td>
+                      <td className="px-3 py-2 font-bold text-[#1E4D38]">
+                        {formatRialFaSigned(wo.cumulativeStageCost)}
+                      </td>
+                      <td className="px-3 py-2 text-[#7A520D]">
+                        {formatRialFaSigned(wo.expenseDocsTotal)}
+                      </td>
+                      <td className="px-3 py-2 space-y-0.5 text-[10.5px]">
+                        {wo.hasRateVariance && (
+                          <div className="font-semibold text-[#7A520D]">دارای اختلاف نرخ</div>
+                        )}
+                        <div className={wo.hasAnyRealExecutionReport ? 'text-[#1E4D38]' : 'text-[#64707D]'}>
+                          {wo.hasAnyRealExecutionReport
+                            ? 'دارای گزارش اجرای واقعی'
+                            : 'بدون گزارش اجرای واقعی'}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Supervisor Final Approval Gate */}
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-3.5 space-y-3">
+            {supervisorFeedback && (
+              <div
+                role={supervisorFeedback.ok ? 'status' : 'alert'}
+                className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                  supervisorFeedback.ok
+                    ? 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
+                    : 'border-[#E4B8B8] bg-[#FDF1F1] text-[#9E3B3B]'
+                }`}
+              >
+                {supervisorFeedback.text}
+              </div>
+            )}
+
+            {isApproved && latestApproval ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5 text-[#1E4D38]">
+                    <div className="font-bold">
+                      تأیید نهایی ناظر ثبت شده است — {latestApproval.approvedBy}
+                    </div>
+                    <div className="text-[11px] text-[#526071] tabular-nums">
+                      زمان ثبت: {formatJalaliDateTime(latestApproval.approvedAt)}
+                      {latestApproval.note ? ` · یادداشت: ${latestApproval.note}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedScope('comprehensive-dossier');
+                        setFeedback(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D38] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#173D2C] cursor-pointer"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      صدور صورت‌وضعیت نهایی
+                    </button>
+                    {onSaveLedger && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRevokeForm((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-white px-2.5 py-1.5 text-xs font-medium text-[#7A520D] hover:bg-[#FDF8EC] cursor-pointer"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        برگشت به انتظار تأیید
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {showRevokeForm && onSaveLedger && (
+                  <form onSubmit={(e) => void handleRevokeSupervisor(e)} className="flex flex-wrap items-end gap-2 border-t border-[#E3DDD1] pt-2.5">
+                    <div className="min-w-[240px] flex-1">
+                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                        دلیل لغو تأیید نهایی ناظر (الزامی)
+                      </label>
+                      <input
+                        type="text"
+                        value={revokeReason}
+                        onChange={(e) => setRevokeReason(e.target.value)}
+                        placeholder="مثلاً: نیاز به بازبینی مقدار مرحله دوم..."
+                        className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingSupervisor}
+                      className="rounded-lg bg-[#9E3B3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#822E2E] disabled:opacity-60 cursor-pointer"
+                    >
+                      تأیید برگشت
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-[#526071]">
+                    پیش‌نمایش و دریافت خروجی پیش‌نویس مجاز است؛ اما صدور صورت‌وضعیت نهایی فقط پس از ثبت تأیید نهایی ناظر فعال می‌شود.
+                  </div>
+                  <button
+                    type="button"
+                    disabled
+                    title={SUPERVISOR_PENDING_WARNING}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#EAE6DE] px-3 py-1.5 text-xs font-semibold text-[#64707D] cursor-not-allowed"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    صدور صورت‌وضعیت نهایی (نیازمند تأیید ناظر)
+                  </button>
+                </div>
+
+                {onSaveLedger && (
+                  <form onSubmit={(e) => void handleApproveSupervisor(e)} className="grid grid-cols-1 gap-2.5 md:grid-cols-3 items-end border-t border-[#E3DDD1] pt-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#334155]">
+                        نام و سمت ناظر تأییدکننده (الزامی)
+                      </label>
+                      <input
+                        type="text"
+                        value={supervisorName}
+                        onChange={(e) => setSupervisorName(e.target.value)}
+                        placeholder="مثلاً: مهندس حسینی — ناظر مقیم"
+                        className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#334155]">
+                        توضیح یا شرط تأیید (اختیاری)
+                      </label>
+                      <input
+                        type="text"
+                        value={supervisorNote}
+                        onChange={(e) => setSupervisorNote(e.target.value)}
+                        placeholder="یادداشت کوتاه جهت درج در سابقه..."
+                        className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingSupervisor}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D38] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#173D2C] disabled:opacity-60 cursor-pointer"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        {savingSupervisor ? 'در حال ثبت...' : 'ثبت تأیید نهایی ناظر'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {(ledger.supervisorApprovals ?? []).filter((a) => a.projectId === project.id).length > 0 && (
+              <div className="border-t border-[#E3DDD1] pt-2 space-y-1">
+                <div className="text-[10.5px] font-bold text-[#526071]">
+                  سابقه تأییدها و تغییرات ناظر ({toPersianDigits((ledger.supervisorApprovals ?? []).filter((a) => a.projectId === project.id).length)}):
+                </div>
+                {(ledger.supervisorApprovals ?? [])
+                  .filter((a) => a.projectId === project.id)
+                  .slice(0, 3)
+                  .map((a) => (
+                    <div key={a.id} className="text-[10.5px] text-[#64707D] tabular-nums">
+                      • <strong className="text-[#1D3250]">{a.status}</strong> — {a.approvedBy} ({formatJalaliDateTime(a.approvedAt)})
+                      {a.note ? ` — ${a.note}` : ''}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    );
+  };
+
   /* ============================================================================
    * VIEW 1: 3 PRIMARY REPORTS FIRST + SPECIALIZED REPORTS BELOW
    * ============================================================================ */
@@ -662,6 +1099,9 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
               : 'ابتدا یکی از ۳ گزارش اصلی (یا گزارش‌های تخصصی پایین صفحه) را انتخاب کرده و محتوای کامل آن را داخل نرم‌افزار بررسی کنید؛ سپس در صورت نیاز از همان صفحه خروجی Word، Excel یا PDF دریافت نمایید. مقادیر خالی به‌صورت «ثبت‌نشده» نمایش داده می‌شوند.'}
           </p>
         </div>
+
+        {/* Zero-Re-Entry Calculated Statement & Independent Supervisor Approval Gate */}
+        {renderCalculatedStatementPanel()}
 
         {/* 3 Primary Highlighted Reports */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -793,6 +1233,9 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 </a>
               ))}
             </div>
+
+            {/* Zero-Re-Entry Calculated Statement & Supervisor Final Approval */}
+            {renderCalculatedStatementPanel()}
 
             {/* 1. Base Specs */}
             <section id="sec-specs" className="space-y-2.5">

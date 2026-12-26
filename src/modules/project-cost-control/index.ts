@@ -1,5 +1,6 @@
 export * from './types';
 export * from './calculations';
+export * from './integratedWorkflow';
 export * from './storage';
 export * from './exports';
 export { ProjectCostControlModule } from './components/ProjectCostControlModule';

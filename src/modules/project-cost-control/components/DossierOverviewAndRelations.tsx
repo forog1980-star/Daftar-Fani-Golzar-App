@@ -58,6 +58,10 @@ import {
   ProjectRelation,
   ProjectRelationType,
 } from '../types';
+import {
+  computeIntegratedProjectWorkflowSummary,
+  SUPERVISOR_PENDING_WARNING,
+} from '../integratedWorkflow';
 import { CostControlDonutChart } from './CostControlDonutChart';
 
 export type DossierRegisterId =
@@ -160,10 +164,26 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
 
   const reviewLedgerSummary = useMemo(
     () =>
-      computeProjectReviewLedgerRows(project.id, ledger.reviewDossiers ?? [], {
-        preset: 'all',
+      computeProjectReviewLedgerRows(
+        project.id,
+        ledger.reviewDossiers ?? [],
+        { preset: 'all' },
+        { items: ledger.items, workOrders: ledger.workOrders }
+      ),
+    [project.id, ledger.reviewDossiers, ledger.items, ledger.workOrders]
+  );
+
+  const integratedWorkflow = useMemo(
+    () =>
+      computeIntegratedProjectWorkflowSummary({
+        project,
+        budget,
+        ledger,
+        projectStatements,
+        projectPayments,
+        projectEvents,
       }),
-    [project.id, ledger.reviewDossiers]
+    [project, budget, ledger, projectStatements, projectPayments, projectEvents]
   );
 
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
@@ -370,6 +390,107 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             مرکز گزارش‌ها
           </button>
         </div>
+      </div>
+
+      {/* Unified Project -> Work Order -> Execution -> Budget -> Supervisor Summary */}
+      <div className="rounded-xl border border-[#CAD6E6] bg-[#FFFFFF] p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h3 className="text-xs font-bold text-[#1D3250]">
+              خلاصه یکپارچه بودجه، تعهد دستورکارها، اجرای واقعی و تأیید ناظر
+            </h3>
+            <p className="text-[11px] text-[#64707D]">
+              تعهد اولیه دستورکارها از هزینه واقعی مراحل تأییدشده تفکیک شده است؛ ثبت فنی مراحل بلافاصله از مانده دستورکار و بودجه پروژه کسر می‌شود.
+            </p>
+          </div>
+          <span
+            className={`rounded-md border px-2.5 py-1 text-[11px] font-bold ${
+              integratedWorkflow.canIssueFinalStatement
+                ? 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
+                : 'border-[#E6D3A7] bg-[#FDF8EC] text-[#7A520D]'
+            }`}
+          >
+            {integratedWorkflow.supervisorApprovalStatus}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6 text-xs tabular-nums">
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+            <div className="text-[10.5px] text-[#64707D]">بودجه اولیه پروژه</div>
+            <div className="mt-1 font-bold text-[#1F2933]">
+              {formatRialFaSigned(integratedWorkflow.initialBudgetRial)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+            <div className="text-[10.5px] text-[#64707D]">تعهد اولیه دستورکارها</div>
+            <div className="mt-1 font-bold text-[#243B5A]">
+              {formatRialFaSigned(integratedWorkflow.initialWorkOrdersCommitmentRial)}
+            </div>
+            <div className="mt-0.5 text-[10px] text-[#788290]">مجزا از هزینه واقعی</div>
+          </div>
+          <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
+            <div className="text-[10.5px] text-[#1E4D38]">هزینه تجمعی واقعی مراحل</div>
+            <div className="mt-1 font-bold text-[#1E4D38]">
+              {formatRialFaSigned(integratedWorkflow.totalCumulativeApprovedCostRial)}
+            </div>
+            <div className="mt-0.5 text-[10px] text-[#1E4D38]/80">
+              {integratedWorkflow.quantityByUnit.length > 0
+                ? integratedWorkflow.quantityByUnit
+                    .map(
+                      (u) =>
+                        `مصرف: ${formatNumberFaSigned(u.approvedQuantity, 2)} · مانده: ${formatNumberFaSigned(u.remainingQuantity, 2)} ${u.unit}`
+                    )
+                    .join(' | ')
+                : 'بدون مقدار'}
+            </div>
+          </div>
+          <div
+            className={`rounded-lg border p-2.5 ${
+              integratedWorkflow.remainingProjectBudgetRial < 0
+                ? 'border-[#E4B8B8] bg-[#FDF1F1]'
+                : 'border-[#CAD6E6] bg-[#F4F7FB]'
+            }`}
+          >
+            <div className="text-[10.5px] text-[#526071]">مانده بودجه پروژه</div>
+            <div
+              className={`mt-1 font-bold ${
+                integratedWorkflow.remainingProjectBudgetRial < 0
+                  ? 'text-[#9E3B3B]'
+                  : 'text-[#1D3250]'
+              }`}
+            >
+              {formatRialFaSigned(integratedWorkflow.remainingProjectBudgetRial)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+            <div className="text-[10.5px] text-[#64707D]">اسناد هزینه (جدا از اجرا)</div>
+            <div className="mt-1 font-bold text-[#7A520D]">
+              {formatRialFaSigned(integratedWorkflow.totalExpenseDocsAmountRial)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+            <div className="text-[10.5px] text-[#64707D]">پرداخت قطعی با سند</div>
+            <div className="mt-1 font-bold text-[#1F2933]">
+              {formatRialFaSigned(integratedWorkflow.confirmedPaidAmountRial)}
+            </div>
+          </div>
+        </div>
+
+        {!integratedWorkflow.canIssueFinalStatement && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3 py-2 text-[11px] text-[#7A520D]">
+            <span className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              {SUPERVISOR_PENDING_WARNING}
+            </span>
+            <button
+              type="button"
+              onClick={onJumpExports}
+              className="font-semibold text-[#1D3250] underline hover:text-[#243B5A] cursor-pointer"
+            >
+              مشاهده صورت‌وضعیت و ثبت تأیید ناظر
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Finalized Review Ledger Summary Strip (read-only, zero double-counting) */}

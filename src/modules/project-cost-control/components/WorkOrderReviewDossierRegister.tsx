@@ -48,12 +48,15 @@ import {
   finalizeReviewDossier,
   formatNumberFaSigned,
   formatRialFaSigned,
+  getEffectiveWorkOrderItemIds,
   nextReviewDossierCaseNumber,
   openReviewDossierAmendment,
   recomputeTechnicalControlAmounts,
   returnReviewDossierToStage,
+  syncFinancialsFromTechnicalAndDocs,
   validateReviewDocumentTopicAllocations,
 } from '../calculations';
+import { resolveTopicTitleById } from '../integratedWorkflow';
 import {
   COMMON_MEASUREMENT_UNITS,
   ProjectCostControlLedger,
@@ -354,7 +357,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       const wo = woById.get(initialCreateForWorkOrderId);
       setSubTab('cases');
       setCWorkOrderId(initialCreateForWorkOrderId);
-      setCTopicId(wo?.itemId || '');
+      setCTopicId(wo ? getEffectiveWorkOrderItemIds(wo)[0] || '' : '');
       setCContractor(wo?.executorName || project.contractor || '');
       setCResponsible(wo?.responsibleName || project.supervisorName || '');
       setCCreatedDate(todayIsoDate());
@@ -452,7 +455,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       showToast(false, 'ثبت شرح کار و توضیحات پرونده الزامی است.');
       return;
     }
-    const topic = cTopicId ? itemById.get(cTopicId) : wo.itemId ? itemById.get(wo.itemId) : undefined;
+    const woTopicIds = getEffectiveWorkOrderItemIds(wo);
+    const topic = cTopicId
+      ? itemById.get(cTopicId)
+      : woTopicIds[0]
+        ? itemById.get(woTopicIds[0])
+        : undefined;
     const caseNumber = nextReviewDossierCaseNumber(dossiers, project.code);
     const created = createNewReviewDossier({
       id: generateId('rdos'),
@@ -992,32 +1000,57 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
 
   const handleAutoFillFinancials = () => {
     if (!draft) return;
-    const expTotal = computeReviewDossierExpenseDocsTotal(draft.documents);
-    const repSummary = computeReviewDossierReportedDocsTotal(draft.documents);
-    const tech = recomputeTechnicalControlAmounts(draft.technical);
+    setDraft(syncFinancialsFromTechnicalAndDocs(draft));
+    showToast(true, 'مبالغ تفکیک‌شده از مدارک و کنترل فنی بارگذاری شد. در صورت نیاز بررسی و ذخیره کنید.');
+  };
+
+  const handleSyncFromExecutionReports = () => {
+    if (!draft) return;
+    const woReports = executionReports.filter(
+      (r) =>
+        r.workOrderId === draft.workOrderId &&
+        r.projectId === draft.projectId &&
+        r.status === 'تأیید فنی'
+    );
+    if (woReports.length === 0) {
+      showToast(false, 'هنوز گزارش اجرای «تأیید فنی» برای این دستورکار ثبت نشده است.');
+      return;
+    }
+    const approvedQty = woReports.reduce((s, r) => s + (Number(r.quantity) || 0), 0);
+    const approvedAmt = woReports.reduce((s, r) => s + (Number(r.computedAmount) || 0), 0);
+    const weightedRate = approvedQty > 0 ? Math.round(approvedAmt / approvedQty) : draft.technical.unitRate;
+    const stageExpTotal = woReports.reduce(
+      (s, r) =>
+        s +
+        (r.expenseDocs ?? []).reduce((es, ed) => es + (Number(ed.amount) || 0), 0),
+      0
+    );
+    const existingDocExpTotal = computeReviewDossierExpenseDocsTotal(draft.documents);
+    const nextTech = recomputeTechnicalControlAmounts({
+      ...draft.technical,
+      reportedQuantity: approvedQty,
+      reviewedQuantity: approvedQty,
+      acceptedQuantity: approvedQty,
+      rejectedQuantity: 0,
+      unitRate: weightedRate,
+      unit: woReports[0].unit || draft.technical.unit || 'عدد',
+    });
+    const linkedIds = Array.from(
+      new Set([...(draft.linkedExecutionReportIds ?? []), ...woReports.map((r) => r.id)])
+    );
     setDraft({
       ...draft,
-      technical: tech,
+      linkedExecutionReportIds: linkedIds,
+      technical: nextTech,
       financial: {
         ...draft.financial,
-        expenseDocsAmount: expTotal > 0 ? expTotal : draft.financial.expenseDocsAmount,
-        reportedWorkAmount:
-          tech.computedReportedAmount > 0
-            ? tech.computedReportedAmount
-            : repSummary.totalAmount > 0
-              ? repSummary.totalAmount
-              : draft.financial.reportedWorkAmount,
-        reviewedWorkAmount:
-          tech.computedReviewedAmount > 0
-            ? tech.computedReviewedAmount
-            : draft.financial.reviewedWorkAmount,
-        acceptedWorkAmount:
-          tech.computedAcceptedAmount > 0
-            ? tech.computedAcceptedAmount
-            : (draft.financial.acceptedWorkAmount ?? 0),
+        expenseDocsAmount: Math.max(existingDocExpTotal, stageExpTotal, draft.financial.expenseDocsAmount),
+        reportedWorkAmount: approvedAmt,
+        reviewedWorkAmount: approvedAmt,
+        acceptedWorkAmount: approvedAmt,
       },
     });
-    showToast(true, 'مبالغ تفکیک‌شده از مدارک و کنترل فنی بارگذاری شد. در صورت نیاز بررسی و ذخیره کنید.');
+    showToast(true, `${toPersianDigits(woReports.length)} مرحله تأییدشده اجرا بدون ورود دوباره به پرونده رسیدگی همگام شد.`);
   };
 
   // Derived data
@@ -1038,20 +1071,27 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
 
   const ledgerSummary = useMemo(
     () =>
-      computeProjectReviewLedgerRows(project.id, dossiers, {
-        preset: ledgerPreset,
-        jalaliYear: ledgerYear,
-        jalaliMonth: ledgerMonth,
-        jalaliQuarter: ledgerQuarter,
-        jalaliHalf: ledgerHalf,
-        fromDate: ledgerFromDate || undefined,
-        toDate: ledgerToDate || undefined,
-        workOrderId: ledgerWoFilter || undefined,
-        searchQuery: ledgerSearch || globalSearchQuery || undefined,
-      }),
+      computeProjectReviewLedgerRows(
+        project.id,
+        dossiers,
+        {
+          preset: ledgerPreset,
+          jalaliYear: ledgerYear,
+          jalaliMonth: ledgerMonth,
+          jalaliQuarter: ledgerQuarter,
+          jalaliHalf: ledgerHalf,
+          fromDate: ledgerFromDate || undefined,
+          toDate: ledgerToDate || undefined,
+          workOrderId: ledgerWoFilter || undefined,
+          searchQuery: ledgerSearch || globalSearchQuery || undefined,
+        },
+        { items, workOrders }
+      ),
     [
       project.id,
       dossiers,
+      items,
+      workOrders,
       ledgerPreset,
       ledgerYear,
       ledgerMonth,
@@ -1330,7 +1370,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   setCWorkOrderId(nextId);
                   const wo = woById.get(nextId);
                   if (wo) {
-                    setCTopicId(wo.itemId || '');
+                    setCTopicId(getEffectiveWorkOrderItemIds(wo)[0] || '');
                     if (!cContractor) setCContractor(wo.executorName || '');
                     if (!cResponsible) setCResponsible(wo.responsibleName || '');
                   }
@@ -1654,17 +1694,38 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                 <select
                   disabled={isLocked}
                   value={draft.status}
-                  onChange={(e) =>
-                    setDraft({ ...draft, status: e.target.value as ReviewDossierStatus })
-                  }
+                  onChange={(e) => {
+                    const next = e.target.value as ReviewDossierStatus;
+                    if (next === 'نهایی‌شده' || next === 'بسته‌شده') {
+                      showToast(false, 'تغییر وضعیت به «نهایی‌شده» یا «بسته‌شده» فقط از طریق دکمه نهایی‌سازی و کنترل تطبیق مجاز است.');
+                      return;
+                    }
+                    setDraft({ ...draft, status: next });
+                  }}
                   className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs disabled:bg-[#F5F2EB]"
                 >
                   {REVIEW_DOSSIER_STATUSES.map((s) => (
-                    <option key={s} value={s}>
+                    <option
+                      key={s}
+                      value={s}
+                      disabled={!isLocked && (s === 'نهایی‌شده' || s === 'بسته‌شده')}
+                    >
                       {s}
                     </option>
                   ))}
                 </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">موضوع مرتبط</label>
+                <div className="flex h-9 items-center rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] px-2.5 text-xs font-medium text-[#1D3250]">
+                  {resolveTopicTitleById({
+                    explicitTitle: draft.topicTitle,
+                    itemId: draft.itemId,
+                    linkedItemIds: draft.linkedItemIds,
+                    workOrder: woById.get(draft.workOrderId),
+                    items,
+                  }).topicTitle}
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-medium">دوره رسیدگی</label>
@@ -2232,13 +2293,22 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="font-bold text-[#1D3250]">۴. مبالغ نهایی تفکیک‌شده</h4>
               {!isLocked && (
-                <button
-                  type="button"
-                  onClick={handleAutoFillFinancials}
-                  className="rounded-lg border border-[#243B5A] bg-[#EEF3F9] px-2.5 py-1 text-[11px] font-semibold text-[#1D3250] cursor-pointer"
-                >
-                  بارگذاری خودکار از مدارک و کنترل فنی
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSyncFromExecutionReports}
+                    className="rounded-lg border border-[#2D6A4F] bg-[#EEF6F1] px-2.5 py-1 text-[11px] font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] cursor-pointer"
+                  >
+                    همگام‌سازی از مراحل تأییدشده اجرا
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAutoFillFinancials}
+                    className="rounded-lg border border-[#243B5A] bg-[#EEF3F9] px-2.5 py-1 text-[11px] font-semibold text-[#1D3250] cursor-pointer"
+                  >
+                    بارگذاری خودکار از مدارک و کنترل فنی
+                  </button>
+                </div>
               )}
             </div>
 
@@ -2307,7 +2377,8 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   <label className="mb-1 block text-[11px] font-medium">{field.label}</label>
                   <MoneyInput
                     disabled={isLocked}
-                    value={draft.financial[field.key] ?? ''}
+                    displayZero
+                    value={draft.financial[field.key] ?? 0}
                     unit="ریال"
                     onValueChange={(num) =>
                       setDraft({
@@ -2436,26 +2507,44 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   { key: 'quantitiesAndAmountsReconciled', label: 'مقادیر و مبالغ تطبیق داده شده‌اند.' },
                   { key: 'discrepanciesResolved', label: 'مغایرت‌ها تعیین تکلیف شده‌اند.' },
                 ] as const
-              ).map((chk) => (
-                <label
-                  key={chk.key}
-                  className="flex items-center gap-2 rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] px-3 py-2 cursor-pointer"
-                >
-                  <input
-                    disabled={isLocked}
-                    type="checkbox"
-                    checked={draft.finalCheck[chk.key]}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        finalCheck: { ...draft.finalCheck, [chk.key]: e.target.checked },
-                      })
-                    }
-                    className="accent-[#1E4D38]"
-                  />
-                  <span>{chk.label}</span>
-                </label>
-              ))}
+              ).map((chk) => {
+                const financialBlocked = Boolean(
+                  finalizationCheck &&
+                    !finalizationCheck.checklist.find((c) => c.key === 'financial')?.ok
+                );
+                const needsFinancialOk =
+                  chk.key === 'quantitiesAndAmountsReconciled' ||
+                  chk.key === 'discrepanciesResolved';
+                const blockedByMismatch = !isLocked && needsFinancialOk && financialBlocked;
+                return (
+                  <label
+                    key={chk.key}
+                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
+                      blockedByMismatch
+                        ? 'border-[#DFB8B8] bg-[#FBF1F1] text-[#9E3B3B] cursor-not-allowed'
+                        : 'border-[#E2DDD2] bg-[#FAF8F3] cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      disabled={isLocked || blockedByMismatch}
+                      type="checkbox"
+                      checked={draft.finalCheck[chk.key]}
+                      onChange={(e) => {
+                        if (blockedByMismatch && e.target.checked) {
+                          showToast(false, 'تا زمانی که مغایرت مالی/فنی در بخش ۴ برطرف نشود، امکان تأیید تطبیق وجود ندارد.');
+                          return;
+                        }
+                        setDraft({
+                          ...draft,
+                          finalCheck: { ...draft.finalCheck, [chk.key]: e.target.checked },
+                        });
+                      }}
+                      className="accent-[#1E4D38]"
+                    />
+                    <span>{chk.label}</span>
+                  </label>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

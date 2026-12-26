@@ -1203,8 +1203,8 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                 <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
                   <div
                     className={`h-full rounded-full ${
-                      selectedMetric.costConsumedPercent !== null &&
-                      selectedMetric.costConsumedPercent > 100
+                      actualCostConsumedPercent !== null &&
+                      actualCostConsumedPercent > 100
                         ? 'bg-[#9E3B3B]'
                         : 'bg-[#2D6A4F]'
                     }`}
@@ -1707,13 +1707,13 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
               </div>
             </div>
             <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3">
-              <div className="text-[11px] text-[#64707D]">هزینه تخصیص‌یافته واقعی</div>
+              <div className="text-[11px] text-[#64707D]">مبلغ دستورکارهای مرتبط (تعهد)</div>
               <div className="mt-1 text-sm font-bold tabular-nums text-[#1D3250]">
                 {formatRialFaSigned(summary.totalConsumedCost)}
               </div>
             </div>
             <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-3">
-              <div className="text-[11px] text-[#64707D]">مانده اعتبار موضوعات</div>
+              <div className="text-[11px] text-[#64707D]">مانده اعتبار پس از تعهد دستورکارها</div>
               <div
                 className={`mt-1 text-sm font-bold tabular-nums ${
                   summary.totalRemainingCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'
@@ -1812,8 +1812,8 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                       <th className="px-3 py-2.5 font-semibold">پایش / واحد</th>
                       <th className="px-3 py-2.5 font-semibold">پیشرفت اجرایی</th>
                       <th className="px-3 py-2.5 font-semibold">اعتبار اولیه</th>
-                      <th className="px-3 py-2.5 font-semibold">هزینه واقعی</th>
-                      <th className="px-3 py-2.5 font-semibold">مانده اعتبار</th>
+                      <th className="px-3 py-2.5 font-semibold">مبلغ دستورکارهای مرتبط</th>
+                      <th className="px-3 py-2.5 font-semibold">مانده پس از تعهد</th>
                       <th className="px-3 py-2.5 font-semibold">دستورکار</th>
                       <th className="px-3 py-2.5 font-semibold">وضعیت</th>
                       <th className="px-3 py-2.5 font-semibold">عملیات</th>

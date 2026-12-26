@@ -214,7 +214,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
         ledger.items,
         ledger.workOrders
       ),
-    [project.id, ledger.reviewDossiers]
+    [project.id, ledger.reviewDossiers, ledger.items, ledger.workOrders]
   );
 
   const woProgressMap = useMemo(() => {
@@ -264,7 +264,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
       confirmedPaidAmount: finLedger.confirmedPaidTotal,
       usableRemainingCredit: finLedger.usableRemainingCredit,
     }),
-    [finLedger, summary.totalInitialCost, uniqueWoCost]
+    [finLedger, summary.totalInitialCost, uniqueWoCost, executionSummary]
   );
 
   const stageTitleMap = useMemo(

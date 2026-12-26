@@ -405,8 +405,30 @@ async function main() {
   const trackingViewSource = fs.readFileSync(path.join(process.cwd(), 'src/components/budget/OrgBudgetTrackingFormView.tsx'), 'utf8');
   assert.ok(proposalViewSource.includes('نمایش جدول'), 'Proposal form must expose its official full table view');
   assert.ok(trackingViewSource.includes('نمایش کامل جدول اطلاعات'), 'Tracking form must expose its official full table view');
-  assert.ok(proposalViewSource.includes('سوابق سال قبل') && proposalViewSource.includes('توزیع فصلی و برآورد بودجه'), 'Proposal cards must keep all topic groups');
-  assert.ok(trackingViewSource.includes('اعتبارات و تأمین اعتبار') && trackingViewSource.includes('نسبت‌های ثبت‌شده'), 'Tracking cards must keep credit and manual ratio groups');
+
+  // The proposal summary intentionally keeps two concise panels; operational
+  // planning and cost analysis open in their own dossier views. Seasonal shares
+  // and estimated budget remain available in the row editor, not as card titles.
+  assert.ok(
+    proposalViewSource.includes('سوابق سال قبل') &&
+      proposalViewSource.includes('پیشنهاد سال جدید و اولویت‌ها') &&
+      proposalViewSource.includes('برنامه عملیاتی') &&
+      proposalViewSource.includes('آنالیز هزینه‌ای و تاریخی') &&
+      proposalViewSource.includes('سهم‌های فصلی (۱۳ تا ۱۶)') &&
+      proposalViewSource.includes('۱۷. برآورد بودجه سال جدید'),
+    'Proposal summary, dossier entry points, seasonal shares, and estimated-budget fields must remain available'
+  );
+
+  // Tracking ratios are manually entered in the edit form; they are not a
+  // separate summary-card heading and must never be auto-calculated.
+  assert.ok(
+    trackingViewSource.includes('اعتبارات و تأمین اعتبار') &&
+      trackingViewSource.includes('فیلدهای نسبت (۸، ۱۱، ۱۳)') &&
+      trackingViewSource.includes('۸. نسبت تأمین اعتبار') &&
+      trackingViewSource.includes('۱۱. نسبت ثبت صورت‌وضعیت') &&
+      trackingViewSource.includes('۱۳. نسبت ثبت هزینه'),
+    'Tracking credit section and all three manually entered ratio fields must remain available'
+  );
   console.log('=== ALL THREE ORGANIZATIONAL FORMS & RUNTIME FIXES VERIFIED SUCCESSFULLY ===');
 }
 

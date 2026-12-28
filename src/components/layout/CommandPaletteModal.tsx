@@ -58,7 +58,7 @@ type SearchResultGroup =
   | 'صورت‌وضعیت‌ها'
   | 'اقدامات و پیگیری‌ها'
   | 'اسناد و مکاتبات'
-  | 'بودجه، پرداخت و پیشنهادها'
+  | 'بودجه، اعتبارات و پیشنهادها'
   | 'اشخاص و امضاکنندگان'
   | 'فرم‌های سازمانی'
   | 'پیوست‌ها و فایل‌ها'
@@ -93,7 +93,7 @@ const DEFAULT_GROUP_ORDER: SearchResultGroup[] = [
   'صورت‌وضعیت‌ها',
   'اقدامات و پیگیری‌ها',
   'اسناد و مکاتبات',
-  'بودجه، پرداخت و پیشنهادها',
+  'بودجه، اعتبارات و پیشنهادها',
   'اشخاص و امضاکنندگان',
   'فرم‌های سازمانی',
   'پیوست‌ها و فایل‌ها',
@@ -204,17 +204,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: 'nav-budget-credits',
         group: 'اقدامات سریع و بخش‌ها',
-        title: 'بودجه و اعتبارات — وضعیت اعتبارات و سوابق پرداخت‌ها',
-        meta: 'اعتبار مصوب، ابلاغی، تخصیص‌یافته، تأمین اعتبار و ثبت پرداخت',
+        title: 'بودجه و اعتبارات — وضعیت اعتبارات پروژه‌ها',
+        meta: 'اعتبار مصوب، ابلاغی، تخصیص‌یافته، تأمین اعتبار و پایش کارکرد فنی',
         icon: Wallet,
         showWhenEmpty: true,
         defaultPriority: 90,
         buckets: [
           {
-            text: 'بودجه و اعتبارات بررسی وضعیت اعتبارات سوابق پرداخت‌ها ثبت پرداخت جدید تخصیص ماهانه',
+            text: 'بودجه و اعتبارات بررسی وضعیت اعتبارات جدول اعتبارات تخصیص ماهانه',
             weight: 32,
           },
-          { text: 'اعتبار مصوب ابلاغی تخصیص یافته تامین اعتبار سند مالی پرداختی', weight: 16 },
+          { text: 'اعتبار مصوب ابلاغی تخصیص یافته تامین اعتبار کارکرد فنی صورت وضعیت', weight: 16 },
         ],
         onSelect: () => onNavigate('budget', { subTab: 'credits', mode: 'sidebar' }),
       },
@@ -733,50 +733,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       });
     }
 
-    // 6a. Payments
-    for (const pay of store.payments) {
-      const linkedProj = projectById.get(pay.projectId);
-      entries.push({
-        id: `pay-${pay.id}`,
-        group: 'بودجه، پرداخت و پیشنهادها',
-        title: `پرداخت ${formatRial(pay.amount)}${linkedProj ? ` — ${linkedProj.title}` : ''}`,
-        meta: `${pay.paymentStatus ?? 'پرداخت قطعی'}${pay.voucherNumber ? ` · سند ${pay.voucherNumber}` : ''} · ${formatJalaliDate(pay.date)}${pay.contractorName ? ` · ${pay.contractorName}` : ''}`,
-        icon: Wallet,
-        buckets: [
-          {
-            text: `پرداخت پرداختی سند مالی ${pay.voucherNumber} ${pay.statementRef} ${linkedProj?.title ?? ''} ${linkedProj?.code ?? ''}`,
-            weight: 34,
-          },
-          {
-            label: 'مبلغ پرداخت',
-            text: indexableAmountText(pay.amount),
-            weight: 30,
-          },
-          {
-            label: 'جزئیات پرداخت',
-            text: [
-              pay.contractorName,
-              pay.contractNumber,
-              pay.paymentStatus,
-              pay.description,
-              pay.reversalReason,
-            ]
-              .filter(Boolean)
-              .join(' '),
-            weight: 20,
-          },
-          { label: 'تاریخ پرداخت', text: indexableDateText(pay.date), weight: 20 },
-        ],
-        onSelect: () => onNavigate('budget', { subTab: 'credits', mode: 'drill' }),
-      });
-    }
-
-    // 6b. Budgets
+    // 6. Budgets
     for (const bud of store.budgets) {
       const linkedProj = projectById.get(bud.projectId);
       entries.push({
         id: `bud-${bud.id}`,
-        group: 'بودجه، پرداخت و پیشنهادها',
+        group: 'بودجه، اعتبارات و پیشنهادها',
         title: `اعتبار بودجه — ${linkedProj?.title ?? bud.projectId}`,
         meta: `مصوب: ${formatAmount(bud.approvedCredit)} · تأمین‌شده: ${formatAmount(bud.fundedCredit)} ریال${bud.budgetCode ? ` · کد ${bud.budgetCode}` : ''}`,
         icon: Wallet,
@@ -825,7 +787,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         .join(' ');
       entries.push({
         id: `prop-${pr.id}`,
-        group: 'بودجه، پرداخت و پیشنهادها',
+        group: 'بودجه، اعتبارات و پیشنهادها',
         title: `پیشنهاد بودجه: ${pr.title}`,
         meta: `سال ${pr.fiscalYear} · برآورد ${formatRial(pr.estimatedAmount)} · ${pr.proposalStatus ?? 'پیش‌نویس'}`,
         icon: FileSpreadsheet,
@@ -1037,7 +999,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     store.progressStatements,
     store.actions,
     store.documents,
-    store.payments,
     store.budgets,
     store.proposals,
     store.people,

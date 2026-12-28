@@ -420,6 +420,7 @@ function computeSmartColumnWidths(
 
   const weights = headers.map((header, idx) => {
     const h = header.trim();
+    if (h === 'ردیف' || h === '#') return 0.55;
     if (h.includes('کد') || h === 'شماره') return 1.45;
     if (h.includes('درصد') || h === 'سال' || h === 'اولویت') return 0.92;
     if (h.includes('عنوان') || h.includes('نام پروژه') || h.includes('موضوع') || h.includes('شرح')) {
@@ -437,14 +438,36 @@ function computeSmartColumnWidths(
     return Math.max(1.0, Math.min(1.85, sampleMax / 12));
   });
 
-  const sumWeight = weights.reduce((a, b) => a + b, 0);
+  const avgWidth = Math.floor(totalWidth / count);
+  const floorCap = Math.max(320, Math.floor(avgWidth * 0.72));
+  const sumWeight = weights.reduce((a, b) => a + b, 0) || count;
   const widths = weights.map((w, idx) => {
     const h = headers[idx].trim();
-    const minW = h.includes('کد') ? 1180 : 920;
+    const desiredMin = h === 'ردیف' || h === '#' ? 420 : h.includes('کد') ? 1180 : 920;
+    const minW = Math.min(desiredMin, floorCap);
     return Math.max(minW, Math.round((w / sumWeight) * totalWidth));
   });
-  const diff = totalWidth - widths.reduce((a, b) => a + b, 0);
-  widths[0] += diff;
+
+  let diff = totalWidth - widths.reduce((a, b) => a + b, 0);
+  // Adjust proportionally/from widest columns first so no column ever drops below 320 twips
+  let guard = 0;
+  while (diff !== 0 && guard < count * 4) {
+    guard += 1;
+    let bestIdx = 0;
+    for (let i = 1; i < widths.length; i += 1) {
+      if (widths[i] > widths[bestIdx]) bestIdx = i;
+    }
+    if (diff > 0) {
+      widths[bestIdx] += diff;
+      diff = 0;
+    } else {
+      const room = Math.max(0, widths[bestIdx] - 320);
+      if (room === 0) break;
+      const take = Math.min(room, Math.abs(diff));
+      widths[bestIdx] -= take;
+      diff += take;
+    }
+  }
   return widths;
 }
 

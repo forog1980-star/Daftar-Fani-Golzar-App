@@ -7,6 +7,7 @@ import {
   ProgressStatement,
   Project,
   ProjectStage,
+  SignatureSnapshot,
 } from '../../types';
 import { ProjectFinancialLedger } from '../../utils/financialLedger';
 import {
@@ -36,10 +37,15 @@ import {
   CostControlExportScope,
   IntegratedFinancialBreakdown,
   ProjectControlEntityLink,
+  ProjectGeneratedStatement,
   ProjectMetaForCostControl,
   ProjectRelation,
   StageExtendedControl,
 } from './types';
+import {
+  getGeneratedStatementEffectiveDate,
+  isStatementSupervisorApproved,
+} from './projectStatementsEngine';
 
 export interface ProjectControlExportContext {
   fullProject?: Project;
@@ -88,9 +94,9 @@ export const REPORT_SCOPE_META: Array<{
   },
   {
     scope: 'financial-credits',
-    title: 'گزارش مالی، اعتبارات و مصرف',
-    desc: 'تفکیک کامل اعتبار مصوب، تخصیص‌یافته، برآورد موضوعات، تعهدشده، هزینه دستورکار، صورت‌وضعیت و پرداخت‌شده.',
-    slug: 'گزارش-مالی-و-اعتبارات',
+    title: 'گزارش اعتبارات، کارکرد واقعی و صورت‌وضعیت',
+    desc: 'تفکیک کامل اعتبار مصوب، تخصیص‌یافته، برآورد موضوعات، تعهد دستورکار، کارکرد واقعی و صورت‌وضعیت‌ها.',
+    slug: 'گزارش-اعتبارات-و-کارکرد',
   },
   {
     scope: 'work-orders-list',
@@ -293,12 +299,12 @@ function buildFinancialSummaryRows(f: IntegratedFinancialBreakdown): Array<{ lab
     { label: 'اعتبار مصوب', value: formatRialFaSigned(f.approvedCredit) },
     { label: 'اعتبار تخصیص‌یافته', value: formatRialFaSigned(f.allocatedCredit) },
     { label: 'اعتبار برآوردی موضوعات', value: formatRialFaSigned(f.estimatedTopicsCredit) },
-    { label: 'مبلغ تعهدشده', value: formatRialFaSigned(f.committedAmount) },
-    { label: 'هزینه واقعی دستورکار', value: formatRialFaSigned(f.workOrderActualCost) },
-    { label: 'صورت‌وضعیت ارائه‌شده', value: formatRialFaSigned(f.submittedStatementsAmount) },
-    { label: 'صورت‌وضعیت تأییدشده', value: formatRialFaSigned(f.approvedStatementsAmount) },
-    { label: 'پرداخت‌شده قطعی', value: formatRialFaSigned(f.confirmedPaidAmount) },
-    { label: 'مانده قابل استفاده', value: formatRialFaSigned(f.usableRemainingCredit) },
+    { label: 'تعهد اولیه دستورکارها', value: formatRialFaSigned(f.workOrderInitialTotal ?? f.committedAmount) },
+    { label: 'کارکرد واقعی ثبت‌شده', value: formatRialFaSigned(f.executionRecordedTotal ?? f.workOrderActualCost) },
+    { label: 'کارکرد تأییدشده فنی', value: formatRialFaSigned(f.executionApprovedTotal ?? f.workOrderActualCost) },
+    { label: 'جمع صورت‌وضعیت ارائه‌شده', value: formatRialFaSigned(f.submittedStatementsAmount) },
+    { label: 'جمع صورت‌وضعیت تأییدشده', value: formatRialFaSigned(f.approvedStatementsAmount) },
+    { label: 'مانده بودجه قابل استفاده', value: formatRialFaSigned(f.usableRemainingCredit) },
   ];
 }
 
@@ -542,8 +548,6 @@ export function buildProjectControlExportPayload(options: {
         { label: 'سقف مجاز قرارداد', value: formatRialFaSigned(finL.contractSummary.authorizedCeilingAmount) },
         { label: 'اعتبار مصوب / تخصیص‌یافته', value: `${formatRialFaSigned(finL.approvedCredit)} / ${formatRialFaSigned(finL.allocatedCredit)}` },
         { label: 'صورت‌وضعیت تأییدشده', value: formatRialFaSigned(finL.approvedPayableTotal) },
-        { label: 'پرداخت قطعی با سند', value: formatRialFaSigned(finL.confirmedPaidTotal) },
-        { label: 'مانده طلب قطعی پیمانکار', value: formatRialFaSigned(finL.confirmedContractorPayableBalance) },
         { label: 'مانده اعتبار قابل استفاده', value: formatRialFaSigned(finL.usableRemainingCredit) }
       );
     }
@@ -551,17 +555,12 @@ export function buildProjectControlExportPayload(options: {
       `گزارش جامع پرونده پروژه «${project.title}» (کد ${project.code}) بر پایه اطلاعات واقعی و ثبت‌شده سامانه در تاریخ ${formatJalaliDate(todayIsoDate())} تهیه شده است.`,
       `این پرونده شامل ${toPersianDigits(realStages.length)} مرحله اجرایی، ${toPersianDigits(amendments.length)} الحاقیه قرارداد، ${toPersianDigits(summary.activeItemsCount)} موضوع فعال، ${toPersianDigits(uniqueWos.length)} دستورکار یکتا، ${toPersianDigits(finL?.statementLedgers.length ?? context?.statements?.length ?? 0)} صورت‌وضعیت، ${toPersianDigits(forms.length)} فرم/صورت‌جلسه، ${toPersianDigits(docs.length)} مکاتبه و سند و ${toPersianDigits(actions.length)} اقدام و پیگیری است.`,
     ];
-    if (finL?.unvoucheredPaymentsTotal && finL.unvoucheredPaymentsTotal > 0) {
-      narrative.push(
-        `توجه: پرداخت‌های بدون شماره سند معتبر به مبلغ ${formatRialFaSigned(finL.unvoucheredPaymentsTotal)} در جمع پرداخت قطعی منظور نشده‌اند.`
-      );
-    }
     if (finL?.creditOverrunWarning) {
-      narrative.push('هشدار: تعهدات یا پرداخت‌های تأییدشده از سقف اعتبار مصوب/تخصیص فراتر رفته است.');
+      narrative.push('هشدار: تعهدات یا صورت‌وضعیت‌های تأییدشده از سقف اعتبار مصوب/تخصیص فراتر رفته است.');
     }
     const notesParts: string[] = [];
     if (fp?.description) notesParts.push(fp.description);
-    notesParts.push('مبالغ به ریال و تاریخ‌ها به تقویم شمسی درج شده‌اند. ارقام مالی مستقیماً از دفتر کل مالی پرونده خوانده شده و بدون دوباره‌شماری ارائه گردیده‌اند.');
+    notesParts.push('مبالغ به ریال و تاریخ‌ها به تقویم شمسی درج شده‌اند. ارقام بر اساس ثبت کارکرد دفتر فنی و بدون دوباره‌شماری ارائه گردیده‌اند.');
 
     return {
       title: `گزارش جامع پرونده پروژه — ${project.title}`,
@@ -758,13 +757,13 @@ export function buildProjectControlExportPayload(options: {
       ? buildFinancialSummaryRows(fin).map((r, i) => [toPersianDigits(i + 1), r.label, r.value])
       : [];
     return {
-      title: `گزارش مالی، اعتبارات و مصرف — ${project.title}`,
+      title: `گزارش اعتبارات، کارکرد واقعی و صورت‌وضعیت — ${project.title}`,
       subtitle: baseSubtitle,
       documentNumber: docNum,
       date: todayIsoDate(),
       letterhead,
       narrativeParagraphs: [
-        'این گزارش بر مبنای تفکیک اصولی ۹ شاخص مالی تهیه شده است و اعتبار مصوب، تخصیص‌یافته، تعهدشده، هزینه واقعی دستورکار، صورت‌وضعیت‌ها و پرداخت قطعی را جداگانه نمایش می‌دهد.',
+        'این گزارش بر مبنای تفکیک اصولی شاخص‌های دفتر فنی تهیه شده است و اعتبار مصوب، تخصیص‌یافته، تعهد اولیه دستورکارها، کارکرد واقعی و صورت‌وضعیت‌ها را جداگانه نمایش می‌دهد.',
       ],
       donutChartData: buildFinancialDonutData(
         'مصرف دستورکار در برابر اعتبار برآوردی موضوعات (ریال)',
@@ -1193,14 +1192,13 @@ export function buildCostControlExcelWorkbook(
     if (stLedgers.length > 0 || forms.length > 0) {
       const sAoa: Array<Array<string | number>> = [
         ['صورت‌وضعیت‌ها و فرم‌های رسمی پروژه'],
-        ['نوع', 'شماره', 'عنوان / نوع صورت‌وضعیت', 'تاریخ', 'مبلغ خالص قابل پرداخت (ریال)', 'پرداخت قطعی (ریال)', 'وضعیت'],
+        ['نوع', 'شماره', 'عنوان / نوع صورت‌وضعیت', 'تاریخ', 'مبلغ تجمیعی / دوره (ریال)', 'وضعیت'],
         ...stLedgers.map((entry) => [
-          'صورت‌وضعیت',
+          'صورت‌وضعیت قدیمی',
           entry.statement.statementNumber,
           entry.statement.statementType,
           entry.statement.receiptDate ? formatJalaliDate(entry.statement.receiptDate) : '—',
           entry.netPayableAmount,
-          entry.confirmedPaidAmount,
           entry.statement.status,
         ]),
         ...forms.map((f) => [
@@ -1209,13 +1207,12 @@ export function buildCostControlExcelWorkbook(
           f.templateTitle,
           f.submissionDate ? formatJalaliDate(f.submissionDate) : '—',
           '',
-          '',
           f.status,
         ]),
       ];
       const sWs = XLSX.utils.aoa_to_sheet(sAoa);
       sWs['!views'] = [{ rightToLeft: true }];
-      sWs['!cols'] = [{ wch: 16 }, { wch: 14 }, { wch: 28 }, { wch: 14 }, { wch: 22 }, { wch: 18 }, { wch: 18 }];
+      sWs['!cols'] = [{ wch: 18 }, { wch: 14 }, { wch: 28 }, { wch: 14 }, { wch: 22 }, { wch: 18 }];
       XLSX.utils.book_append_sheet(wb, sWs, makeUniqueSheetName('صورت‌وضعیت و فرم‌ها', usedNames, 5));
     }
 
@@ -1284,26 +1281,26 @@ export function buildCostControlExcelWorkbook(
     const meta = REPORT_SCOPE_META.find((m) => m.scope === scope);
     appendSimplePayloadSheet(meta?.title || 'گزارش کنترل پروژه', payload);
 
-    // For executive-integrated, also attach financial credits & summary sheet with live formulas!
+    // For executive-integrated, also attach technical office budget & work metrics sheet!
     if (scope === 'executive-integrated' && context?.financial) {
       const f = context.financial;
       const finAoa: Array<Array<string | number>> = [
-        ['۹ شاخص تفکیک‌شده مالی پروژه (ریال)'],
+        ['شاخص‌های تفکیک‌شده اعتبارات و کارکرد دفتر فنی (ریال)'],
         ['شاخص', 'مبلغ (ریال)'],
         ['اعتبار مصوب', f.approvedCredit],
         ['اعتبار تخصیص‌یافته', f.allocatedCredit],
         ['اعتبار برآوردی موضوعات', f.estimatedTopicsCredit],
-        ['مبلغ تعهدشده', f.committedAmount],
-        ['هزینه واقعی دستورکار', f.workOrderActualCost],
-        ['صورت‌وضعیت ارائه‌شده', f.submittedStatementsAmount],
-        ['صورت‌وضعیت تأییدشده', f.approvedStatementsAmount],
-        ['پرداخت‌شده قطعی', f.confirmedPaidAmount],
+        ['تعهد اولیه دستورکارها', f.workOrderInitialTotal ?? f.committedAmount],
+        ['کارکرد واقعی ثبت‌شده', f.executionRecordedTotal ?? f.workOrderActualCost],
+        ['کارکرد تأییدشده فنی', f.executionApprovedTotal ?? f.workOrderActualCost],
+        ['جمع صورت‌وضعیت ارائه‌شده', f.submittedStatementsAmount],
+        ['جمع صورت‌وضعیت تأییدشده', f.approvedStatementsAmount],
         ['مانده قابل استفاده', f.usableRemainingCredit],
       ];
       const fws = XLSX.utils.aoa_to_sheet(finAoa);
       fws['!views'] = [{ rightToLeft: true }];
       fws['!cols'] = [{ wch: 32 }, { wch: 24 }];
-      XLSX.utils.book_append_sheet(wb, fws, makeUniqueSheetName('تفکیک مالی', usedNames, 2));
+      XLSX.utils.book_append_sheet(wb, fws, makeUniqueSheetName('شاخص‌های دفتر فنی', usedNames, 2));
     }
     if (scope === 'financial-credits' && context?.financial) {
       const finRows: Array<Array<string | number | { t: 'n'; f: string; v: number }>> = [
@@ -1628,3 +1625,359 @@ export async function exportCostControlReport(options: {
   }
   return exportToPdfFile(payload, baseName);
 }
+
+// ==================== GENERATED PROJECT STATEMENT REAL EXPORTS (PACKET 2) ====================
+
+export function buildGeneratedProjectStatementExportPayload(options: {
+  statement: ProjectGeneratedStatement;
+  letterhead: LetterheadConfig;
+}): ExportTablePayload {
+  const { statement, letterhead } = options;
+  const approved = isStatementSupervisorApproved(statement);
+  const isCancelled = statement.status === 'لغوشده';
+
+  const watermarkBanner = isCancelled
+    ? `وضعیت سند: لغوشده (فاقد اعتبار رسمی) — دلیل لغو: ${statement.cancellation?.reason || 'ثبت‌نشده'}`
+    : !approved
+      ? 'پیش‌نویس — در انتظار تأیید نهایی ناظر (این نسخه صرفاً جهت بررسی فنی و کنترل پیش‌نویس تهیه شده و مجوز صدور/ارسال رسمی ندارد)'
+      : `تأیید نهایی ناظر: ${statement.supervisorApproval?.approvedBy || statement.supervisorName} (${statement.supervisorApproval?.approvedAt ? formatJalaliDate(statement.supervisorApproval.approvedAt.slice(0, 10)) : 'ثبت‌شده'})`;
+
+  const narrativeParagraphs: string[] = [
+    watermarkBanner,
+    `این صورت‌وضعیت از ${toPersianDigits(statement.includedReportIds.length)} مرحله کارکرد «تأیید فنی» در ${toPersianDigits(statement.workOrderLines.length)} دستورکار به‌صورت خودکار و بدون ورود تکراری اطلاعات تولید شده است.`,
+  ];
+
+  if (statement.unapprovedReportsExcludedCount > 0) {
+    narrativeParagraphs.push(
+      `هشدار مراحل بررسی‌نشده: ${toPersianDigits(statement.unapprovedReportsExcludedCount)} مرحله کارکرد غیرتأییدشده (${statement.excludedUnapprovedReportNumbers.join('، ')}) طبق قواعد کنترل فنی از محاسبه این صورت‌وضعیت کنار گذاشته شده است.`
+    );
+  }
+
+  if (statement.missingFields.length > 0) {
+    narrativeParagraphs.push(
+      `نواقص اطلاعاتی پرونده: ${statement.missingFields.map((m) => `${m.label} (${m.message})`).join(' | ')}`
+    );
+  }
+
+  const periodRangeText =
+    statement.periodStart || statement.periodEnd
+      ? `${statement.periodStart ? formatJalaliDate(statement.periodStart) : 'ثبت‌نشده'} تا ${statement.periodEnd ? formatJalaliDate(statement.periodEnd) : 'ثبت‌نشده'}`
+      : 'ثبت‌نشده';
+
+  const summaryRows: Array<{ label: string; value: string }> = [
+    { label: 'کد و عنوان پروژه', value: `${statement.projectSnapshot.code} — ${statement.projectSnapshot.title}` },
+    { label: 'شماره صورت‌وضعیت و وضعیت', value: `${statement.statementNumber} (${statement.status})` },
+    { label: 'شماره قرارداد', value: statement.contractNumber || 'ثبت‌نشده' },
+    { label: 'پیمانکار / مجری', value: statement.contractorName || 'ثبت‌نشده' },
+    { label: 'ناظر پروژه', value: statement.supervisorName || 'ثبت‌نشده' },
+    { label: 'محل اجرا / کارفرما', value: `${statement.projectSnapshot.location} — ${statement.projectSnapshot.client}` },
+    { label: 'دوره صورت‌وضعیت و بازه زمانی', value: `${statement.periodLabel} (${periodRangeText})` },
+    { label: 'بودجه مصوب / تخصیص‌یافته پروژه', value: `${formatRialFaSigned(statement.projectSnapshot.approvedBudgetRial)} / ${formatRialFaSigned(statement.projectSnapshot.allocatedBudgetRial)}` },
+    { label: 'جمع دوره قبل (ریال)', value: formatRialFaSigned(statement.previousCumulativeAmountRial) },
+    { label: 'جمع کارکرد دوره فعلی (ریال)', value: formatRialFaSigned(statement.currentPeriodAmountRial) },
+    { label: 'جمع تجمیعی تا این صورت‌وضعیت (ریال)', value: formatRialFaSigned(statement.cumulativeAmountRial) },
+    { label: 'مانده بودجه پروژه (ریال)', value: formatRialFaSigned(statement.remainingBudgetRial) },
+    { label: 'اسناد هزینه و مدارک پیوست دوره', value: `${toPersianDigits(statement.documentRefs.length)} مدرک · جمع اسناد هزینه: ${formatRialFaSigned(statement.expenseDocsTotalRial)}` },
+  ];
+
+  if (statement.issuanceMetadata) {
+    summaryRows.push({
+      label: 'مشخصات صدور رسمی',
+      value: `شماره ${statement.issuanceMetadata.statementNumber} · تاریخ ${formatJalaliDate(statement.issuanceMetadata.issuedDate)} · صادرکننده: ${statement.issuanceMetadata.issuedBy}`,
+    });
+  }
+  if (statement.sendMetadata) {
+    summaryRows.push({
+      label: 'مشخصات ارسال اداری',
+      value: `تاریخ ${formatJalaliDate(statement.sendMetadata.sentDate)} · نامه دبیرخانه: ${statement.sendMetadata.secretariatLetterNumber} · گیرنده: ${statement.sendMetadata.recipientOrDestination}`,
+    });
+  }
+
+  const headers = [
+    'ردیف',
+    'شماره دستورکار',
+    'موضوع / شرح دستورکار',
+    'واحد',
+    'مقدار اولیه',
+    'مقدار قبلی',
+    'مقدار این دوره',
+    'مقدار تجمیعی',
+    'نرخ واحد (ریال)',
+    'مبلغ این دوره (ریال)',
+    'مبلغ تجمیعی (ریال)',
+    'مراحل مبنا',
+  ];
+
+  const rows: string[][] =
+    statement.workOrderLines.length > 0
+      ? statement.workOrderLines.map((line, idx) => [
+          toPersianDigits(idx + 1),
+          line.workOrderNumber,
+          `${line.topicTitle} — ${line.workOrderTitle}`,
+          line.unit,
+          formatNumberFaSigned(line.initialQuantity, 2),
+          formatNumberFaSigned(line.previousPeriodQuantity, 2),
+          formatNumberFaSigned(line.currentPeriodQuantity, 2),
+          formatNumberFaSigned(line.cumulativeQuantity, 2),
+          formatNumberFaSigned(Math.round(line.unitCost), 0),
+          formatNumberFaSigned(Math.round(line.currentPeriodAmount), 0),
+          formatNumberFaSigned(Math.round(line.cumulativeAmount), 0),
+          line.stageReportNumbers.join('، ') || '—',
+        ])
+      : [['—', '—', 'سطر کارکردی ثبت نشده است', '—', '۰', '۰', '۰', '۰', '۰', '۰', '۰', '—']];
+
+  rows.push([
+    '',
+    'جمع کل',
+    `${toPersianDigits(statement.workOrderLines.length)} دستورکار`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '—',
+    formatNumberFaSigned(Math.round(statement.currentPeriodAmountRial), 0),
+    formatNumberFaSigned(Math.round(statement.cumulativeAmountRial), 0),
+    `${toPersianDigits(statement.includedReportIds.length)} مرحله تأیید فنی`,
+  ]);
+
+  const docRefsSummary =
+    statement.documentRefs.length > 0
+      ? `مدارک مستند: ${statement.documentRefs
+          .slice(0, 8)
+          .map(
+            (d) =>
+              `${d.kind} «${d.title}»${d.documentNumber && d.documentNumber !== 'ثبت‌نشده' ? ` (${d.documentNumber})` : ''}`
+          )
+          .join(' | ')}${statement.documentRefs.length > 8 ? ` و ${toPersianDigits(statement.documentRefs.length - 8)} مورد دیگر` : ''}`
+      : 'مدارک پیوست / سند هزینه ثبت‌نشده است.';
+
+  const signatures: SignatureSnapshot[] = [
+    {
+      id: `sig-tech-office-${statement.id}`,
+      snapshotFullName: statement.issuanceMetadata?.issuedBy || 'دفتر فنی پروژه',
+      snapshotRoleTitle: 'تهیه و کنترل فنی صورت‌وضعیت',
+      isSignedConfirmed: true,
+      signedDate: getGeneratedStatementEffectiveDate(statement),
+      comment: `تولید از ${toPersianDigits(statement.includedReportIds.length)} مرحله تأیید فنی`,
+    },
+    {
+      id: `sig-supervisor-${statement.id}`,
+      snapshotFullName:
+        statement.supervisorApproval?.approvedBy ||
+        (statement.supervisorName !== 'ثبت‌نشده' ? statement.supervisorName : 'ناظر پروژه (ثبت‌نشده)'),
+      snapshotRoleTitle: 'ناظر مقیم / تأیید نهایی ناظر',
+      isSignedConfirmed: Boolean(approved && statement.supervisorApproval),
+      signedDate: statement.supervisorApproval?.approvedAt
+        ? statement.supervisorApproval.approvedAt.slice(0, 10)
+        : undefined,
+      comment:
+        statement.supervisorApproval?.note ||
+        (approved ? 'تأیید نهایی ناظر ثبت شد' : 'پیش‌نویس — در انتظار تأیید نهایی ناظر'),
+    },
+  ];
+
+  return {
+    title: !approved
+      ? `[پیش‌نویس] ${statement.title} — ${statement.projectSnapshot.title}`
+      : `${statement.title} — ${statement.projectSnapshot.title}`,
+    subtitle: `${watermarkBanner} | پروژه: ${statement.projectSnapshot.code} · پیمانکار: ${statement.contractorName}`,
+    documentNumber: statement.statementNumber,
+    date: getGeneratedStatementEffectiveDate(statement),
+    letterhead: { ...letterhead, showDateAndNumber: true, showSignaturesFooter: true },
+    narrativeParagraphs,
+    summaryRows,
+    headers,
+    rows,
+    notes: `${docRefsSummary} | توجه: صدور یا ارسال صورت‌وضعیت تجمیع رسمی اطلاعات دفتر فنی است و مجدداً هزینه یا کارکرد پروژه را افزایش نمی‌دهد.`,
+    signatures,
+  };
+}
+
+export function buildGeneratedProjectStatementExcelWorkbook(
+  statement: ProjectGeneratedStatement
+): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+  const used = new Set<string>();
+  const approved = isStatementSupervisorApproved(statement);
+
+  // Sheet 1: Summary
+  const sumAoa: Array<Array<string | number | { t: 'n'; f: string; v: number }>> = [
+    [
+      !approved
+        ? `پیش‌نویس صورت‌وضعیت — در انتظار تأیید نهایی ناظر (${statement.statementNumber})`
+        : `صورت‌وضعیت رسمی پروژه (${statement.statementNumber})`,
+    ],
+    [`پروژه: ${statement.projectSnapshot.code} — ${statement.projectSnapshot.title}`],
+    ['عنوان مشخصه', 'مقدار'],
+    ['وضعیت صورت‌وضعیت', statement.status],
+    ['شماره صورت‌وضعیت', statement.statementNumber],
+    ['دوره و بازه زمانی', `${statement.periodLabel} (${statement.periodStart ? formatJalaliDate(statement.periodStart) : 'ثبت‌نشده'} تا ${statement.periodEnd ? formatJalaliDate(statement.periodEnd) : 'ثبت‌نشده'})`],
+    ['شماره قرارداد', statement.contractNumber || 'ثبت‌نشده'],
+    ['پیمانکار / مجری', statement.contractorName || 'ثبت‌نشده'],
+    ['ناظر پروژه', statement.supervisorName || 'ثبت‌نشده'],
+    ['بودجه مصوب پروژه (ریال)', statement.projectSnapshot.approvedBudgetRial],
+    ['جمع دوره قبل (ریال)', statement.previousCumulativeAmountRial],
+    ['مبلغ کارکرد این دوره (ریال)', statement.currentPeriodAmountRial],
+    ['جمع تجمیعی تا این صورت‌وضعیت (ریال)', statement.cumulativeAmountRial],
+    ['مانده بودجه پروژه (ریال)', statement.remainingBudgetRial],
+    ['جمع اسناد هزینه این دوره (ریال)', statement.expenseDocsTotalRial],
+    ['تعداد مراحل تأیید فنی مشمول', statement.includedReportIds.length],
+    ['تعداد مراحل غیرتأییدشده کنارگذاشته‌شده', statement.unapprovedReportsExcludedCount],
+  ];
+  const wsSum = XLSX.utils.aoa_to_sheet(sumAoa);
+  wsSum['!views'] = [{ rightToLeft: true }];
+  wsSum['!cols'] = [{ wch: 36 }, { wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsSum, makeUniqueSheetName('خلاصه صورت‌وضعیت', used, 1));
+
+  // Sheet 2: Work Order Lines with live formulas
+  const woAoa: Array<Array<string | number | { t: 'n'; f: string; v: number }>> = [
+    [`جدول ریز دستورکارها و کارکرد — ${statement.statementNumber}`],
+    [
+      'ردیف',
+      'شماره دستورکار',
+      'موضوع / شرح کار',
+      'واحد',
+      'مقدار اولیه',
+      'مقدار دوره قبل',
+      'مقدار این دوره',
+      'مقدار تجمیعی',
+      'مانده دستورکار',
+      'نرخ واحد (ریال)',
+      'مبلغ دوره قبل (ریال)',
+      'مبلغ این دوره (ریال)',
+      'مبلغ تجمیعی (ریال)',
+      'شماره مراحل مبنا',
+    ],
+  ];
+  const startRow = 3;
+  statement.workOrderLines.forEach((line, idx) => {
+    const r = startRow + idx;
+    woAoa.push([
+      idx + 1,
+      line.workOrderNumber,
+      `${line.topicTitle} — ${line.workOrderTitle}`,
+      line.unit,
+      line.initialQuantity,
+      line.previousPeriodQuantity,
+      line.currentPeriodQuantity,
+      { t: 'n', f: `F${r}+G${r}`, v: line.cumulativeQuantity },
+      line.remainingQuantity,
+      line.unitCost,
+      line.previousPeriodAmount,
+      { t: 'n', f: `G${r}*J${r}`, v: line.currentPeriodAmount },
+      { t: 'n', f: `K${r}+L${r}`, v: line.cumulativeAmount },
+      line.stageReportNumbers.join('، '),
+    ]);
+  });
+  const endRow = Math.max(startRow, startRow + statement.workOrderLines.length - 1);
+  woAoa.push([
+    '',
+    'جمع کل',
+    `${statement.workOrderLines.length} دستورکار`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    { t: 'n', f: `SUM(K${startRow}:K${endRow})`, v: statement.previousCumulativeAmountRial },
+    { t: 'n', f: `SUM(L${startRow}:L${endRow})`, v: statement.currentPeriodAmountRial },
+    { t: 'n', f: `SUM(M${startRow}:M${endRow})`, v: statement.cumulativeAmountRial },
+    '',
+  ]);
+  const wsWo = XLSX.utils.aoa_to_sheet(woAoa);
+  wsWo['!views'] = [{ rightToLeft: true }];
+  wsWo['!cols'] = [
+    { wch: 7 },
+    { wch: 18 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 13 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 22 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsWo, makeUniqueSheetName('جدول دستورکارها', used, 2));
+
+  // Sheet 3: Documents & Attachments
+  const docAoa: Array<Array<string | number>> = [
+    ['مستندات، گزارش‌های اجرا و اسناد هزینه مرتبط'],
+    ['ردیف', 'نوع مدرک', 'شماره مدرک', 'عنوان', 'تاریخ', 'دستورکار / مرحله', 'مبلغ (ریال)'],
+    ...(statement.documentRefs.length > 0
+      ? statement.documentRefs.map((d, idx) => [
+          idx + 1,
+          d.kind,
+          d.documentNumber || 'ثبت‌نشده',
+          d.title,
+          d.documentDate ? formatJalaliDate(d.documentDate) : 'ثبت‌نشده',
+          `${d.workOrderNumber || '—'} / ${d.stageReportNumber || '—'}`,
+          d.amountRial ?? '',
+        ])
+      : [['—', '—', '—', 'مدرک پیوست یا سند هزینه ثبت نشده است', '—', '—', '']]),
+  ];
+  const wsDocs = XLSX.utils.aoa_to_sheet(docAoa);
+  wsDocs['!views'] = [{ rightToLeft: true }];
+  wsDocs['!cols'] = [{ wch: 7 }, { wch: 14 }, { wch: 18 }, { wch: 30 }, { wch: 14 }, { wch: 22 }, { wch: 18 }];
+  XLSX.utils.book_append_sheet(wb, wsDocs, makeUniqueSheetName('مدارک و مستندات', used, 3));
+
+  // Sheet 4: Audit History & Missing Diagnostics
+  const auditAoa: Array<Array<string | number>> = [
+    ['نواقص اطلاعاتی و سابقه تغییرات صورت‌وضعیت'],
+    ['نوع ردیف', 'زمان / فیلد', 'اقدام‌کننده / برچسب', 'جزئیات'],
+    ...statement.missingFields.map((m) => ['کمبود اطلاعات پرونده', m.label, 'ثبت‌نشده', m.message]),
+    ...statement.history.map((h) => [
+      'رویداد تاریخچه',
+      h.timestamp ? formatJalaliDate(h.timestamp.slice(0, 10)) : '—',
+      `${h.actor} — ${h.action}`,
+      h.summary,
+    ]),
+  ];
+  const wsAudit = XLSX.utils.aoa_to_sheet(auditAoa);
+  wsAudit['!views'] = [{ rightToLeft: true }];
+  wsAudit['!cols'] = [{ wch: 20 }, { wch: 22 }, { wch: 26 }, { wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsAudit, makeUniqueSheetName('سابقه و کنترل‌ها', used, 4));
+
+  return wb;
+}
+
+export async function exportGeneratedProjectStatement(options: {
+  statement: ProjectGeneratedStatement;
+  letterhead: LetterheadConfig;
+  format: CostControlExportFormat;
+}): Promise<SaveFileOutcome> {
+  const { statement, letterhead, format } = options;
+  const approved = isStatementSupervisorApproved(statement);
+  const statusPrefix = approved ? 'صورت-وضعیت' : 'پیش-نویس-صورت-وضعیت';
+  const baseName = `${statusPrefix}-${statement.statementNumber}-${todayJalaliFileStamp()}`;
+
+  if (format === 'xlsx') {
+    const wb = buildGeneratedProjectStatementExcelWorkbook(statement);
+    const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+    const blob = new Blob([arrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const filename = sanitizeExportFileName(baseName, 'xlsx');
+    return saveBinaryFile(
+      blob,
+      filename,
+      'exports',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+  }
+
+  const payload = buildGeneratedProjectStatementExportPayload({ statement, letterhead });
+  if (format === 'docx') {
+    return exportToWordDocx(payload, baseName);
+  }
+  return exportToPdfFile(payload, baseName, { orientation: 'landscape' });
+}
+

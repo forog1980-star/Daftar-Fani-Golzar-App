@@ -70,6 +70,12 @@ function normalizeLedger(
   const entityLinks = Array.isArray(raw.entityLinks)
     ? raw.entityLinks.filter((l) => l && l.projectId === projectId)
     : [];
+  const supervisorApprovals = Array.isArray(raw.supervisorApprovals)
+    ? raw.supervisorApprovals.filter((a) => a && a.projectId === projectId && a.id)
+    : [];
+  const projectStatements = Array.isArray(raw.projectStatements)
+    ? raw.projectStatements.filter((s) => s && s.projectId === projectId && s.id)
+    : [];
   return {
     id: projectId,
     projectId,
@@ -80,6 +86,8 @@ function normalizeLedger(
     reviewDossiers,
     stageControls,
     entityLinks,
+    supervisorApprovals,
+    projectStatements,
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
 }
@@ -271,8 +279,21 @@ export async function exportAllCostControlLedgers(): Promise<ProjectCostControlL
       (l.executionReports?.length ?? 0) > 0 ||
       (l.reviewDossiers?.length ?? 0) > 0 ||
       (l.stageControls?.length ?? 0) > 0 ||
-      (l.entityLinks?.length ?? 0) > 0
+      (l.entityLinks?.length ?? 0) > 0 ||
+      (l.supervisorApprovals?.length ?? 0) > 0 ||
+      (l.projectStatements?.length ?? 0) > 0
   );
+}
+
+export async function loadAllProjectCostControlLedgers(): Promise<
+  Record<string, ProjectCostControlLedger>
+> {
+  const result: Record<string, ProjectCostControlLedger> = {};
+  const all = await exportAllCostControlLedgers();
+  for (const ledger of all) {
+    result[ledger.projectId] = ledger;
+  }
+  return result;
 }
 
 export async function importAllCostControlLedgers(
@@ -360,6 +381,20 @@ export async function importAllCostControlLedgers(
         linkMap.set(lnk.id, lnk);
       }
     }
+    const supMap = new Map((existing.supervisorApprovals ?? []).map((s) => [s.id, s]));
+    for (const sup of inc.supervisorApprovals ?? []) {
+      const prev = supMap.get(sup.id);
+      if (!prev || (sup.approvedAt || '') > (prev.approvedAt || '')) {
+        supMap.set(sup.id, sup);
+      }
+    }
+    const stmtMap = new Map((existing.projectStatements ?? []).map((s) => [s.id, s]));
+    for (const stmt of inc.projectStatements ?? []) {
+      const prev = stmtMap.get(stmt.id);
+      if (!prev || (stmt.updatedAt || '') > (prev.updatedAt || '')) {
+        stmtMap.set(stmt.id, stmt);
+      }
+    }
     const merged: ProjectCostControlLedger = {
       id: inc.projectId,
       projectId: inc.projectId,
@@ -370,6 +405,8 @@ export async function importAllCostControlLedgers(
       reviewDossiers: Array.from(dossierMap.values()),
       stageControls: Array.from(stageMap.values()),
       entityLinks: Array.from(linkMap.values()),
+      supervisorApprovals: Array.from(supMap.values()),
+      projectStatements: Array.from(stmtMap.values()),
       updatedAt:
         inc.updatedAt > existing.updatedAt ? inc.updatedAt : new Date().toISOString(),
     };

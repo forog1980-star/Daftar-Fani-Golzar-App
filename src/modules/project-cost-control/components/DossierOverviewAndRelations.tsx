@@ -329,7 +329,6 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     { label: 'کارکرد تأییدشده فنی', source: 'تأیید فنی گزارش اجرا', value: financial.executionApprovedTotal ?? 0 },
     { label: 'صورت‌وضعیت ارائه‌شده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.submittedStatementsAmount },
     { label: 'صورت‌وضعیت تأییدشده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.approvedStatementsAmount },
-    { label: 'پرداخت قطعی با سند', source: 'دفتر پرداخت‌ها', value: financial.confirmedPaidAmount },
     { label: 'مانده تعهدات', source: 'تعهد منهای تأییدشده', value: financial.remainingCommitmentAmount ?? 0 },
     { label: 'مانده اعتبار قابل استفاده', source: 'دفتر کل مالی', value: financial.usableRemainingCredit, highlight: true },
   ];
@@ -469,9 +468,15 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             </div>
           </div>
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-            <div className="text-[10.5px] text-[#64707D]">پرداخت قطعی با سند</div>
+            <div className="text-[10.5px] text-[#64707D]">مانده تعهد دستورکارها</div>
             <div className="mt-1 font-bold text-[#1F2933]">
-              {formatRialFaSigned(integratedWorkflow.confirmedPaidAmountRial)}
+              {formatRialFaSigned(
+                Math.max(
+                  0,
+                  integratedWorkflow.initialWorkOrdersCommitmentRial -
+                    integratedWorkflow.totalCumulativeApprovedCostRial
+                )
+              )}
             </div>
           </div>
         </div>
@@ -505,7 +510,6 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
               <span>کارکرد بررسی‌شده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</strong></span>
               <span className="text-[#1E4D38]">کارکرد قابل‌قبول: <strong>{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</strong></span>
               <span className="text-[#1E4D38]">صورت‌وضعیت تأییدشده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</strong></span>
-              <span>پرداخت قطعی: <strong>{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</strong></span>
             </div>
             <button
               type="button"

@@ -1271,7 +1271,7 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
               const linkedApprovedSt = linkedStEntries
                 .filter((e) => e.isApprovedPayable)
                 .reduce((s, e) => s + e.netPayableAmount, 0);
-              const linkedPaid = linkedStEntries.reduce((s, e) => s + e.confirmedPaidAmount, 0);
+              const pendingExecAmount = Math.max(0, tExec.recordedAmount - tExec.approvedAmount);
               return (
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs tabular-nums">
                   <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
@@ -1299,8 +1299,8 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                     <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedApprovedSt)}</div>
                   </div>
                   <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">پرداخت قطعی مرتبط</div>
-                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedPaid)}</div>
+                    <div className="text-[10.5px] text-[#64707D]">کارکرد در انتظار تأیید فنی</div>
+                    <div className="mt-0.5 font-bold text-[#7A520D]">{formatRialFaSigned(pendingExecAmount)}</div>
                   </div>
                   <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
                     <div className="text-[10.5px] text-[#64707D]">مانده اعتبار پس از کارکرد تأییدشده</div>

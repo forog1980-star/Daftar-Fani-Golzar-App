@@ -65,7 +65,6 @@ import { NavigateOptions } from '../../utils/navigationHistory';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectImageUploader } from './ProjectImageUploader';
 import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
-import { ProjectProgressStatementsSection } from './ProjectProgressStatementsSection';
 import {
   createEmptyCostControlLedger,
   deleteProjectRelation,
@@ -77,12 +76,13 @@ import {
   ProjectRelation,
   ProjectRelationsPanel,
   ProjectReportsCenter,
-  ProjectWorkflowBar,
+  ProjectStatementsWorkspace,
   saveProjectCostControlLedger,
   saveProjectRelation,
   TopicsRegister,
   WorkOrderReviewDossierRegister,
   WorkOrdersRegister,
+  computeTechnicalOfficeProjectMetrics,
 } from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -172,7 +172,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     {
       id: 'finance',
       title: 'کارکرد، هزینه و صورت‌وضعیت',
-      subtitle: 'دفتر کل و رسیدگی، اسناد هزینه، صورت‌وضعیت‌ها و پرداخت‌ها',
+      subtitle: 'دفتر کل و رسیدگی، اسناد هزینه و صورت‌وضعیت‌های پروژه',
       ids: ['review-ledger', 'minutes'],
     },
     {
@@ -1267,14 +1267,25 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   const exportSingleProject = async (format: 'word' | 'excel' | 'pdf') => {
     setExportFeedback(null);
+    const techMetrics = computeTechnicalOfficeProjectMetrics({
+      project,
+      budget,
+      ledger: costLedger,
+    });
+    const generatedStatementsTotalRial =
+      techMetrics.draftOrReviewStatementsAmountRial +
+      techMetrics.supervisorApprovedStatementsAmountRial +
+      techMetrics.issuedOrSentStatementsAmountRial;
     const payload = buildProjectDossierExportPayload({
       project,
       letterhead: store.settings.letterhead,
       initialContractAmount: contractSummary.initialContractAmount,
       modifiedContractAmount: contractSummary.modifiedContractAmount,
-      approvedPayableTotal: ledger.approvedPayableTotal,
-      confirmedPaidTotal: ledger.confirmedPaidTotal,
-      confirmedContractorPayableBalance: ledger.confirmedContractorPayableBalance,
+      approvedBudgetRial: techMetrics.approvedBudgetRial,
+      workOrderCommitmentRial: techMetrics.workOrderCommitmentRial,
+      actualApprovedWorkRial: techMetrics.actualApprovedWorkRial,
+      generatedStatementsTotalRial,
+      remainingBudgetRial: techMetrics.remainingBudgetRial,
       formatProjectAmount,
     });
     const baseName = `project-${project.code}`;
@@ -1349,7 +1360,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     {
       id: 'minutes',
       label: 'صورت‌وضعیت‌ها و صورت‌جلسات',
-      count: projectStatements.length + projectForms.length,
+      count: (costLedger.projectStatements?.length ?? 0) + projectStatements.length + projectForms.length,
       icon: <Wallet className="h-3.5 w-3.5 shrink-0" />,
     },
     {
@@ -2029,8 +2040,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 projectEvents={projectEvents}
                 projectActions={projectActions}
                 projectDocs={projectDocs}
+                projectAttachments={projectAttachments}
                 relations={relations}
                 letterhead={store.settings.letterhead}
+                statementDefaults={store.settings.statementDefaults}
                 primaryOnly
                 onSaveLedger={handleSaveCostLedger}
               />
@@ -2961,12 +2974,25 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
         {tab === 'minutes' && (
           <div className="space-y-5">
-            <ProjectProgressStatementsSection
-              project={project}
-              store={store}
-              autoOpenCreateKey={autoOpenStatementKey}
-              searchQuery={dossierSearch}
-            />
+            {!costLedgerLoaded ? (
+              <div className="py-10 text-center text-xs text-[#64707D]">
+                در حال بارگذاری اطلاعات صورت‌وضعیت‌های پروژه...
+              </div>
+            ) : (
+              <ProjectStatementsWorkspace
+                project={project}
+                budget={budget}
+                ledger={costLedger}
+                projectAttachments={projectAttachments}
+                legacyStatements={projectStatements}
+                letterhead={store.settings.letterhead}
+                statementDefaults={store.settings.statementDefaults}
+                autoOpenCreateKey={autoOpenStatementKey}
+                searchQuery={activeDossierQuery}
+                onSaveLedger={handleSaveCostLedger}
+                onNavigateToWorkOrders={() => handleSelectRegister('work-orders')}
+              />
+            )}
 
             {/* Completed Organizational Forms for this Project (e.g. Delivery Minutes FRM-TF-02) */}
             <div className="space-y-2.5 rounded-xl border border-[#E2DDD2] bg-[#FAF8F3] p-4">

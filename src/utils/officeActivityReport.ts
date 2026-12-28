@@ -8,6 +8,10 @@ import {
   Project,
 } from '../types';
 import {
+  ProjectGeneratedStatement,
+  WorkOrderExecutionReport,
+} from '../modules/project-cost-control/types';
+import {
   formatJalaliDate,
   formatJalaliDateTime,
   sanitizeCsvOrXml,
@@ -54,7 +58,7 @@ export interface OfficeActivityTimelineRow {
   id: string;
   dateIso: string;
   displayDate: string;
-  category: 'نامه صادره' | 'نامه وارده' | 'سایر اسناد' | 'اقدام و پیگیری' | 'صورت‌وضعیت / پرداخت' | 'سایر فعالیت‌ها';
+  category: 'نامه صادره' | 'نامه وارده' | 'سایر اسناد' | 'اقدام و پیگیری' | 'صورت‌وضعیت و کارکرد فنی' | 'سایر فعالیت‌ها';
   title: string;
   detail: string;
   status: string;
@@ -77,6 +81,8 @@ export interface OfficeActivityReportData {
   activeProjects: Project[];
   projectsTouchedInPeriod: Project[];
   statementsInPeriod: ProgressStatement[];
+  generatedStatementsInPeriod: ProjectGeneratedStatement[];
+  approvedExecutionReportsInPeriod: WorkOrderExecutionReport[];
   paymentsInPeriod: PaymentRecord[];
   activitiesInPeriod: ActivityLog[];
   timelineRows: OfficeActivityTimelineRow[];
@@ -244,7 +250,9 @@ export function buildOfficeActivityReport(params: {
   documents: DocumentItem[];
   actions: ActionItem[];
   statements: ProgressStatement[];
-  payments: PaymentRecord[];
+  projectStatements?: ProjectGeneratedStatement[];
+  executionReports?: WorkOrderExecutionReport[];
+  payments?: PaymentRecord[];
   activities: ActivityLog[];
 }): OfficeActivityReportData {
   const win = resolveOfficeActivityWindow(params.period, params.offset);
@@ -287,9 +295,21 @@ export function buildOfficeActivityReport(params: {
     Boolean(inRange(s.receiptDate || s.createdAt, startDate, endDate))
   );
 
-  const paymentsInPeriod = params.payments.filter((p) =>
-    Boolean(inRange(p.date || p.createdAt, startDate, endDate))
+  const generatedStatementsInPeriod = (params.projectStatements ?? []).filter(
+    (s) =>
+      s &&
+      s.status !== 'لغوشده' &&
+      Boolean(inRange(s.issuanceMetadata?.issuedDate || s.periodEnd || s.createdAt, startDate, endDate))
   );
+
+  const approvedExecutionReportsInPeriod = (params.executionReports ?? []).filter(
+    (r) =>
+      r &&
+      r.status === 'تأیید فنی' &&
+      Boolean(inRange(r.reportDate || r.createdAt, startDate, endDate))
+  );
+
+  const paymentsInPeriod: PaymentRecord[] = [];
 
   const activitiesInPeriod = params.activities
     .filter((act) => Boolean(inRange(act.timestamp, startDate, endDate)))
@@ -305,7 +325,7 @@ export function buildOfficeActivityReport(params: {
       { key: 'otherDocs', label: 'سایر اسناد و صورتجلسات', shortLabel: 'سایر اسناد', sentDocs: 0, otherDocs: otherDocuments.length, actions: 0, otherEvents: 0 },
       { key: 'actionsDone', label: 'اقدامات تکمیل‌شده', shortLabel: 'اقدام تکمیل', sentDocs: 0, otherDocs: 0, actions: completedActionsInPeriod.length, otherEvents: 0 },
       { key: 'actionsOpen', label: 'اقدامات ثبت‌شده / در پیگیری', shortLabel: 'در پیگیری', sentDocs: 0, otherDocs: 0, actions: Math.max(0, actionsInPeriod.length - completedActionsInPeriod.length), otherEvents: 0 },
-      { key: 'financial', label: 'صورت‌وضعیت و پرداخت', shortLabel: 'مالی', sentDocs: 0, otherDocs: 0, actions: 0, otherEvents: statementsInPeriod.length + paymentsInPeriod.length },
+      { key: 'financial', label: 'صورت‌وضعیت و کارکرد فنی', shortLabel: 'فنی/ص‌وض', sentDocs: 0, otherDocs: 0, actions: 0, otherEvents: generatedStatementsInPeriod.length + approvedExecutionReportsInPeriod.length + statementsInPeriod.length },
       { key: 'logs', label: 'سایر رخدادهای ثبت‌شده', shortLabel: 'رخدادها', sentDocs: 0, otherDocs: 0, actions: 0, otherEvents: activitiesInPeriod.length },
     ];
     for (const d of defs) {
@@ -324,8 +344,11 @@ export function buildOfficeActivityReport(params: {
       const otherDocs = documentsInPeriod.filter((d) => !isSentDocument(d) && Boolean(inRange(d.date || d.createdAt, dayStart, dayEnd))).length;
       const acts = actionsInPeriod.filter((a) => Boolean(inRange(a.completedDate || a.registeredDate || a.updatedAt, dayStart, dayEnd))).length;
       const others =
-        statementsInPeriod.filter((s) => Boolean(inRange(s.receiptDate || s.createdAt, dayStart, dayEnd))).length +
-        paymentsInPeriod.filter((p) => Boolean(inRange(p.date || p.createdAt, dayStart, dayEnd))).length;
+        generatedStatementsInPeriod.filter((s) =>
+          Boolean(inRange(s.issuanceMetadata?.issuedDate || s.periodEnd || s.createdAt, dayStart, dayEnd))
+        ).length +
+        approvedExecutionReportsInPeriod.filter((r) => Boolean(inRange(r.reportDate || r.createdAt, dayStart, dayEnd))).length +
+        statementsInPeriod.filter((s) => Boolean(inRange(s.receiptDate || s.createdAt, dayStart, dayEnd))).length;
       buckets.push({
         key: `w-${i}`,
         label: `${WEEKDAY_FULL[i]} (${toPersianDigits(jp.jd)} ${JALALI_MONTH_NAMES[jp.jm - 1]})`,
@@ -358,8 +381,11 @@ export function buildOfficeActivityReport(params: {
       const otherDocs = documentsInPeriod.filter((d) => !isSentDocument(d) && Boolean(inRange(d.date || d.createdAt, wStart, wEnd))).length;
       const acts = actionsInPeriod.filter((a) => Boolean(inRange(a.completedDate || a.registeredDate || a.updatedAt, wStart, wEnd))).length;
       const others =
-        statementsInPeriod.filter((s) => Boolean(inRange(s.receiptDate || s.createdAt, wStart, wEnd))).length +
-        paymentsInPeriod.filter((p) => Boolean(inRange(p.date || p.createdAt, wStart, wEnd))).length;
+        generatedStatementsInPeriod.filter((s) =>
+          Boolean(inRange(s.issuanceMetadata?.issuedDate || s.periodEnd || s.createdAt, wStart, wEnd))
+        ).length +
+        approvedExecutionReportsInPeriod.filter((r) => Boolean(inRange(r.reportDate || r.createdAt, wStart, wEnd))).length +
+        statementsInPeriod.filter((s) => Boolean(inRange(s.receiptDate || s.createdAt, wStart, wEnd))).length;
       buckets.push({
         key: `m-${i}`,
         label,
@@ -383,8 +409,11 @@ export function buildOfficeActivityReport(params: {
       const otherDocs = documentsInPeriod.filter((d) => !isSentDocument(d) && Boolean(inRange(d.date || d.createdAt, mStart, mEnd))).length;
       const acts = actionsInPeriod.filter((a) => Boolean(inRange(a.completedDate || a.registeredDate || a.updatedAt, mStart, mEnd))).length;
       const others =
-        statementsInPeriod.filter((s) => Boolean(inRange(s.receiptDate || s.createdAt, mStart, mEnd))).length +
-        paymentsInPeriod.filter((p) => Boolean(inRange(p.date || p.createdAt, mStart, mEnd))).length;
+        generatedStatementsInPeriod.filter((s) =>
+          Boolean(inRange(s.issuanceMetadata?.issuedDate || s.periodEnd || s.createdAt, mStart, mEnd))
+        ).length +
+        approvedExecutionReportsInPeriod.filter((r) => Boolean(inRange(r.reportDate || r.createdAt, mStart, mEnd))).length +
+        statementsInPeriod.filter((s) => Boolean(inRange(s.receiptDate || s.createdAt, mStart, mEnd))).length;
       buckets.push({
         key: `y-${m}`,
         label: JALALI_MONTH_NAMES[m - 1],
@@ -445,30 +474,44 @@ export function buildOfficeActivityReport(params: {
     });
   }
 
+  for (const st of generatedStatementsInPeriod) {
+    const proj = projectMap.get(st.projectId);
+    const dStr = st.issuanceMetadata?.issuedDate || st.periodEnd || st.createdAt;
+    timelineRows.push({
+      id: `gst-${st.id}`,
+      dateIso: dStr,
+      displayDate: formatJalaliDate(dStr),
+      category: 'صورت‌وضعیت و کارکرد فنی',
+      title: `صورت‌وضعیت ${st.statementNumber} — ${proj?.title || st.projectSnapshot?.title || 'پروژه'}`,
+      detail: `دوره: ${st.periodLabel || '—'} · ناظر: ${st.supervisorName || '—'}`,
+      status: st.status,
+    });
+  }
+
+  for (const rep of approvedExecutionReportsInPeriod) {
+    const proj = projectMap.get(rep.projectId);
+    const dStr = rep.reportDate || rep.createdAt;
+    timelineRows.push({
+      id: `exec-${rep.id}`,
+      dateIso: dStr,
+      displayDate: formatJalaliDate(dStr),
+      category: 'صورت‌وضعیت و کارکرد فنی',
+      title: `کارکرد فنی مرحله ${rep.reportNumber || ''} — ${proj?.title || 'پروژه'}`,
+      detail: rep.description || 'گزارش اجرای تأییدشده فنی',
+      status: rep.status,
+    });
+  }
+
   for (const st of statementsInPeriod) {
     const dStr = st.receiptDate || st.createdAt;
     timelineRows.push({
       id: `st-${st.id}`,
       dateIso: dStr,
       displayDate: formatJalaliDate(dStr),
-      category: 'صورت‌وضعیت / پرداخت',
-      title: `صورت‌وضعیت شماره ${st.statementNumber} — ${st.projectTitle}`,
+      category: 'صورت‌وضعیت و کارکرد فنی',
+      title: `صورت‌وضعیت بایگانی شماره ${st.statementNumber} — ${st.projectTitle}`,
       detail: `پیمانکار: ${st.contractorName || '—'} · نوع: ${st.statementType}`,
       status: st.status,
-    });
-  }
-
-  for (const pay of paymentsInPeriod) {
-    const proj = projectMap.get(pay.projectId);
-    const dStr = pay.date || pay.createdAt;
-    timelineRows.push({
-      id: `pay-${pay.id}`,
-      dateIso: dStr,
-      displayDate: formatJalaliDate(dStr),
-      category: 'صورت‌وضعیت / پرداخت',
-      title: `ثبت پرداخت (${pay.voucherNumber || 'بدون شماره سند'})`,
-      detail: proj ? `پروژه: ${proj.title}` : pay.description || 'پرداخت پروژه',
-      status: pay.paymentStatus || 'ثبت‌شده',
     });
   }
 
@@ -497,7 +540,11 @@ export function buildOfficeActivityReport(params: {
       count: Math.max(0, actionsInPeriod.length - completedActionsInPeriod.length),
       color: '#B38834',
     },
-    { label: 'صورت‌وضعیت‌ها و پرداخت‌ها', count: statementsInPeriod.length + paymentsInPeriod.length, color: '#7D5A2A' },
+    {
+      label: 'صورت‌وضعیت‌ها و کارکردهای فنی',
+      count: generatedStatementsInPeriod.length + approvedExecutionReportsInPeriod.length + statementsInPeriod.length,
+      color: '#7D5A2A',
+    },
     { label: 'پروژه‌های در دست اقدام', count: activeProjects.length, color: '#2E524E' },
   ];
 
@@ -518,6 +565,8 @@ export function buildOfficeActivityReport(params: {
     activeProjects,
     projectsTouchedInPeriod,
     statementsInPeriod,
+    generatedStatementsInPeriod,
+    approvedExecutionReportsInPeriod,
     paymentsInPeriod,
     activitiesInPeriod,
     timelineRows,
@@ -543,7 +592,7 @@ export function buildOfficeActivityPrintHtml(
           <div class="kpi"><div class="k-lbl">کل نامه‌ها و اسناد ثبت‌شده</div><div class="k-val">${sanitizeCsvOrXml(toPersianDigits(data.totalDocuments))} فقره</div><div class="k-sub">صادره: ${sanitizeCsvOrXml(toPersianDigits(data.sentDocuments.length))} · وارده: ${sanitizeCsvOrXml(toPersianDigits(data.incomingDocuments.length))}</div></div>
           <div class="kpi"><div class="k-lbl">اقدامات و پیگیری‌ها</div><div class="k-val">${sanitizeCsvOrXml(toPersianDigits(data.actionsInPeriod.length))} مورد</div><div class="k-sub">تکمیل‌شده: ${sanitizeCsvOrXml(toPersianDigits(data.completedActionsInPeriod.length))} · مهم: ${sanitizeCsvOrXml(toPersianDigits(data.importantActionsInPeriod.length))}</div></div>
           <div class="kpi"><div class="k-lbl">پروژه‌های در دست اقدام</div><div class="k-val">${sanitizeCsvOrXml(toPersianDigits(data.activeProjects.length))} پروژه</div><div class="k-sub">به‌روزشده در بازه: ${sanitizeCsvOrXml(toPersianDigits(data.projectsTouchedInPeriod.length))}</div></div>
-          <div class="kpi"><div class="k-lbl">صورت‌وضعیت و پرداخت</div><div class="k-val">${sanitizeCsvOrXml(toPersianDigits(data.statementsInPeriod.length + data.paymentsInPeriod.length))} مورد</div><div class="k-sub">صورت‌وضعیت: ${sanitizeCsvOrXml(toPersianDigits(data.statementsInPeriod.length))} · پرداخت: ${sanitizeCsvOrXml(toPersianDigits(data.paymentsInPeriod.length))}</div></div>
+          <div class="kpi"><div class="k-lbl">صورت‌وضعیت و کارکرد فنی</div><div class="k-val">${sanitizeCsvOrXml(toPersianDigits(data.generatedStatementsInPeriod.length + data.approvedExecutionReportsInPeriod.length + data.statementsInPeriod.length))} مورد</div><div class="k-sub">ص‌وض: ${sanitizeCsvOrXml(toPersianDigits(data.generatedStatementsInPeriod.length + data.statementsInPeriod.length))} · کارکرد فنی: ${sanitizeCsvOrXml(toPersianDigits(data.approvedExecutionReportsInPeriod.length))}</div></div>
         </div>
       </div>
     `
@@ -860,9 +909,9 @@ export async function exportOfficeActivityPdf(
         sub: `به‌روزشده در بازه: ${toPersianDigits(data.projectsTouchedInPeriod.length)}`,
       },
       {
-        label: 'صورت‌وضعیت و پرداخت',
-        val: `${toPersianDigits(data.statementsInPeriod.length + data.paymentsInPeriod.length)} مورد`,
-        sub: `ص‌وض: ${toPersianDigits(data.statementsInPeriod.length)} · پرداخت: ${toPersianDigits(data.paymentsInPeriod.length)}`,
+        label: 'صورت‌وضعیت و کارکرد فنی',
+        val: `${toPersianDigits(data.generatedStatementsInPeriod.length + data.approvedExecutionReportsInPeriod.length + data.statementsInPeriod.length)} مورد`,
+        sub: `ص‌وض: ${toPersianDigits(data.generatedStatementsInPeriod.length + data.statementsInPeriod.length)} · کارکرد فنی: ${toPersianDigits(data.approvedExecutionReportsInPeriod.length)}`,
       },
     ];
     cards.forEach((c, idx) => {

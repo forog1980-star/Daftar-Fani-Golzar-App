@@ -58,6 +58,7 @@ import {
   normalizeLetterKey,
   validateTopicAllocations,
 } from '../calculations';
+import { syncExecutionReportsToReviewDossier } from '../integratedWorkflow';
 import {
   COMMON_MEASUREMENT_UNITS,
   CostControlHistoryEntry,
@@ -693,8 +694,23 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       nextWorkOrders = [...ledger.workOrders, created];
     }
 
+    let nextLedger: ProjectCostControlLedger = { ...ledger, workOrders: nextWorkOrders };
+    const editedWo = nextWorkOrders.find((w) => w.id === savedId);
+    if (
+      editingId &&
+      editedWo &&
+      (ledger.executionReports ?? []).some((r) => r.workOrderId === editingId)
+    ) {
+      nextLedger = syncExecutionReportsToReviewDossier({
+        ledger: nextLedger,
+        workOrder: editedWo,
+        projectTitle: project.title,
+        nowIso: now,
+      });
+    }
+
     try {
-      await onSaveLedger({ ...ledger, workOrders: nextWorkOrders });
+      await onSaveLedger(nextLedger);
     } catch (err) {
       if (isConfirmCancelledError(err)) {
         return false;
@@ -815,10 +831,23 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     const execSum = computeWorkOrderExecutionSummary(activeWo, ledger.executionReports ?? []);
     const approvedProg = computeWorkOrderApprovedProgress(activeWo, ledger.executionReports ?? []);
     const linkedDossiers = (ledger.reviewDossiers ?? []).filter((d) => d.workOrderId === activeWo.id);
-    const expenseDocsAmount = linkedDossiers.reduce(
-      (sum, d) => sum + computeReviewDossierExpenseDocsTotal(d.documents ?? []),
-      0
-    );
+    const uniqueExpDocIds = new Set<string>();
+    let expenseDocsAmount = 0;
+    for (const rep of execSum.reports) {
+      for (const ed of rep.expenseDocs ?? []) {
+        if (!ed || !ed.id || uniqueExpDocIds.has(ed.id)) continue;
+        uniqueExpDocIds.add(ed.id);
+        expenseDocsAmount += Math.max(0, Number(ed.amount) || 0);
+      }
+    }
+    for (const d of linkedDossiers) {
+      const uniqueDocs = (d.documents ?? []).filter((doc) => {
+        if (!doc || !doc.id || uniqueExpDocIds.has(doc.id)) return false;
+        uniqueExpDocIds.add(doc.id);
+        return true;
+      });
+      expenseDocsAmount += computeReviewDossierExpenseDocsTotal(uniqueDocs);
+    }
     const linkedStmtIds = new Set<string>();
     for (const rep of execSum.reports) {
       if (rep.linkedStatementId) linkedStmtIds.add(rep.linkedStatementId);
@@ -826,14 +855,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     for (const d of linkedDossiers) {
       for (const sid of d.linkedStatementIds ?? []) linkedStmtIds.add(sid);
     }
-    const relatedPayments = projectPayments.filter(
-      (p) =>
-        p.paymentStatus !== 'باطل‌شده' &&
-        p.hasValidVoucher !== false &&
-        Boolean(String(p.voucherNumber || '').trim()) &&
-        (p.statementId ? linkedStmtIds.has(p.statementId) : false)
-    );
-    const relatedPaidTotal = relatedPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const generatedStmts = (ledger.projectStatements ?? []).filter((s) => s.status !== 'لغوشده');
     const woDisplayTitle = activeWo.title || activeWo.internalNumber || activeWo.letterNumber || 'دستورکار';
 
     if (detailView === 'exec-reports') {
@@ -1041,51 +1063,48 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           )}
         </div>
 
-        {/* Single Clear Action Entry Point */}
+        {/* Single Primary Action Entry Point */}
         <div className="rounded-xl border border-[#243B5A]/25 bg-[#F4F7FB] p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-xs font-bold text-[#1D3250]">ثبت عملیات جدید برای این دستورکار</h4>
-            <span className="text-[10.5px] text-[#526071]">
-              مسیرهای استاندارد ثبت بدون دوباره‌کاری
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <h4 className="text-xs font-bold text-[#1D3250]">ثبت مرحله جدید انجام کار و هزینه</h4>
+              <p className="text-[11px] text-[#526071]">
+                با یک ثبت، مانده دستورکار، هزینه تجمعی پروژه و دفتر کل کارکرد و هزینه به‌صورت خودکار به‌روز می‌شوند (بدون نیاز به تشکیل دستی پرونده رسیدگی یا ورود مجدد).
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => {
                 setExecReportAutoOpenKey((k) => k + 1);
                 setDetailView('exec-reports');
               }}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-2 text-xs font-semibold text-[#1E4D38] hover:bg-[#E1F0E7] cursor-pointer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
             >
-              <span>۱. ثبت گزارش انجام کار</span>
+              <Plus className="h-4 w-4" />
+              <span>ثبت کارکرد و هزینه جدید</span>
             </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#DCE4EE] pt-2.5 text-[11px]">
             <button
               type="button"
-              onClick={() => {
-                if (linkedDossiers.length > 0 && onOpenReviewDossier) {
-                  onOpenReviewDossier(linkedDossiers[0].id);
-                } else {
-                  onCreateReviewDossierForWorkOrder?.(activeWo.id);
-                }
-              }}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3 py-2 text-xs font-semibold text-[#785616] hover:bg-[#F7EED6] cursor-pointer"
+              onClick={() => setDetailView('exec-reports')}
+              className="rounded-lg border border-[#B6D1C2] bg-white px-3 py-1.5 font-semibold text-[#1E4D38] hover:bg-[#EEF6F1] cursor-pointer"
             >
-              <span>۲. ثبت فاکتور یا سند هزینه</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenStatementsRegister?.()}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-[#CAD6E6] bg-white px-3 py-2 text-xs font-semibold text-[#1D3250] hover:bg-[#EEF3F9] cursor-pointer"
-            >
-              <span>۳. ثبت صورت‌وضعیت یا صورت‌جلسه</span>
+              مشاهده سوابق کارکرد و هزینه ({toPersianDigits(execSum.totalReportsCount)})
             </button>
             <button
               type="button"
               onClick={() => setDetailView('review-dossiers')}
-              className="flex items-center justify-center gap-1.5 rounded-lg bg-[#243B5A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#354F73] cursor-pointer"
+              className="rounded-lg border border-[#CAD6E6] bg-white px-3 py-1.5 font-semibold text-[#1D3250] hover:bg-[#EEF3F9] cursor-pointer"
             >
-              <span>۴. مشاهده سوابق، رسیدگی و ادامه پرونده</span>
+              سوابق رسیدگی و دفتر کل ({toPersianDigits(linkedDossiers.length)})
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenStatementsRegister?.()}
+              className="rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 font-medium text-[#526071] hover:bg-[#FAF8F3] cursor-pointer"
+            >
+              مشاهده / تولید صورت‌وضعیت
             </button>
           </div>
         </div>
@@ -1182,7 +1201,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
               {expenseDocsAmount > 0 ? formatRialFaSigned(expenseDocsAmount) : 'ثبت‌نشده'}
             </div>
             <div className="text-[10px] text-[#64707D]">
-              سوابق رسیدگی: {toPersianDigits(linkedDossiers.length)} پرونده · صورت‌وضعیت متصل: {toPersianDigits(linkedStmtIds.size)} · پرداخت مرتبط: {relatedPaidTotal > 0 ? formatRialFaSigned(relatedPaidTotal) : 'ثبت‌نشده'}
+              سوابق رسیدگی: {toPersianDigits(linkedDossiers.length)} پرونده · صورت‌وضعیت‌های پروژه: {toPersianDigits(generatedStmts.length)} فقره
             </div>
           </div>
         </div>
@@ -1329,15 +1348,15 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           </button>
         </div>
 
-        {/* Linked Project Statements / Payments Context */}
-        {(projectStatements.length > 0 || projectPayments.length > 0) && (
+        {/* Linked Project Statements Context (No Payment Claims) */}
+        {(generatedStmts.length > 0 || projectStatements.length > 0) && (
           <div className="rounded-xl border border-[#E2DDD2] bg-white p-4 space-y-2 text-xs">
             <h4 className="text-xs font-bold text-[#1D3250]">
-              سوابق صورت‌وضعیت‌ها و پرداخت‌های پرونده پروژه (مرجع مستقل)
+              صورت‌وضعیت‌های پروژه و سوابق قدیمی (بدون ورود تکراری)
             </h4>
             <p className="text-[11px] text-[#788290]">
-              تعداد {toPersianDigits(projectStatements.length)} صورت‌وضعیت و{' '}
-              {toPersianDigits(projectPayments.length)} سند پرداخت در پرونده این پروژه ثبت شده است. کارکرد واقعی، صورت‌وضعیت ارائه‌شده، صورت‌وضعیت تأییدشده و پرداخت قطعی کاملاً مستقل محاسبه می‌شوند.
+              {toPersianDigits(generatedStmts.length)} صورت‌وضعیت فعال از مراحل «تأیید فنی» این پروژه تولید شده و{' '}
+              {toPersianDigits(projectStatements.length)} سابقه در بایگانی قدیمی موجود است. تولید یا صدور صورت‌وضعیت هرگز کارکرد یا هزینه پروژه را دوباره ثبت یا افزایش نمی‌دهد.
             </p>
           </div>
         )}

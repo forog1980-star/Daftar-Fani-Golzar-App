@@ -181,6 +181,8 @@ export function createEmptyCostControlLedger(projectId: string): ProjectCostCont
     workOrders: [],
     executionReports: [],
     reviewDossiers: [],
+    supervisorApprovals: [],
+    projectStatements: [],
     stageControls: [],
     entityLinks: [],
     updatedAt: new Date().toISOString(),
@@ -1694,10 +1696,10 @@ export function evaluateReviewDossierFinalization(
     },
     {
       key: 'financial',
-      label: 'تطبیق ارقام مالی تفکیک‌شده با اسناد هزینه، کنترل فنی و دفتر مالی (پرداخت صفر مجاز است)',
+      label: 'تطبیق ارقام مالی تفکیک‌شده با اسناد هزینه، کنترل فنی و دفتر مالی',
       ok: financialOk,
       detail: financialOk
-        ? 'ارقام مالی معتبر و با اسناد هزینه و کنترل فنی منطبق است (مبلغ پرداخت قطعی صفر نیز مجاز است).'
+        ? 'ارقام مالی معتبر و با اسناد هزینه و کنترل فنی منطبق است.'
         : !nonNegativeOk
           ? 'مقادیر مالی نباید منفی باشند.'
           : mismatchReasons.join(' | '),
@@ -1816,7 +1818,7 @@ export function finalizeReviewDossier(
     toStage: 7,
     fromStatus: dossier.status,
     toStatus: 'نهایی‌شده',
-    summary: `اطلاعات پرونده ${dossier.caseNumber} با شناسه انتقال ${transferId} در دفتر کل ثبت شد (کارکرد قابل‌قبول: ${formatRialFaSigned(resolvedAcceptedWorkAmount)} · پرداخت قطعی: ${formatRialFaSigned(snapshot.confirmedPaidAmount)}).`,
+    summary: `اطلاعات پرونده ${dossier.caseNumber} با شناسه انتقال ${transferId} در دفتر کل ثبت شد (کارکرد قابل‌قبول: ${formatRialFaSigned(resolvedAcceptedWorkAmount)}).`,
     isAmendment: Boolean(dossier.isAmendmentOpen),
   };
 

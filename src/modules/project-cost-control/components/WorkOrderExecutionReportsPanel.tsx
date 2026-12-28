@@ -50,6 +50,7 @@ import {
 } from '../types';
 import {
   computeWorkOrderRateVariance,
+  syncExecutionReportsToReviewDossier,
   validateExecutionStageEntry,
 } from '../integratedWorkflow';
 
@@ -418,18 +419,25 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       ? allReports.map((r) => (r.id === existing.id ? record : r))
       : [...allReports, record];
 
-    try {
-      await onSaveLedger({
+    const nextLedger = syncExecutionReportsToReviewDossier({
+      ledger: {
         ...ledger,
         executionReports: nextReports,
-      });
+      },
+      workOrder,
+      projectTitle: project.title,
+      nowIso: now,
+    });
+
+    try {
+      await onSaveLedger(nextLedger);
     } catch (err) {
       if (isConfirmCancelledError(err)) {
         return false;
       }
       setFeedback({
         tone: 'error',
-        text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی گزارش انجام کار.',
+        text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی کارکرد و هزینه.',
       });
       return false;
     }
@@ -439,8 +447,8 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFeedback({
       tone: 'success',
       text: existing
-        ? `گزارش اجرای «${record.reportNumber}» با موفقیت به‌روزرسانی شد.`
-        : `گزارش اجرای «${record.reportNumber}» ثبت شد. هیچ صورت‌وضعیت یا پرداختی به‌صورت خودکار ایجاد نشد.`,
+        ? `مرحله کارکرد «${record.reportNumber}» به‌روزرسانی شد و مانده دستورکار و دفتر کل کارکرد و هزینه به‌صورت خودکار همگام‌سازی گردید.`
+        : `مرحله کارکرد «${record.reportNumber}» ثبت شد؛ مانده دستورکار، هزینه تجمعی پروژه و دفتر کل کارکرد و هزینه به‌صورت خودکار به‌روز شدند (بدون ایجاد خودکار صورت‌وضعیت یا پرداخت).`,
     });
     return true;
   };
@@ -487,30 +495,45 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       ].slice(-40),
       updatedAt: now,
     };
-    await onSaveLedger({
-      ...ledger,
-      executionReports: allReports.map((r) => (r.id === rep.id ? updated : r)),
-    });
+    const nextReports = allReports.map((r) => (r.id === rep.id ? updated : r));
+    await onSaveLedger(
+      syncExecutionReportsToReviewDossier({
+        ledger: {
+          ...ledger,
+          executionReports: nextReports,
+        },
+        workOrder,
+        projectTitle: project.title,
+        nowIso: now,
+      })
+    );
     setFeedback({
       tone: 'success',
       text:
         nextStatus === 'تأیید فنی'
-          ? `گزارش «${rep.reportNumber}» تأیید فنی شد و در شاخص کارکرد تأییدشده لحاظ گردید (بدون ایجاد خودکار صورت‌وضعیت یا پرداخت).`
-          : `وضعیت گزارش «${rep.reportNumber}» به «${nextStatus}» تغییر یافت.`,
+          ? `گزارش «${rep.reportNumber}» تأیید فنی شد و در مانده دستورکار و دفتر کل کارکرد و هزینه منظور گردید (بدون ایجاد خودکار صورت‌وضعیت یا پرداخت).`
+          : `وضعیت گزارش «${rep.reportNumber}» به «${nextStatus}» تغییر یافت و دفتر کل به‌روزرسانی شد.`,
     });
   };
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
+    const nextReports = allReports.filter((r) => r.id !== deleteTarget.id);
     await runWithConfirmBypass(() =>
-      onSaveLedger({
-        ...ledger,
-        executionReports: allReports.filter((r) => r.id !== deleteTarget.id),
-      })
+      onSaveLedger(
+        syncExecutionReportsToReviewDossier({
+          ledger: {
+            ...ledger,
+            executionReports: nextReports,
+          },
+          workOrder,
+          projectTitle: project.title,
+        })
+      )
     );
     setFeedback({
       tone: 'success',
-      text: `گزارش اجرای «${deleteTarget.reportNumber}» حذف شد.`,
+      text: `مرحله کارکرد «${deleteTarget.reportNumber}» حذف و مانده دستورکار و دفتر کل به‌روزرسانی شد.`,
     });
     setDeleteTarget(null);
   };
@@ -521,16 +544,16 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-4 w-4 text-[#243B5A]" />
           <h4 className="text-sm font-bold text-[#1D3250]">
-            گزارش‌های اجرای دستورکار ({toPersianDigits(summary.totalReportsCount)})
+            سوابق کارکرد و هزینه دستورکار ({toPersianDigits(summary.totalReportsCount)})
           </h4>
         </div>
         <button
           type="button"
           onClick={openCreateForm}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D6A4F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>ثبت گزارش اجرا</span>
+          <span>ثبت کارکرد و هزینه جدید</span>
         </button>
       </div>
 
@@ -610,7 +633,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
 
       {/* Explicit Policy & Separation Notice */}
       <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] px-3 py-2 text-[11px] text-[#1E4D38]">
-        ثبت مرحله جدید توسط دفتر فنی به معنی <strong>تأیید فنی اولیه</strong> است و بلافاصله از مانده دستورکار کسر و در هزینه تجمعی پروژه منظور می‌شود. تأیید نهایی ناظر، رسیدگی مالی و پرداخت همچنان مراحل مستقل هستند و هیچ پرداختی خودکار ایجاد نمی‌شود.
+        ثبت مرحله جدید توسط دفتر فنی به معنی <strong>تأیید فنی اولیه</strong> است و بلافاصله از مانده دستورکار کسر و در هزینه تجمعی پروژه منظور می‌شود. تأیید نهایی ناظر و صدور صورت‌وضعیت مراحل مستقل هستند و صدور صورت‌وضعیت صرفاً بر پایه کارکردهای تأییدشده فنی انجام می‌شود.
       </div>
 
       {feedback && (
@@ -643,7 +666,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         >
           <div className="flex items-center justify-between">
             <h5 className="text-xs font-bold text-[#1D3250]">
-              {editingId ? 'ویرایش گزارش اجرای دستورکار' : 'ثبت گزارش اجرای جدید'}
+              {editingId ? 'ویرایش کارکرد و هزینه مرحله' : 'ثبت کارکرد و هزینه جدید'}
             </h5>
             <button
               type="button"
@@ -1022,9 +1045,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
+              className="rounded-lg bg-[#2D6A4F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
             >
-              {editingId ? 'ذخیره تغییرات گزارش' : 'ثبت گزارش اجرا'}
+              {editingId ? 'ذخیره تغییرات مرحله' : 'ثبت کارکرد و هزینه'}
             </button>
           </div>
         </form>
@@ -1132,6 +1155,27 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
                 </div>
 
                 {rep.description && <p className="text-[#334155] leading-5">{rep.description}</p>}
+                {rep.rateVarianceReason && (
+                  <div className="rounded border border-[#E6C27A] bg-[#FDF6E4] px-2.5 py-1.5 text-[11px] text-[#7A520D]">
+                    <span className="font-semibold">دلیل اختلاف نرخ واحد: </span>
+                    {rep.rateVarianceReason}
+                  </div>
+                )}
+                {(rep.expenseDocs ?? []).length > 0 && (
+                  <div className="rounded-lg border border-[#CAD6E6] bg-white px-2.5 py-2 space-y-1 text-[11px] tabular-nums">
+                    <div className="font-semibold text-[#1D3250]">
+                      اسناد هزینه و فاکتورهای ثبت‌شده در این مرحله ({toPersianDigits((rep.expenseDocs ?? []).length)}):
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[#263448]">
+                      {(rep.expenseDocs ?? []).map((ed) => (
+                        <span key={ed.id}>
+                          {ed.kind}: <strong>{ed.title}</strong>
+                          {ed.documentNumber ? ` (${toPersianDigits(ed.documentNumber)})` : ''} — {formatRialFaSigned(ed.amount)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {rep.supervisorNote && (
                   <div className="rounded border border-[#E6D3A7] bg-[#FDF8EC] px-2.5 py-1.5 text-[11px] text-[#785616]">
                     <span className="font-semibold">توضیحات ناظر: </span>

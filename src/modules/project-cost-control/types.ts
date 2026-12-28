@@ -367,6 +367,7 @@ export interface ProjectCostControlLedger {
   executionReports?: WorkOrderExecutionReport[];
   reviewDossiers?: WorkOrderReviewDossier[];
   supervisorApprovals?: SupervisorStatementApproval[];
+  projectStatements?: ProjectGeneratedStatement[];
   stageControls?: StageExtendedControl[];
   entityLinks?: ProjectControlEntityLink[];
   updatedAt: string;
@@ -559,7 +560,7 @@ export const REVIEW_DOSSIER_STAGES: Array<{
     stage: 5,
     title: 'مرحله ۵: رسیدگی به مبالغ و صورت‌وضعیت',
     shortTitle: 'رسیدگی مالی',
-    description: 'تفکیک مبلغ اسناد هزینه، کارکرد گزارش‌شده، کارکرد بررسی‌شده، صورت‌وضعیت ارائه‌شده، تأییدشده و پرداخت قطعی.',
+    description: 'تفکیک مبلغ اسناد هزینه، کارکرد گزارش‌شده، کارکرد بررسی‌شده، صورت‌وضعیت ارائه‌شده و تأییدشده و جمع‌بندی نهایی.',
   },
   {
     stage: 6,
@@ -1046,3 +1047,165 @@ export interface ComputedIntegratedProjectWorkflowSummary {
   canIssueFinalStatement: boolean;
   supervisorWarningMessage: string | null;
 }
+
+// ==================== CANONICAL GENERATED STATEMENTS (PACKET 2) ====================
+
+export type ProjectGeneratedStatementStatus =
+  | 'پیش‌نویس'
+  | 'آماده بررسی و تأیید ناظر'
+  | 'تأیید نهایی ناظر'
+  | 'صادرشده'
+  | 'ارسال‌شده'
+  | 'لغوشده';
+
+export const PROJECT_GENERATED_STATEMENT_STATUSES: ProjectGeneratedStatementStatus[] = [
+  'پیش‌نویس',
+  'آماده بررسی و تأیید ناظر',
+  'تأیید نهایی ناظر',
+  'صادرشده',
+  'ارسال‌شده',
+  'لغوشده',
+];
+
+export interface MissingStatementFieldDiagnostic {
+  key:
+    | 'contractNumber'
+    | 'contractorName'
+    | 'supervisorName'
+    | 'periodDates'
+    | 'attachmentsOrDocs'
+    | 'projectBudget';
+  label: string;
+  message: string;
+}
+
+export interface ProjectGeneratedStatementLineItem {
+  workOrderId: string;
+  workOrderNumber: string;
+  workOrderTitle: string;
+  topicTitle: string;
+  unit: string;
+  initialQuantity: number;
+  unitCost: number;
+  previousPeriodQuantity: number;
+  previousPeriodAmount: number;
+  currentPeriodQuantity: number;
+  currentPeriodAmount: number;
+  cumulativeQuantity: number;
+  cumulativeAmount: number;
+  remainingQuantity: number;
+  stageReportIds: string[];
+  stageReportNumbers: string[];
+  hasRateVariance: boolean;
+}
+
+export interface ProjectGeneratedStatementDocRef {
+  id: string;
+  kind: 'گزارش اجرا' | 'سند هزینه' | 'پیوست';
+  title: string;
+  documentNumber?: string;
+  documentDate?: string;
+  amountRial?: number;
+  workOrderNumber?: string;
+  stageReportNumber?: string;
+}
+
+export interface ProjectGeneratedStatementHistoryEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  fromStatus?: ProjectGeneratedStatementStatus;
+  toStatus?: ProjectGeneratedStatementStatus;
+  reason?: string;
+  summary: string;
+}
+
+export interface ProjectGeneratedStatement {
+  id: string;
+  projectId: string;
+  sequenceNumber: number;
+  statementNumber: string;
+  title: string;
+  status: ProjectGeneratedStatementStatus;
+  periodStart: string;
+  periodEnd: string;
+  periodLabel: string;
+  /** Strictly unique approved execution report IDs claimed by this statement */
+  includedReportIds: string[];
+  unapprovedReportsExcludedCount: number;
+  excludedUnapprovedReportNumbers: string[];
+  contractorName: string;
+  contractNumber: string;
+  supervisorName: string;
+  projectSnapshot: {
+    code: string;
+    title: string;
+    location: string;
+    type: string;
+    client: string;
+    approvedBudgetRial: number;
+    allocatedBudgetRial: number;
+    fundedBudgetRial: number;
+    contractAmountRial: number;
+    modifiedContractAmountRial: number;
+  };
+  workOrderLines: ProjectGeneratedStatementLineItem[];
+  documentRefs: ProjectGeneratedStatementDocRef[];
+  previousCumulativeAmountRial: number;
+  currentPeriodAmountRial: number;
+  cumulativeAmountRial: number;
+  remainingBudgetRial: number;
+  expenseDocsTotalRial: number;
+  missingFields: MissingStatementFieldDiagnostic[];
+  supervisorApproval?: {
+    approvedBy: string;
+    approvedAt: string;
+    note?: string;
+  };
+  issuanceMetadata?: {
+    statementNumber: string;
+    issuedDate: string;
+    issuedBy: string;
+    periodStart?: string;
+    periodEnd?: string;
+    periodLabel?: string;
+    adminNotes?: string;
+  };
+  sendMetadata?: {
+    sentDate: string;
+    secretariatLetterNumber: string;
+    recipientOrDestination: string;
+    sentBy: string;
+    adminNotes?: string;
+  };
+  cancellation?: {
+    cancelledAt: string;
+    cancelledBy: string;
+    reason: string;
+  };
+  history: ProjectGeneratedStatementHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TechnicalOfficeProjectMetrics {
+  projectId: string;
+  approvedBudgetRial: number;
+  allocatedBudgetRial: number;
+  fundedBudgetRial: number;
+  workOrderCommitmentRial: number;
+  actualRecordedWorkRial: number;
+  actualApprovedWorkRial: number;
+  pendingWorkRial: number;
+  expenseDocsTotalRial: number;
+  remainingBudgetRial: number;
+  generatedStatementsCount: number;
+  activeGeneratedStatementsCount: number;
+  draftOrReviewStatementsAmountRial: number;
+  supervisorApprovedStatementsAmountRial: number;
+  issuedOrSentStatementsAmountRial: number;
+  unclaimedApprovedReportsCount: number;
+  unclaimedApprovedAmountRial: number;
+}
+

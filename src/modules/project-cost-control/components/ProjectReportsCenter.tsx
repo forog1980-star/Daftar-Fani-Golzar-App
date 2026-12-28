@@ -10,20 +10,19 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
-  RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   ActionItem,
+  AttachmentRecord,
   DocumentItem,
+  FinancialEvent,
   FormSubmission,
   LetterheadConfig,
   PaymentRecord,
   ProgressStatement,
   Project,
   ProjectBudget,
-  FinancialEvent,
+  StatementSignatoryDefaults,
 } from '../../../types';
 import {
   calculateProjectFinancialLedger,
@@ -62,13 +61,9 @@ import {
   ProjectCostControlLedger,
   ProjectRelation,
 } from '../types';
-import {
-  applySupervisorStatementApproval,
-  computeIntegratedProjectWorkflowSummary,
-  revokeSupervisorStatementApproval,
-  SUPERVISOR_PENDING_WARNING,
-} from '../integratedWorkflow';
+import { computeTechnicalOfficeProjectMetrics } from '../projectStatementsEngine';
 import { CostControlDonutChart } from './CostControlDonutChart';
+import { ProjectStatementsWorkspace } from './ProjectStatementsWorkspace';
 
 interface ProjectReportsCenterProps {
   project: Project;
@@ -82,8 +77,10 @@ interface ProjectReportsCenterProps {
   projectEvents: FinancialEvent[];
   projectActions: ActionItem[];
   projectDocs: DocumentItem[];
+  projectAttachments?: AttachmentRecord[];
   relations: ProjectRelation[];
   letterhead: LetterheadConfig;
+  statementDefaults?: StatementSignatoryDefaults;
   primaryOnly?: boolean;
   onSaveLedger?: (next: ProjectCostControlLedger) => Promise<void>;
 }
@@ -148,8 +145,10 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   projectEvents,
   projectActions,
   projectDocs,
+  projectAttachments = [],
   relations,
   letterhead,
+  statementDefaults,
   primaryOnly = false,
   onSaveLedger,
 }) => {
@@ -157,24 +156,13 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<CostControlExportFormat | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [supervisorName, setSupervisorName] = useState(project.supervisorName || '');
-  const [supervisorNote, setSupervisorNote] = useState('');
-  const [revokeReason, setRevokeReason] = useState('');
-  const [showRevokeForm, setShowRevokeForm] = useState(false);
-  const [savingSupervisor, setSavingSupervisor] = useState(false);
-  const [supervisorFeedback, setSupervisorFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSelectedScope(null);
     setExportMenuOpen(false);
     setFeedback(null);
-    setSupervisorName(project.supervisorName || '');
-    setSupervisorNote('');
-    setRevokeReason('');
-    setShowRevokeForm(false);
-    setSupervisorFeedback(null);
-  }, [project.id, project.supervisorName]);
+  }, [project.id]);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -238,83 +226,10 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
     [project.id, ledger.reviewDossiers, ledger.items, ledger.workOrders]
   );
 
-  const integratedWorkflow = useMemo(
-    () =>
-      computeIntegratedProjectWorkflowSummary({
-        project,
-        budget,
-        ledger,
-        projectStatements,
-        projectPayments,
-        projectEvents,
-      }),
-    [project, budget, ledger, projectStatements, projectPayments, projectEvents]
+  const techMetrics = useMemo(
+    () => computeTechnicalOfficeProjectMetrics({ project, budget, ledger }),
+    [project, budget, ledger]
   );
-
-  const handleApproveSupervisor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onSaveLedger) return;
-    setSupervisorFeedback(null);
-    const res = applySupervisorStatementApproval({
-      ledger,
-      summary: integratedWorkflow,
-      approverName: supervisorName,
-      note: supervisorNote,
-    });
-    if (!res.ok) {
-      setSupervisorFeedback({ ok: false, text: res.error || 'خطا در ثبت تأیید نهایی ناظر.' });
-      return;
-    }
-    setSavingSupervisor(true);
-    try {
-      await onSaveLedger(res.nextLedger);
-      setSupervisorNote('');
-      setSupervisorFeedback({
-        ok: true,
-        text: 'تأیید نهایی ناظر ثبت شد. این تأیید مستقل از تأیید مالی و پرداخت است.',
-      });
-    } catch (err) {
-      setSupervisorFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'خطا در ذخیره تأیید نهایی ناظر.',
-      });
-    } finally {
-      setSavingSupervisor(false);
-    }
-  };
-
-  const handleRevokeSupervisor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onSaveLedger) return;
-    setSupervisorFeedback(null);
-    const res = revokeSupervisorStatementApproval({
-      ledger,
-      projectId: project.id,
-      actorName: supervisorName || project.supervisorName || 'کاربر',
-      reason: revokeReason,
-    });
-    if (!res.ok) {
-      setSupervisorFeedback({ ok: false, text: res.error || 'ثبت دلیل لغو تأیید ناظر الزامی است.' });
-      return;
-    }
-    setSavingSupervisor(true);
-    try {
-      await onSaveLedger(res.nextLedger);
-      setRevokeReason('');
-      setShowRevokeForm(false);
-      setSupervisorFeedback({
-        ok: true,
-        text: 'وضعیت صورت‌وضعیت به «در انتظار تأیید نهایی ناظر» برگشت و سابقه قبلی حفظ شد.',
-      });
-    } catch (err) {
-      setSupervisorFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'خطا در برگشت وضعیت تأیید ناظر.',
-      });
-    } finally {
-      setSavingSupervisor(false);
-    }
-  };
 
   const woProgressMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computeWorkOrderApprovedProgress>>();
@@ -549,6 +464,10 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
         projectForms,
         (f) => isForProject(f)
       );
+      const validGeneratedStmtIds = collectValidIds(
+        ledger.projectStatements ?? [],
+        (s) => isForProject(s) && s.status !== 'لغوشده'
+      );
       const validStatementIds = collectValidIds(
         projectStatements,
         (s) =>
@@ -557,22 +476,15 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
             hasPositiveAmount(s.currentStatementAmount) ||
             hasPositiveAmount(s.netPayableAmount))
       );
-      const validPaymentIds = collectValidIds(
-        projectPayments,
-        (p) =>
-          isForProject(p) &&
-          p.paymentStatus !== 'باطل‌شده' &&
-          hasPositiveAmount(p.amount)
-      );
-      // Exclude events that already mirror a counted statement or payment to avoid double-counting
+      // Exclude events that mirror an already-counted statement or contractor payment entry (outside Technical Office scope)
       const validEventIds = collectValidIds(
         projectEvents,
         (e) =>
           isForProject(e) &&
           e.isValid !== false &&
           hasFiniteNonZero(e.amount) &&
-          !(e.statementId && validStatementIds.has(e.statementId)) &&
-          !(e.paymentId && validPaymentIds.has(e.paymentId))
+          !e.paymentId &&
+          !(e.statementId && validStatementIds.has(e.statementId))
       );
       const validAmendmentIds = collectValidIds(
         project.contractAmendments ?? [],
@@ -598,8 +510,8 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
         validDocIds.size;
 
       const financialCount =
+        validGeneratedStmtIds.size +
         validStatementIds.size +
-        validPaymentIds.size +
         validEventIds.size +
         validAmendmentIds.size +
         (hasBudgetRecord ? 1 : 0);
@@ -723,341 +635,20 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
     ? DOSSIER_REPORTS_CATALOG.find((r) => r.scope === selectedScope) ?? null
     : null;
 
-  const renderCalculatedStatementPanel = () => {
-    const latestApproval = integratedWorkflow.latestSupervisorApproval;
-    const isApproved = integratedWorkflow.canIssueFinalStatement;
-
-    return (
-      <section className="overflow-hidden rounded-xl border border-[#CAD6E6] bg-[#FFFFFF] shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE5F0] bg-[#F4F7FB] px-4 py-3">
-          <div className="space-y-0.5">
-            <h4 className="flex items-center gap-1.5 text-sm font-bold text-[#1D3250]">
-              {isApproved ? (
-                <ShieldCheck className="h-4 w-4 text-[#1E4D38]" />
-              ) : (
-                <ShieldAlert className="h-4 w-4 text-[#7A520D]" />
-              )}
-              صورت‌وضعیت محاسبه‌شده (بدون ورود دوباره اطلاعات) و تأیید نهایی ناظر
-            </h4>
-            <p className="text-[11px] text-[#526071]">
-              تمامی مقادیر زیر به‌صورت مستقیم از مراحل تأییدشده اجرا، دستورکارها و دفتر کل مالی پروژه استخراج شده‌اند. تأیید ناظر مستقل از تأیید مالی و پرداخت است.
-            </p>
-          </div>
-          <span
-            className={`rounded-md border px-2.5 py-1 text-[11px] font-bold ${
-              isApproved
-                ? 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
-                : 'border-[#E6D3A7] bg-[#FDF8EC] text-[#7A520D]'
-            }`}
-          >
-            {integratedWorkflow.supervisorApprovalStatus}
-          </span>
-        </div>
-
-        <div className="p-4 space-y-4">
-          {!isApproved && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-3.5 py-2.5 text-xs font-semibold text-[#7A520D]"
-            >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{SUPERVISOR_PENDING_WARNING}</span>
-            </div>
-          )}
-
-          {/* Unified Summary Strip */}
-          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7 text-xs tabular-nums">
-            {[
-              { label: 'بودجه اولیه پروژه', val: integratedWorkflow.initialBudgetRial },
-              {
-                label: 'تعهد اولیه دستورکارها',
-                val: integratedWorkflow.initialWorkOrdersCommitmentRial,
-                note: 'مجزا از هزینه واقعی',
-              },
-              {
-                label: 'هزینه تجمعی مراحل تأییدشده',
-                val: integratedWorkflow.totalCumulativeApprovedCostRial,
-                tone: 'green' as const,
-              },
-              {
-                label: 'اسناد هزینه (جدا از اجرا)',
-                val: integratedWorkflow.totalExpenseDocsAmountRial,
-                tone: 'amber' as const,
-              },
-              {
-                label: 'مانده بودجه پروژه',
-                val: integratedWorkflow.remainingProjectBudgetRial,
-                tone: integratedWorkflow.remainingProjectBudgetRial < 0 ? ('red' as const) : ('blue' as const),
-              },
-              {
-                label: 'صورت‌وضعیت ارائه‌شده / تأییدشده',
-                val: integratedWorkflow.approvedStatementsAmountRial,
-                note: `ارائه‌شده: ${formatRialFaSigned(integratedWorkflow.submittedStatementsAmountRial)}`,
-              },
-              {
-                label: 'پرداخت قطعی با سند',
-                val: integratedWorkflow.confirmedPaidAmountRial,
-              },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className={`rounded-lg border p-2.5 ${
-                  item.tone === 'green'
-                    ? 'border-[#B6D1C2] bg-[#EEF6F1]'
-                    : item.tone === 'amber'
-                      ? 'border-[#E6D3A7] bg-[#FDF8EC]'
-                      : item.tone === 'red'
-                        ? 'border-[#E4B8B8] bg-[#FDF1F1]'
-                        : item.tone === 'blue'
-                          ? 'border-[#CAD6E6] bg-[#F4F7FB]'
-                          : 'border-[#E3DDD1] bg-[#FAF8F3]'
-                }`}
-              >
-                <div className="text-[10.5px] text-[#526071]">{item.label}</div>
-                <div
-                  className={`mt-1 font-bold ${
-                    item.tone === 'green'
-                      ? 'text-[#1E4D38]'
-                      : item.tone === 'amber'
-                        ? 'text-[#7A520D]'
-                        : item.tone === 'red'
-                          ? 'text-[#9E3B3B]'
-                          : item.tone === 'blue'
-                            ? 'text-[#1D3250]'
-                            : 'text-[#1F2933]'
-                  }`}
-                >
-                  {formatRialFaSigned(item.val)}
-                </div>
-                {item.note && (
-                  <div className="mt-0.5 text-[10px] text-[#64707D]">{item.note}</div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {/* Per-Work-Order Breakdown Table */}
-          {integratedWorkflow.workOrders.length === 0 ? (
-            <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] px-3.5 py-4 text-center text-xs text-[#64707D]">
-              هنوز دستورکاری برای این پروژه ثبت نشده است.
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-[#E3DDD1]">
-              <table className="w-full min-w-[920px] text-right text-xs tabular-nums">
-                <thead>
-                  <tr className="border-b border-[#E3DDD1] bg-[#F6F2EA] text-[#425264]">
-                    <th className="px-3 py-2 font-semibold">شماره / موضوع</th>
-                    <th className="px-3 py-2 font-semibold">مقدار اولیه</th>
-                    <th className="px-3 py-2 font-semibold">ثبت‌شده</th>
-                    <th className="px-3 py-2 font-semibold">تأییدشده فنی</th>
-                    <th className="px-3 py-2 font-semibold">مانده</th>
-                    <th className="px-3 py-2 font-semibold">نرخ اولیه</th>
-                    <th className="px-3 py-2 font-semibold">هزینه تجمعی</th>
-                    <th className="px-3 py-2 font-semibold">اسناد هزینه</th>
-                    <th className="px-3 py-2 font-semibold">وضعیت نرخ / اجرا</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#ECE7DD]">
-                  {integratedWorkflow.workOrders.map((wo) => (
-                    <tr key={wo.workOrderId} className="hover:bg-[#FAF8F3]">
-                      <td className="px-3 py-2">
-                        <div className="font-bold text-[#1D3250]">{wo.workOrderNumber}</div>
-                        <div className="text-[11px] text-[#526071]">{wo.topicTitle}</div>
-                      </td>
-                      <td className="px-3 py-2">
-                        {formatNumberFaSigned(wo.initialQuantity, 2)} {wo.unit}
-                      </td>
-                      <td className="px-3 py-2">
-                        {formatNumberFaSigned(wo.recordedQuantity, 2)} {wo.unit}
-                      </td>
-                      <td className="px-3 py-2 font-semibold text-[#1E4D38]">
-                        {formatNumberFaSigned(wo.approvedQuantity, 2)} {wo.unit}
-                      </td>
-                      <td
-                        className={`px-3 py-2 font-semibold ${
-                          wo.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'
-                        }`}
-                      >
-                        {formatNumberFaSigned(wo.remainingQuantity, 2)} {wo.unit}
-                      </td>
-                      <td className="px-3 py-2">{formatRialFaSigned(wo.initialUnitCost)}</td>
-                      <td className="px-3 py-2 font-bold text-[#1E4D38]">
-                        {formatRialFaSigned(wo.cumulativeStageCost)}
-                      </td>
-                      <td className="px-3 py-2 text-[#7A520D]">
-                        {formatRialFaSigned(wo.expenseDocsTotal)}
-                      </td>
-                      <td className="px-3 py-2 space-y-0.5 text-[10.5px]">
-                        {wo.hasRateVariance && (
-                          <div className="font-semibold text-[#7A520D]">دارای اختلاف نرخ</div>
-                        )}
-                        <div className={wo.hasAnyRealExecutionReport ? 'text-[#1E4D38]' : 'text-[#64707D]'}>
-                          {wo.hasAnyRealExecutionReport
-                            ? 'دارای گزارش اجرای واقعی'
-                            : 'بدون گزارش اجرای واقعی'}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* Supervisor Final Approval Gate */}
-          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-3.5 space-y-3">
-            {supervisorFeedback && (
-              <div
-                role={supervisorFeedback.ok ? 'status' : 'alert'}
-                className={`rounded-lg border px-3 py-2 text-xs font-medium ${
-                  supervisorFeedback.ok
-                    ? 'border-[#B6D1C2] bg-[#EEF6F1] text-[#1E4D38]'
-                    : 'border-[#E4B8B8] bg-[#FDF1F1] text-[#9E3B3B]'
-                }`}
-              >
-                {supervisorFeedback.text}
-              </div>
-            )}
-
-            {isApproved && latestApproval ? (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="space-y-0.5 text-[#1E4D38]">
-                    <div className="font-bold">
-                      تأیید نهایی ناظر ثبت شده است — {latestApproval.approvedBy}
-                    </div>
-                    <div className="text-[11px] text-[#526071] tabular-nums">
-                      زمان ثبت: {formatJalaliDateTime(latestApproval.approvedAt)}
-                      {latestApproval.note ? ` · یادداشت: ${latestApproval.note}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedScope('comprehensive-dossier');
-                        setFeedback(null);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D38] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#173D2C] cursor-pointer"
-                    >
-                      <FileDown className="h-3.5 w-3.5" />
-                      صدور صورت‌وضعیت نهایی
-                    </button>
-                    {onSaveLedger && (
-                      <button
-                        type="button"
-                        onClick={() => setShowRevokeForm((v) => !v)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#D7D2C6] bg-white px-2.5 py-1.5 text-xs font-medium text-[#7A520D] hover:bg-[#FDF8EC] cursor-pointer"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        برگشت به انتظار تأیید
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {showRevokeForm && onSaveLedger && (
-                  <form onSubmit={(e) => void handleRevokeSupervisor(e)} className="flex flex-wrap items-end gap-2 border-t border-[#E3DDD1] pt-2.5">
-                    <div className="min-w-[240px] flex-1">
-                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
-                        دلیل لغو تأیید نهایی ناظر (الزامی)
-                      </label>
-                      <input
-                        type="text"
-                        value={revokeReason}
-                        onChange={(e) => setRevokeReason(e.target.value)}
-                        placeholder="مثلاً: نیاز به بازبینی مقدار مرحله دوم..."
-                        className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={savingSupervisor}
-                      className="rounded-lg bg-[#9E3B3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#822E2E] disabled:opacity-60 cursor-pointer"
-                    >
-                      تأیید برگشت
-                    </button>
-                  </form>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[11px] text-[#526071]">
-                    پیش‌نمایش و دریافت خروجی پیش‌نویس مجاز است؛ اما صدور صورت‌وضعیت نهایی فقط پس از ثبت تأیید نهایی ناظر فعال می‌شود.
-                  </div>
-                  <button
-                    type="button"
-                    disabled
-                    title={SUPERVISOR_PENDING_WARNING}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D2C6] bg-[#EAE6DE] px-3 py-1.5 text-xs font-semibold text-[#64707D] cursor-not-allowed"
-                  >
-                    <ShieldAlert className="h-3.5 w-3.5" />
-                    صدور صورت‌وضعیت نهایی (نیازمند تأیید ناظر)
-                  </button>
-                </div>
-
-                {onSaveLedger && (
-                  <form onSubmit={(e) => void handleApproveSupervisor(e)} className="grid grid-cols-1 gap-2.5 md:grid-cols-3 items-end border-t border-[#E3DDD1] pt-3">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#334155]">
-                        نام و سمت ناظر تأییدکننده (الزامی)
-                      </label>
-                      <input
-                        type="text"
-                        value={supervisorName}
-                        onChange={(e) => setSupervisorName(e.target.value)}
-                        placeholder="مثلاً: مهندس حسینی — ناظر مقیم"
-                        className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#334155]">
-                        توضیح یا شرط تأیید (اختیاری)
-                      </label>
-                      <input
-                        type="text"
-                        value={supervisorNote}
-                        onChange={(e) => setSupervisorNote(e.target.value)}
-                        placeholder="یادداشت کوتاه جهت درج در سابقه..."
-                        className="w-full rounded-lg border border-[#D7D2C6] bg-white px-3 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={savingSupervisor}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D38] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#173D2C] disabled:opacity-60 cursor-pointer"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        {savingSupervisor ? 'در حال ثبت...' : 'ثبت تأیید نهایی ناظر'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            )}
-
-            {(ledger.supervisorApprovals ?? []).filter((a) => a.projectId === project.id).length > 0 && (
-              <div className="border-t border-[#E3DDD1] pt-2 space-y-1">
-                <div className="text-[10.5px] font-bold text-[#526071]">
-                  سابقه تأییدها و تغییرات ناظر ({toPersianDigits((ledger.supervisorApprovals ?? []).filter((a) => a.projectId === project.id).length)}):
-                </div>
-                {(ledger.supervisorApprovals ?? [])
-                  .filter((a) => a.projectId === project.id)
-                  .slice(0, 3)
-                  .map((a) => (
-                    <div key={a.id} className="text-[10.5px] text-[#64707D] tabular-nums">
-                      • <strong className="text-[#1D3250]">{a.status}</strong> — {a.approvedBy} ({formatJalaliDateTime(a.approvedAt)})
-                      {a.note ? ` — ${a.note}` : ''}
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-    );
-  };
+  const renderStatementsWorkspaceBlock = () => (
+    <section className="rounded-xl border border-[#CAD6E6] bg-[#FFFFFF] p-4 sm:p-5">
+      <ProjectStatementsWorkspace
+        project={project}
+        budget={budget}
+        ledger={ledger}
+        projectAttachments={projectAttachments}
+        legacyStatements={projectStatements}
+        letterhead={letterhead}
+        statementDefaults={statementDefaults}
+        onSaveLedger={onSaveLedger ?? (async () => {})}
+      />
+    </section>
+  );
 
   /* ============================================================================
    * VIEW 1: 3 PRIMARY REPORTS FIRST + SPECIALIZED REPORTS BELOW
@@ -1100,8 +691,8 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
           </p>
         </div>
 
-        {/* Zero-Re-Entry Calculated Statement & Independent Supervisor Approval Gate */}
-        {renderCalculatedStatementPanel()}
+        {/* Canonical Zero-Re-Entry Project Statements Workspace */}
+        {renderStatementsWorkspaceBlock()}
 
         {/* 3 Primary Highlighted Reports */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -1191,15 +782,18 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   const uniqueWos = summary.allComputedWorkOrders ?? [];
   const amendments = project.contractAmendments ?? [];
   const finCards = [
-    { label: 'اعتبار مصوب', value: integratedFinancial.approvedCredit },
-    { label: 'اعتبار تخصیص‌یافته', value: integratedFinancial.allocatedCredit },
+    { label: 'بودجه مصوب', value: techMetrics.approvedBudgetRial },
+    { label: 'اعتبار تخصیص‌یافته', value: techMetrics.allocatedBudgetRial },
+    { label: 'تأمین اعتبار', value: techMetrics.fundedBudgetRial },
     { label: 'اعتبار برآوردی موضوعات', value: integratedFinancial.estimatedTopicsCredit },
-    { label: 'مبلغ تعهدشده', value: integratedFinancial.committedAmount },
-    { label: 'هزینه واقعی دستورکار (یکتا)', value: integratedFinancial.workOrderActualCost },
-    { label: 'صورت‌وضعیت ارائه‌شده', value: integratedFinancial.submittedStatementsAmount },
-    { label: 'صورت‌وضعیت تأییدشده', value: integratedFinancial.approvedStatementsAmount },
-    { label: 'پرداخت‌شده قطعی با سند', value: integratedFinancial.confirmedPaidAmount },
-    { label: 'مانده قابل استفاده', value: integratedFinancial.usableRemainingCredit, highlight: true },
+    { label: 'تعهد اولیه دستورکارها', value: techMetrics.workOrderCommitmentRial },
+    { label: 'کارکرد واقعی ثبت‌شده', value: techMetrics.actualRecordedWorkRial },
+    { label: 'کارکرد تأییدشده فنی', value: techMetrics.actualApprovedWorkRial },
+    {
+      label: 'صورت‌وضعیت‌های تأیید / صادرشده',
+      value: techMetrics.supervisorApprovedStatementsAmountRial + techMetrics.issuedOrSentStatementsAmountRial,
+    },
+    { label: 'مانده بودجه پروژه', value: techMetrics.remainingBudgetRial, highlight: true },
   ];
 
   const renderReportContent = () => {
@@ -1234,8 +828,8 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
               ))}
             </div>
 
-            {/* Zero-Re-Entry Calculated Statement & Supervisor Final Approval */}
-            {renderCalculatedStatementPanel()}
+            {/* Canonical Zero-Re-Entry Project Statements Workspace */}
+            {renderStatementsWorkspaceBlock()}
 
             {/* 1. Base Specs */}
             <section id="sec-specs" className="space-y-2.5">
@@ -1412,19 +1006,20 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                       : 'سقف مجاز قرارداد (بدون مجوز ۲۵٪)',
                     val: cs.authorizedCeilingAmount,
                   },
-                  { label: 'اعتبار مصوب', val: finLedger.approvedCredit },
-                  { label: 'اعتبار تخصیص‌یافته', val: finLedger.allocatedCredit },
-                  { label: 'تأمین اعتبار', val: finLedger.fundedCredit },
-                  { label: 'صورت‌وضعیت‌های تأییدشده', val: finLedger.approvedPayableTotal },
-                  { label: 'پرداخت قطعی با سند', val: finLedger.confirmedPaidTotal },
+                  { label: 'بودجه مصوب', val: techMetrics.approvedBudgetRial },
+                  { label: 'اعتبار تخصیص‌یافته', val: techMetrics.allocatedBudgetRial },
+                  { label: 'تأمین اعتبار', val: techMetrics.fundedBudgetRial },
+                  { label: 'تعهد اولیه دستورکارها', val: techMetrics.workOrderCommitmentRial },
+                  { label: 'کارکرد تأییدشده فنی', val: techMetrics.actualApprovedWorkRial },
                   {
-                    label: 'مانده طلب قطعی پیمانکار',
-                    val: finLedger.confirmedContractorPayableBalance,
-                    warn: finLedger.confirmedContractorPayableBalance > 0,
+                    label: 'جمع صورت‌وضعیت‌های تأیید/صادرشده',
+                    val:
+                      techMetrics.supervisorApprovedStatementsAmountRial +
+                      techMetrics.issuedOrSentStatementsAmountRial,
                   },
                   {
-                    label: 'مانده اعتبار قابل استفاده',
-                    val: finLedger.usableRemainingCredit,
+                    label: 'مانده بودجه پروژه',
+                    val: techMetrics.remainingBudgetRial,
                     highlight: true,
                   },
                 ].map((c) => (
@@ -1435,9 +1030,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                         ? c.val < 0
                           ? 'border-[#E4B8B8] bg-[#FDF1F1]'
                           : 'border-[#B6D1C2] bg-[#EEF6F1]'
-                        : c.warn
-                          ? 'border-[#E6D3A7] bg-[#FDF8EC]'
-                          : 'border-[#E8E5DE] bg-[#FAF8F3]'
+                        : 'border-[#E8E5DE] bg-[#FAF8F3]'
                     }`}
                   >
                     <div className="text-[11px] text-[#526071]">{c.label}</div>
@@ -1455,48 +1048,40 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   </div>
                 ))}
               </div>
-              {(finLedger.unvoucheredPaymentsTotal > 0 || finLedger.creditOverrunWarning) && (
+              {techMetrics.remainingBudgetRial < 0 && (
                 <div className="flex items-start gap-2 rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] p-3 text-xs text-[#8E2C2C]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <div>
-                    {finLedger.unvoucheredPaymentsTotal > 0 && (
-                      <p>
-                        پرداخت‌های بدون شماره سند معتبر ({formatRialFaSigned(finLedger.unvoucheredPaymentsTotal)}) در جمع پرداخت قطعی منظور نشده‌اند.
-                      </p>
-                    )}
-                    {finLedger.creditOverrunWarning && (
-                      <p>
-                        هشدار: تعهدات یا پرداخت‌های تأییدشده از سقف اعتبار مصوب/تخصیص فراتر رفته است.
-                      </p>
-                    )}
-                  </div>
+                  <p>
+                    هشدار: جمع کارکرد تأییدشده فنی از سقف بودجه مصوب پروژه فراتر رفته است.
+                  </p>
                 </div>
               )}
               {reviewLedgerSummary.totalRows > 0 && (
                 <div className="rounded-lg border border-[#CAD6E6] bg-[#F4F7FB] p-3 text-xs space-y-2">
                   <div className="font-bold text-[#1D3250]">
-                    خلاصه دفتر کل رسیدگی دستورکارها ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده یکتا — مستقل از دفتر مالی اصلی و بدون دوباره‌شماری)
+                    خلاصه دفتر کل کارکرد و هزینه دستورکارها ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده یکتا — بدون دوباره‌شماری)
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 tabular-nums">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 tabular-nums">
                     <div>
                       <span className="block text-[10.5px] text-[#526071]">اسناد هزینه</span>
                       <span className="font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</span>
                     </div>
                     <div>
-                      <span className="block text-[10.5px] text-[#526071]">کارکرد بررسی‌شده</span>
-                      <span className="font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</span>
+                      <span className="block text-[10.5px] text-[#526071]">کارکرد ثبت‌شده</span>
+                      <span className="font-bold text-[#1F2933]">{formatRialFaSigned(techMetrics.actualRecordedWorkRial)}</span>
                     </div>
                     <div>
-                      <span className="block text-[10.5px] text-[#1E4D38]">کارکرد قابل‌قبول</span>
-                      <span className="font-bold text-[#1E4D38]">{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</span>
+                      <span className="block text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</span>
+                      <span className="font-bold text-[#1E4D38]">{formatRialFaSigned(techMetrics.actualApprovedWorkRial)}</span>
                     </div>
                     <div>
-                      <span className="block text-[10.5px] text-[#526071]">صورت‌وضعیت تأییدشده</span>
-                      <span className="font-bold text-[#1D3250]">{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</span>
-                    </div>
-                    <div>
-                      <span className="block text-[10.5px] text-[#526071]">پرداخت قطعی</span>
-                      <span className="font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</span>
+                      <span className="block text-[10.5px] text-[#526071]">جمع اسناد صورت‌وضعیت</span>
+                      <span className="font-bold text-[#1D3250]">
+                        {formatRialFaSigned(
+                          techMetrics.supervisorApprovedStatementsAmountRial +
+                            techMetrics.issuedOrSentStatementsAmountRial
+                        )}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1659,9 +1244,11 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
             {/* 8. Statements & Forms */}
             <section id="sec-statements" className="space-y-2.5">
               <h4 className="border-r-4 border-[#243B5A] pr-2.5 text-sm font-bold text-[#1D3250]">
-                ۸. صورت‌وضعیت‌ها و صورت‌جلسات ({toPersianDigits(finLedger.statementLedgers.length + projectForms.length)})
+                ۸. صورت‌وضعیت‌ها و صورت‌جلسات ({toPersianDigits((ledger.projectStatements?.length ?? 0) + finLedger.statementLedgers.length + projectForms.length)})
               </h4>
-              {finLedger.statementLedgers.length === 0 && projectForms.length === 0 ? (
+              {(ledger.projectStatements?.length ?? 0) === 0 &&
+              finLedger.statementLedgers.length === 0 &&
+              projectForms.length === 0 ? (
                 <p className="text-xs text-[#64707D]">صورت‌وضعیت یا فرم صورت‌جلسه‌ای ثبت نشده است.</p>
               ) : (
                 <div className="overflow-x-auto rounded-lg border border-[#E3DDD1]">
@@ -1670,16 +1257,30 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                       <tr className="border-b border-[#E3DDD1] bg-[#F6F2EA] text-[#425264]">
                         <th className="px-3 py-2 font-semibold">نوع</th>
                         <th className="px-3 py-2 font-semibold">شماره</th>
-                        <th className="px-3 py-2 font-semibold">عنوان / نوع صورت‌وضعیت</th>
+                        <th className="px-3 py-2 font-semibold">عنوان / دوره صورت‌وضعیت</th>
                         <th className="px-3 py-2 font-semibold">تاریخ</th>
-                        <th className="px-3 py-2 font-semibold">مبلغ خالص قابل پرداخت</th>
+                        <th className="px-3 py-2 font-semibold">مبلغ کارکرد (ریال)</th>
                         <th className="px-3 py-2 font-semibold">وضعیت</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#ECE7DD]">
+                      {(ledger.projectStatements ?? []).map((stmt) => (
+                        <tr key={stmt.id}>
+                          <td className="px-3 py-2">صورت‌وضعیت پروژه</td>
+                          <td className="px-3 py-2 tabular-nums">{stmt.statementNumber}</td>
+                          <td className="px-3 py-2 font-medium text-[#1F2933]">{stmt.title}</td>
+                          <td className="px-3 py-2 tabular-nums">
+                            {formatJalaliDate((stmt.issuanceMetadata?.issuedDate || stmt.periodEnd || stmt.createdAt.slice(0, 10)))}
+                          </td>
+                          <td className="px-3 py-2 tabular-nums">
+                            {formatRialFaSigned(stmt.currentPeriodAmountRial)}
+                          </td>
+                          <td className="px-3 py-2">{stmt.status}</td>
+                        </tr>
+                      ))}
                       {finLedger.statementLedgers.map((entry) => (
                         <tr key={entry.statement.id}>
-                          <td className="px-3 py-2">صورت‌وضعیت</td>
+                          <td className="px-3 py-2">صورت‌وضعیت بایگانی قدیمی</td>
                           <td className="px-3 py-2 tabular-nums">
                             {toPersianDigits(entry.statement.statementNumber)}
                           </td>
@@ -1692,7 +1293,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                               : '—'}
                           </td>
                           <td className="px-3 py-2 tabular-nums">
-                            {formatRialFaSigned(entry.netPayableAmount)}
+                            {formatRialFaSigned(entry.statement.currentStatementAmount)}
                           </td>
                           <td className="px-3 py-2">{entry.statement.status}</td>
                         </tr>
@@ -2164,7 +1765,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
         return (
           <div className="space-y-4">
             <p className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-3 text-xs text-[#425264]">
-              تفکیک کامل ۹ شاخص مالی پروژه بر اساس اعتبار مصوب، تخصیص‌یافته، برآورد موضوعات، تعهدشده، هزینه واقعی دستورکارهای غیرلغو (یکتا)، صورت‌وضعیت‌ها و پرداخت قطعی.
+              تفکیک شاخص‌های فنی و بودجه‌ای پروژه بر اساس بودجه مصوب، تخصیص، تأمین اعتبار، برآورد موضوعات، تعهد دستورکارها، کارکرد تأییدشده فنی، صورت‌وضعیت‌ها و مانده بودجه پروژه.
             </p>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2 overflow-x-auto rounded-lg border border-[#E3DDD1]">
@@ -2172,7 +1773,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   <thead>
                     <tr className="border-b border-[#E3DDD1] bg-[#F6F2EA] text-[#425264]">
                       <th className="px-3 py-2 font-semibold">ردیف</th>
-                      <th className="px-3 py-2 font-semibold">شاخص مالی</th>
+                      <th className="px-3 py-2 font-semibold">شاخص فنی / بودجه‌ای</th>
                       <th className="px-3 py-2 font-semibold">مبلغ (ریال)</th>
                     </tr>
                   </thead>
@@ -2202,33 +1803,34 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
             </div>
             <div className="rounded-lg border border-[#CAD6E6] bg-[#F4F7FB] p-3.5 space-y-2 text-xs">
               <div className="font-bold text-[#1D3250]">
-                دفتر کل رسیدگی به کارکرد و هزینه دستورکارها ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده یکتا — مستقل از دفتر کل مالی اصلی و بدون دوباره‌شماری)
+                دفتر کل کارکرد و هزینه دستورکارها ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده یکتا — بدون دوباره‌شماری)
               </div>
               {reviewLedgerSummary.totalRows === 0 ? (
                 <p className="text-[#526071]">
-                  هنوز پرونده رسیدگی نهایی‌شده‌ای برای این پروژه به دفتر کل رسیدگی منتقل نشده است.
+                  هنوز پرونده کارکرد و هزینه‌ای در دفتر کل این پروژه ثبت نشده است.
                 </p>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 tabular-nums">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
                   <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
                     <div className="text-[10.5px] text-[#526071]">اسناد هزینه</div>
                     <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</div>
                   </div>
                   <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#526071]">کارکرد بررسی‌شده</div>
-                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</div>
+                    <div className="text-[10.5px] text-[#526071]">کارکرد ثبت‌شده</div>
+                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(techMetrics.actualRecordedWorkRial)}</div>
                   </div>
                   <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
-                    <div className="text-[10.5px] text-[#1E4D38]">کارکرد قابل‌قبول</div>
-                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</div>
+                    <div className="text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
+                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(techMetrics.actualApprovedWorkRial)}</div>
                   </div>
                   <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#1D3250]">صورت‌وضعیت تأییدشده</div>
-                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#DCE4EF] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#526071]">پرداخت قطعی</div>
-                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(reviewLedgerSummary.totalConfirmedPaidAmount)}</div>
+                    <div className="text-[10.5px] text-[#1D3250]">جمع اسناد صورت‌وضعیت</div>
+                    <div className="mt-0.5 font-bold text-[#1D3250]">
+                      {formatRialFaSigned(
+                        techMetrics.supervisorApprovedStatementsAmountRial +
+                          techMetrics.issuedOrSentStatementsAmountRial
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

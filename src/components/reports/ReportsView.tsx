@@ -67,8 +67,15 @@ import { calculateStatementFinancials } from '../../utils/statementCalculations'
 import {
   calculateContractSummary,
   calculateGlobalFinancialLedger,
-  isPaymentConfirmedValid,
 } from '../../utils/financialLedger';
+import {
+  computeTechnicalOfficeProjectMetrics,
+  COST_CONTROL_UPDATED_EVENT,
+  createEmptyCostControlLedger,
+  loadAllProjectCostControlLedgers,
+  ProjectCostControlLedger,
+  ProjectGeneratedStatement,
+} from '../../modules/project-cost-control';
 import { OfficeActivityReportPanel } from './OfficeActivityReportPanel';
 
 export type ReportType =
@@ -207,6 +214,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     includeSignatures: true,
   });
 
+  const [ledgersByProject, setLedgersByProject] = useState<
+    Record<string, ProjectCostControlLedger>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    const loadLedgers = () => {
+      void loadAllProjectCostControlLedgers().then((map) => {
+        if (!active) return;
+        setLedgersByProject(map);
+      });
+    };
+    loadLedgers();
+    const handler = () => loadLedgers();
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    return () => {
+      active = false;
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    };
+  }, []);
+
   const projectMap = useMemo(
     () => new Map(store.projects.map((p) => [p.id, p])),
     [store.projects]
@@ -218,17 +246,81 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         projects: store.projects,
         budgets: store.budgets,
         statements: store.progressStatements,
-        payments: store.payments,
+        payments: [],
         events: store.financialEvents,
       }),
     [
       store.projects,
       store.budgets,
       store.progressStatements,
-      store.payments,
       store.financialEvents,
     ]
   );
+
+  const techMetricsByProject = useMemo(() => {
+    const map: Record<string, ReturnType<typeof computeTechnicalOfficeProjectMetrics>> = {};
+    for (const p of store.projects) {
+      const bud = store.budgets.find((b) => b.projectId === p.id);
+      const ledger = ledgersByProject[p.id] ?? createEmptyCostControlLedger(p.id);
+      map[p.id] = computeTechnicalOfficeProjectMetrics({
+        project: p,
+        budget: bud,
+        ledger,
+      });
+    }
+    return map;
+  }, [store.projects, store.budgets, ledgersByProject]);
+
+  const allActiveGeneratedStatements = useMemo<ProjectGeneratedStatement[]>(
+    () =>
+      Object.values(ledgersByProject)
+        .flatMap((l) => l.projectStatements ?? [])
+        .filter((s) => s && s.status !== 'لغوشده'),
+    [ledgersByProject]
+  );
+
+  const technicalOfficeTotals = useMemo(() => {
+    const list = Object.values(techMetricsByProject);
+    const totalApprovedBudget = list.reduce((s, m) => s + m.approvedBudgetRial, 0);
+    const totalAllocatedBudget = list.reduce((s, m) => s + m.allocatedBudgetRial, 0);
+    const totalFundedBudget = list.reduce((s, m) => s + m.fundedBudgetRial, 0);
+    const totalCommitment = list.reduce((s, m) => s + m.workOrderCommitmentRial, 0);
+    const totalApprovedWork = list.reduce((s, m) => s + m.actualApprovedWorkRial, 0);
+    const totalPendingWork = list.reduce((s, m) => s + m.pendingWorkRial, 0);
+    const totalDraftOrReviewStatements = list.reduce(
+      (s, m) => s + m.draftOrReviewStatementsAmountRial,
+      0
+    );
+    const totalSupervisorApprovedStatements = list.reduce(
+      (s, m) => s + m.supervisorApprovedStatementsAmountRial,
+      0
+    );
+    const totalIssuedOrSentStatements = list.reduce(
+      (s, m) => s + m.issuedOrSentStatementsAmountRial,
+      0
+    );
+    const totalStatementsAmount =
+      totalDraftOrReviewStatements +
+      totalSupervisorApprovedStatements +
+      totalIssuedOrSentStatements;
+    const totalSupervisorReadyStatements =
+      totalSupervisorApprovedStatements + totalIssuedOrSentStatements;
+    const totalRemaining = list.reduce((s, m) => s + m.remainingBudgetRial, 0);
+    return {
+      totalApprovedBudget,
+      totalAllocatedBudget,
+      totalFundedBudget,
+      totalCommitment,
+      totalApprovedWork,
+      totalPendingWork,
+      totalDraftOrReviewStatements,
+      totalSupervisorApprovedStatements,
+      totalIssuedOrSentStatements,
+      totalStatementsAmount,
+      totalSupervisorReadyStatements,
+      totalRemaining,
+    };
+  }, [techMetricsByProject]);
 
   const selectedProject = useMemo(
     () => store.projects.find((p) => p.id === selectedProjectId) ?? store.projects[0],
@@ -244,11 +336,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const selectedProjectActions = useMemo(
     () => (selectedProject ? store.actions.filter((a) => a.projectId === selectedProject.id) : []),
     [selectedProject, store.actions]
-  );
-
-  const selectedProjectPayments = useMemo(
-    () => (selectedProject ? store.payments.filter((p) => p.projectId === selectedProject.id) : []),
-    [selectedProject, store.payments]
   );
 
   const selectedProjectDocuments = useMemo(
@@ -319,34 +406,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
 
     if (reportType === 'budget') {
-      const totalApproved = globalLedger.totalApprovedCredit;
-      const totalAllocated = globalLedger.totalAllocatedCredit;
-      const totalFunded = globalLedger.totalFundedCredit;
-      const totalPaid = globalLedger.totalConfirmedPaidAmount;
+      const totalApproved = technicalOfficeTotals.totalApprovedBudget;
+      const totalAllocated = technicalOfficeTotals.totalAllocatedBudget;
+      const totalFunded = technicalOfficeTotals.totalFundedBudget;
+      const totalApprovedWork = technicalOfficeTotals.totalApprovedWork;
       const effectiveAllocated =
         totalAllocated > 0 ? totalAllocated : totalFunded > 0 ? totalFunded : totalApproved;
       const baseTotal =
         totalFunded > 0 ? totalFunded : totalApproved > 0 ? totalApproved : effectiveAllocated;
-      const totalRemaining = globalLedger.totalUsableRemainingCredit;
-      const usagePct = baseTotal > 0 ? Math.round((totalPaid / baseTotal) * 100) : 0;
+      const totalRemaining =
+        baseTotal > 0 ? baseTotal - totalApprovedWork : technicalOfficeTotals.totalRemaining;
+      const usagePct = baseTotal > 0 ? Math.round((totalApprovedWork / baseTotal) * 100) : 0;
       const allocPct = totalApproved > 0 ? Math.round((effectiveAllocated / totalApproved) * 100) : 0;
       const remPct =
         baseTotal > 0 ? Math.max(0, Math.round((Math.max(0, totalRemaining) / baseTotal) * 100)) : 0;
 
       const rows = store.projects.map((p) => {
         const b = store.budgets.find((x) => x.projectId === p.id);
-        const projLedger = globalLedger.byProject[p.id];
-        const paid = projLedger?.confirmedPaidTotal ?? 0;
+        const tech = techMetricsByProject[p.id];
+        const approvedWork = tech?.actualApprovedWorkRial ?? 0;
         const baseCredit = b?.fundedCredit || b?.allocatedCredit || b?.approvedCredit || 0;
-        const remaining = projLedger?.usableRemainingCredit ?? baseCredit - paid;
-        const usage = baseCredit > 0 ? ((paid / baseCredit) * 100).toFixed(1) : '0';
+        const remaining = baseCredit > 0 ? baseCredit - approvedWork : tech?.remainingBudgetRial ?? 0;
+        const usage = baseCredit > 0 ? ((approvedWork / baseCredit) * 100).toFixed(1) : '0';
         return [
           p.code,
           p.title,
           formatAmount(b?.approvedCredit),
           formatAmount(b?.allocatedCredit),
           formatAmount(b?.fundedCredit),
-          formatAmount(paid),
+          formatAmount(approvedWork),
           formatAmount(remaining),
           formatPercent(usage),
         ];
@@ -355,35 +443,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         { label: 'جمع اعتبار مصوب (ریال)', value: formatAmount(totalApproved) },
         { label: 'بودجه تخصیص‌یافته (ریال)', value: formatAmount(effectiveAllocated) },
         { label: 'جمع تأمین اعتبار (ریال)', value: formatAmount(totalFunded) },
-        { label: 'پرداخت قطعی با سند معتبر (ریال)', value: formatAmount(totalPaid) },
-        { label: 'مانده قابل مصرف اعتبار (ریال)', value: formatAmount(totalRemaining) },
+        { label: 'تعهد دستورکارها (ریال)', value: formatAmount(technicalOfficeTotals.totalCommitment) },
+        { label: 'کارکرد تأییدشده فنی (ریال)', value: formatAmount(totalApprovedWork) },
         {
-          label: 'مانده تأییدشده قابل پرداخت پیمانکار (ریال)',
-          value: formatAmount(globalLedger.totalConfirmedContractorBalance),
+          label: 'صورت‌وضعیت‌های تأیید/صادرشده (ریال)',
+          value: formatAmount(technicalOfficeTotals.totalSupervisorReadyStatements),
         },
+        { label: 'مانده اعتبار پروژه (ریال)', value: formatAmount(totalRemaining) },
       ];
-      if (globalLedger.totalUnvoucheredPaymentsAmount > 0) {
-        budgetSummaryRows.push({
-          label: 'پرداخت‌های فاقد سند معتبر (خارج از قطعی)',
-          value: formatAmount(globalLedger.totalUnvoucheredPaymentsAmount),
-        });
-      }
       return {
         ...base,
-        title: 'گزارش بودجه، اعتبارات و وضعیت دوناتی پروژه‌ها',
+        title: 'گزارش بودجه، اعتبارات و کارکرد فنی پروژه‌ها',
         narrativeParagraphs: [
           `مجموع اعتبار مصوب پروژه‌های ثبت‌شده معادل ${formatRial(totalApproved)}، بودجه تخصیص‌یافته معادل ${formatRial(effectiveAllocated)} (${toPersianDigits(allocPct)} درصد مصوب) و مجموع تأمین اعتبار معادل ${formatRial(totalFunded)} است.`,
-          `تا تاریخ تهیه این گزارش، مجموع پرداخت‌های قطعی دارای سند معتبر معادل ${formatRial(totalPaid)} (${toPersianDigits(usagePct)} درصد اعتبار مبنا)، مانده قابل مصرف اعتبار برابر با ${formatRial(totalRemaining)} و مانده تأییدشده قابل پرداخت به پیمانکاران برابر با ${formatRial(globalLedger.totalConfirmedContractorBalance)} محاسبه شده است.`,
+          `تا تاریخ تهیه این گزارش، مجموع تعهد دستورکارها معادل ${formatRial(technicalOfficeTotals.totalCommitment)}، جمع کارکرد تأییدشده فنی معادل ${formatRial(totalApprovedWork)} (${toPersianDigits(usagePct)} درصد اعتبار مبنا) و مانده اعتبار پروژه‌ها برابر با ${formatRial(totalRemaining)} محاسبه شده است.`,
         ],
         donutChartData: {
-          title: 'نمودار دوناتی وضعیت بودجه (تخصیص‌یافته، هزینه‌شده و مانده — مبالغ به ریال)',
-          centerLabel: 'درصد جذب بودجه',
+          title: 'نمودار دوناتی وضعیت بودجه (تخصیص‌یافته، کارکرد تأییدشده و مانده — مبالغ به ریال)',
+          centerLabel: 'درصد جذب فنی بودجه',
           centerValue: formatPercent(usagePct),
           segments: [
             {
-              label: 'پرداخت قطعی (دارای سند معتبر)',
-              value: totalPaid,
-              formattedValue: formatAmount(totalPaid),
+              label: 'کارکرد تأییدشده فنی',
+              value: totalApprovedWork,
+              formattedValue: formatAmount(totalApprovedWork),
               percentText: formatPercent(usagePct),
               color: '#2D6A4F',
             },
@@ -410,67 +493,102 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           'اعتبار مصوب (ریال)',
           'تخصیص‌یافته (ریال)',
           'تأمین اعتبار (ریال)',
-          'پرداخت قطعی (ریال)',
+          'کارکرد تأییدشده فنی (ریال)',
           'مانده اعتبار (ریال)',
-          'درصد مصرف',
+          'درصد جذب فنی',
         ],
         rows,
       };
     }
 
     if (reportType === 'statements') {
-      const stmts = store.progressStatements;
-      const totalGross = stmts.reduce((s, st) => s + (st.currentStatementAmount || 0), 0);
-      const defectsCount = stmts.filter((st) => st.status === 'دارای نقص').length;
-      const financeOrPaidCount = stmts.filter(
-        (st) => st.status === 'ارجاع مالی' || st.status === 'پرداخت‌شده' || st.status === 'مختومه'
+      const genStmts = allActiveGeneratedStatements;
+      const legacyStmts = store.progressStatements;
+      const totalCurrentGen = genStmts.reduce((s, st) => s + (st.currentPeriodAmountRial || 0), 0);
+      const draftOrWaitCount = genStmts.filter(
+        (st) => st.status === 'پیش‌نویس' || st.status === 'آماده بررسی و تأیید ناظر'
       ).length;
+      const supervisorApprovedOrIssuedCount = genStmts.filter(
+        (st) =>
+          st.status === 'تأیید نهایی ناظر' || st.status === 'صادرشده' || st.status === 'ارسال‌شده'
+      ).length;
+      const rows: string[][] = [
+        ...genStmts.map((st) => {
+          const proj = projectMap.get(st.projectId);
+          const stDate = st.issuanceMetadata?.issuedDate || st.periodEnd || st.createdAt;
+          return [
+            proj?.code || st.projectSnapshot?.code || '—',
+            proj?.title || st.projectSnapshot?.title || '—',
+            `${toPersianDigits(st.statementNumber)} (یکپارچه)`,
+            formatJalaliDate(stDate),
+            formatAmount(st.currentPeriodAmountRial),
+            formatAmount(st.cumulativeAmountRial),
+            st.supervisorName || 'ثبت‌نشده',
+            st.status,
+          ];
+        }),
+        ...legacyStmts.map((st) => {
+          const calc = calculateStatementFinancials(st);
+          const supervisorName =
+            st.workflowStages?.find((w) => w.key === 'supervisor')?.responsibleName ||
+            st.contractorName ||
+            '—';
+          return [
+            st.projectCode || projectMap.get(st.projectId)?.code || '—',
+            st.projectTitle || projectMap.get(st.projectId)?.title || '—',
+            `${toPersianDigits(st.statementNumber)} (${st.statementType} — بایگانی قدیمی)`,
+            formatJalaliDate(st.receiptDate),
+            formatAmount(st.currentStatementAmount),
+            formatAmount(calc.cumulativeAmount),
+            supervisorName,
+            `${st.technicalReviewResult} · ${st.status}`,
+          ];
+        }),
+      ];
       return {
         ...base,
         title: 'گزارش وضعیت صورت‌وضعیت‌های پروژه‌های اداره گلزار شهدا',
         summaryRows: [
-          { label: 'تعداد کل صورت‌وضعیت‌های ثبت‌شده', value: `${toPersianDigits(stmts.length)} فقره` },
-          { label: 'مجموع مبلغ ناخالص کارکرد (ریال)', value: formatAmount(totalGross) },
           {
-            label: 'جمع خالص صورت‌وضعیت‌های تأییدشده قابل پرداخت (ریال)',
-            value: formatAmount(globalLedger.totalApprovedPayableAmount),
+            label: 'تعداد کل صورت‌وضعیت‌های یکپارچه فعال',
+            value: `${toPersianDigits(genStmts.length)} فقره`,
           },
           {
-            label: 'جمع صورت‌وضعیت‌های در جریان / منتظر تأیید (ریال)',
-            value: formatAmount(globalLedger.totalUnapprovedSubmittedAmount),
+            label: 'مجموع مبلغ دوره صورت‌وضعیت‌های یکپارچه (ریال)',
+            value: formatAmount(totalCurrentGen),
           },
           {
-            label: 'مانده تأییدشده قابل پرداخت پیمانکار پس از کسر پرداخت‌ها (ریال)',
-            value: formatAmount(globalLedger.totalConfirmedContractorBalance),
+            label: 'صورت‌وضعیت‌های تأیید ناظر / صادرشده / ارسال‌شده (ریال)',
+            value: formatAmount(technicalOfficeTotals.totalSupervisorReadyStatements),
           },
           {
-            label: 'دارای نقص / ارجاع مالی و پرداخت‌شده',
-            value: `${toPersianDigits(defectsCount)} / ${toPersianDigits(financeOrPaidCount)}`,
+            label: 'صورت‌وضعیت‌های پیش‌نویس / در انتظار ناظر (ریال)',
+            value: formatAmount(technicalOfficeTotals.totalDraftOrReviewStatements),
           },
+          {
+            label: 'پیش‌نویس و در انتظار ناظر / تأیید نهایی و صادرشده',
+            value: `${toPersianDigits(draftOrWaitCount)} / ${toPersianDigits(supervisorApprovedOrIssuedCount)}`,
+          },
+          ...(legacyStmts.length > 0
+            ? [
+                {
+                  label: 'سوابق بایگانی قدیمی صورت‌وضعیت‌ها',
+                  value: `${toPersianDigits(legacyStmts.length)} فقره`,
+                },
+              ]
+            : []),
         ],
         headers: [
           'کد پروژه',
           'نام پروژه',
           'شماره / نوع',
-          'تاریخ دریافت',
-          'مبلغ فعلی (ریال)',
-          'تجمعی (ریال)',
-          'خالص قابل پرداخت (ریال)',
-          'نتیجه فنی / وضعیت',
+          'تاریخ صورت‌وضعیت',
+          'مبلغ دوره (ریال)',
+          'جمع تجمعی (ریال)',
+          'ناظر / مرجع بررسی',
+          'وضعیت',
         ],
-        rows: stmts.map((st) => {
-          const calc = calculateStatementFinancials(st);
-          return [
-            st.projectCode || projectMap.get(st.projectId)?.code || '—',
-            st.projectTitle || projectMap.get(st.projectId)?.title || '—',
-            `${toPersianDigits(st.statementNumber)} (${st.statementType})`,
-            formatJalaliDate(st.receiptDate),
-            formatAmount(st.currentStatementAmount),
-            formatAmount(calc.cumulativeAmount),
-            formatAmount(calc.netPayableAmount),
-            `${st.technicalReviewResult} · ${st.status}`,
-          ];
-        }),
+        rows,
       };
     }
 
@@ -593,8 +711,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
 
     const bud = store.budgets.find((b) => b.projectId === proj.id);
-    const projLedger = globalLedger.byProject[proj.id];
-    const paid = projLedger?.confirmedPaidTotal ?? 0;
+    const projTech = techMetricsByProject[proj.id];
+    const projLedgerCost = ledgersByProject[proj.id] ?? createEmptyCostControlLedger(proj.id);
+    const approvedWork = projTech?.actualApprovedWorkRial ?? 0;
 
     const summaryRows: Array<{ label: string; value: string }> = [];
     if (singleSections.includeBasicIdentity) {
@@ -629,8 +748,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           value: `${formatAmount(bud?.approvedCredit)} / ${formatAmount(bud?.allocatedCredit)}`,
         },
         {
-          label: 'تأمین اعتبار / پرداخت قطعی / مانده پیمانکار (ریال)',
-          value: `${formatAmount(bud?.fundedCredit)} / ${formatAmount(paid)} / ${formatAmount(projLedger?.confirmedContractorPayableBalance ?? 0)}`,
+          label: 'تأمین اعتبار / تعهد دستورکارها / کارکرد تأییدشده فنی (ریال)',
+          value: `${formatAmount(bud?.fundedCredit)} / ${formatAmount(projTech?.workOrderCommitmentRial ?? 0)} / ${formatAmount(approvedWork)}`,
+        },
+        {
+          label: 'مانده اعتبار پروژه (ریال)',
+          value: formatAmount(projTech?.remainingBudgetRial ?? 0),
         }
       );
     }
@@ -665,20 +788,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       });
     }
     if (singleSections.includePayments) {
-      selectedProjectPayments.forEach((pay) => {
-        const voucherStatus = isPaymentConfirmedValid(pay)
-          ? pay.paymentStatus || 'پرداخت قطعی'
-          : pay.paymentStatus === 'باطل‌شده'
-            ? 'باطل‌شده'
-            : 'ثبت‌شده (فاقد سند معتبر)';
-        rows.push([
-          'پرداخت / صورت‌وضعیت',
-          `${pay.statementRef || 'سند پرداخت'} — ${formatRial(pay.amount)}`,
-          `${pay.voucherNumber || 'بدون شماره'} (${voucherStatus})`,
-          formatJalaliDate(pay.date),
-          pay.reversalReason || pay.description || '—',
-        ]);
-      });
+      (projLedgerCost.projectStatements ?? [])
+        .filter((st) => st && st.status !== 'لغوشده')
+        .forEach((st) => {
+          const stDate = st.issuanceMetadata?.issuedDate || st.periodEnd || st.createdAt;
+          rows.push([
+            'صورت‌وضعیت یکپارچه',
+            `${toPersianDigits(st.statementNumber)} — دوره: ${formatRial(st.currentPeriodAmountRial)}`,
+            `${st.status} (تجمعی: ${formatRial(st.cumulativeAmountRial)})`,
+            formatJalaliDate(stDate),
+            st.supervisorName ? `ناظر: ${st.supervisorName}` : st.periodLabel || '—',
+          ]);
+        });
+      (projLedgerCost.executionReports ?? [])
+        .filter((r) => r && r.status === 'تأیید فنی')
+        .forEach((r) => {
+          const amt = Number(r.quantity || 0) * Number(r.unitCost || 0);
+          rows.push([
+            'کارکرد تأییدشده فنی',
+            `${r.description || r.reportNumber} — ${formatRial(amt)}`,
+            `${toPersianDigits(r.quantity)} ${r.unit || ''}`,
+            formatJalaliDate(r.reportDate),
+            r.supervisorNote || 'تأیید فنی دفتر فنی',
+          ]);
+        });
     }
     if (singleSections.includeDocuments) {
       store.progressStatements
@@ -739,7 +872,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     signatures,
     store.projects,
     store.budgets,
-    store.payments,
     store.proposals,
     store.actions,
     store.documents,
@@ -749,11 +881,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     selectedProject,
     selectedProjectImage,
     selectedProjectActions,
-    selectedProjectPayments,
     selectedProjectDocuments,
     selectedProjectAttachments,
     singleSections,
-    globalLedger,
+    ledgersByProject,
+    techMetricsByProject,
+    technicalOfficeTotals,
+    allActiveGeneratedStatements,
   ]);
 
   // Narrative paragraphs generated from real IndexedDB data (Mode 1: گزارش متنی)
@@ -770,24 +904,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ];
     }
     if (reportType === 'budget') {
-      const approved = globalLedger.totalApprovedCredit;
-      const funded = globalLedger.totalFundedCredit;
-      const paid = globalLedger.totalConfirmedPaidAmount;
-      const pct = approved > 0 ? Math.round((paid / approved) * 100) : 0;
+      const approved = technicalOfficeTotals.totalApprovedBudget;
+      const funded = technicalOfficeTotals.totalFundedBudget;
+      const approvedWork = technicalOfficeTotals.totalApprovedWork;
+      const baseBudget = funded > 0 ? funded : approved;
+      const pct = baseBudget > 0 ? Math.round((approvedWork / baseBudget) * 100) : 0;
       return [
-        `مجموع اعتبار مصوب پروژه‌های ثبت‌شده معادل ${formatRial(approved)} و مجموع اعتبار تأمین‌شده معادل ${formatRial(funded)} است.`,
-        `تا تاریخ تهیه این گزارش، مجموع پرداخت‌های قطعی دارای سند معتبر معادل ${formatRial(paid)} (${toPersianDigits(pct)} درصد اعتبار مصوب)، مانده قابل مصرف اعتبار ${formatRial(globalLedger.totalUsableRemainingCredit)} و مانده تأییدشده قابل پرداخت پیمانکاران ${formatRial(globalLedger.totalConfirmedContractorBalance)} محاسبه شده است.`,
+        `مجموع اعتبار مصوب پروژه‌های ثبت‌شده معادل ${formatRial(approved)}، مجموع تأمین اعتبار معادل ${formatRial(funded)} و تعهد دستورکارها معادل ${formatRial(technicalOfficeTotals.totalCommitment)} است.`,
+        `تا تاریخ تهیه این گزارش، مجموع کارکردهای تأییدشده فنی معادل ${formatRial(approvedWork)} (${toPersianDigits(pct)} درصد اعتبار مبنا)، جمع صورت‌وضعیت‌های تأیید/صادرشده ${formatRial(technicalOfficeTotals.totalSupervisorReadyStatements)} و مانده اعتبار پروژه‌ها برابر با ${formatRial(technicalOfficeTotals.totalRemaining)} محاسبه شده است.`,
       ];
     }
     if (reportType === 'statements') {
-      const stmts = store.progressStatements;
-      const approvedTech = stmts.filter(
-        (st) => st.technicalReviewResult === 'تأیید فنی' || st.status === 'تأیید فنی'
+      const genStmts = allActiveGeneratedStatements;
+      const approvedCount = genStmts.filter(
+        (st) =>
+          st.status === 'تأیید نهایی ناظر' || st.status === 'صادرشده' || st.status === 'ارسال‌شده'
       ).length;
-      const defects = stmts.filter((st) => st.status === 'دارای نقص').length;
+      const waitingCount = genStmts.filter(
+        (st) => st.status === 'پیش‌نویس' || st.status === 'آماده بررسی و تأیید ناظر'
+      ).length;
       return [
-        `در مجموع تعداد ${toPersianDigits(stmts.length)} فقره فرم رسیدگی به صورت‌وضعیت ثبت شده است که جمع خالص تأییدشده قابل پرداخت معادل ${formatRial(globalLedger.totalApprovedPayableAmount)} و جمع صورت‌وضعیت‌های منتظر تأیید نهایی معادل ${formatRial(globalLedger.totalUnapprovedSubmittedAmount)} است.`,
-        `از این تعداد، ${toPersianDigits(approvedTech)} فقره دارای تأیید فنی دفتر فنی و ${toPersianDigits(defects)} فقره در وضعیت دارای نقص و نیازمند اصلاح توسط پیمانکار می‌باشد؛ مانده قابل پرداخت پیمانکاران برابر با ${formatRial(globalLedger.totalConfirmedContractorBalance)} است.`,
+        `در مجموع تعداد ${toPersianDigits(genStmts.length)} فقره صورت‌وضعیت یکپارچه فعال ثبت شده است که جمع مبالغ تأییدشده ناظر و صادرشده معادل ${formatRial(technicalOfficeTotals.totalSupervisorReadyStatements)} و جمع صورت‌وضعیت‌های پیش‌نویس و در انتظار تأیید معادل ${formatRial(technicalOfficeTotals.totalDraftOrReviewStatements)} است.`,
+        `از این تعداد، ${toPersianDigits(approvedCount)} فقره دارای تأیید نهایی ناظر/صادرشده و ${toPersianDigits(waitingCount)} فقره در وضعیت پیش‌نویس یا آماده بررسی ناظر است${store.progressStatements.length > 0 ? ` (به‌همراه ${toPersianDigits(store.progressStatements.length)} فقره سابقه بایگانی قدیمی)` : ''}.`,
       ];
     }
     if (reportType === 'proposals') {
@@ -815,8 +953,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
     if (!selectedProject) return ['پروژه‌ای برای تهیه گزارش تفصیلی انتخاب نشده است.'];
     const bud = store.budgets.find((b) => b.projectId === selectedProject.id);
-    const projLedger = globalLedger.byProject[selectedProject.id];
-    const paid = projLedger?.confirmedPaidTotal ?? 0;
+    const projTech = techMetricsByProject[selectedProject.id];
+    const approvedWork = projTech?.actualApprovedWorkRial ?? 0;
     const completedStages = selectedProject.stages.filter(
       (s) => s.enabled && s.status === 'انجام‌شده'
     ).length;
@@ -824,7 +962,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return [
       `پرونده پروژه «${selectedProject.title}» با کد ${selectedProject.code} (نوع: ${selectedProject.type}) در محل «${selectedProject.location || 'ثبت‌نشده'}» به متولی‌گری «${selectedProject.responsibleDepartment || 'دفتر فنی'}» و پیمانکاری «${selectedProject.contractor || 'ثبت‌نشده'}» تعریف شده است.`,
       `وضعیت فعلی پروژه «${selectedProject.status}» با پیشرفت فیزیکی ${toPersianDigits(selectedProject.physicalProgress)} درصد است و از ${toPersianDigits(totalStages)} مرحله اجرایی فعال، تعداد ${toPersianDigits(completedStages)} مرحله تکمیل گردیده است.`,
-      `اعتبار مصوب این پروژه ${formatRial(bud?.approvedCredit)}، تأمین اعتبار ${formatRial(bud?.fundedCredit)}، جمع پرداخت‌های قطعی دارای سند معتبر ${formatRial(paid)} و مانده تأییدشده قابل پرداخت پیمانکار ${formatRial(projLedger?.confirmedContractorPayableBalance ?? 0)} است. تعداد ${toPersianDigits(selectedProjectActions.length)} اقدام پیگیری و ${toPersianDigits(selectedProjectDocuments.length)} سند و مکاتبه به این پرونده متصل شده است.`,
+      `اعتبار مصوب این پروژه ${formatRial(bud?.approvedCredit)}، تأمین اعتبار ${formatRial(bud?.fundedCredit)}، تعهد دستورکارها ${formatRial(projTech?.workOrderCommitmentRial ?? 0)}، کارکرد تأییدشده فنی ${formatRial(approvedWork)} و مانده اعتبار پروژه ${formatRial(projTech?.remainingBudgetRial ?? 0)} است. تعداد ${toPersianDigits(selectedProjectActions.length)} اقدام پیگیری و ${toPersianDigits(selectedProjectDocuments.length)} سند و مکاتبه به این پرونده متصل شده است.`,
     ];
   }, [
     reportType,
@@ -838,7 +976,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     selectedProject,
     selectedProjectActions,
     selectedProjectDocuments,
-    globalLedger,
+    techMetricsByProject,
+    technicalOfficeTotals,
+    allActiveGeneratedStatements,
   ]);
 
   // Chart data derived directly from IndexedDB (Mode 3: گزارش نموداری)
@@ -871,30 +1011,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       );
       return store.projects.map((p) => {
         const b = store.budgets.find((x) => x.projectId === p.id);
-        const paid = globalLedger.byProject[p.id]?.confirmedPaidTotal ?? 0;
+        const approvedWork = techMetricsByProject[p.id]?.actualApprovedWorkRial ?? 0;
         const approved = b?.approvedCredit || 0;
         return {
           label: `${p.code} — ${p.title}`,
-          value: paid,
-          display: `${formatAmount(paid)} از ${formatAmount(approved)}`,
-          pct: Math.round((paid / maxVal) * 100),
+          value: approvedWork,
+          display: `${formatAmount(approvedWork)} از ${formatAmount(approved)}`,
+          pct: Math.round((approvedWork / maxVal) * 100),
         };
       });
     }
     if (reportType === 'statements') {
       const statuses = [
-        'ثبت‌شده',
-        'در کنترل',
-        'دارای نقص',
-        'تأیید فنی',
-        'ارجاع مالی',
-        'متوقف',
-        'پرداخت‌شده',
-        'مختومه',
+        'پیش‌نویس',
+        'آماده بررسی و تأیید ناظر',
+        'تأیید نهایی ناظر',
+        'صادرشده',
+        'ارسال‌شده',
       ];
-      const total = Math.max(1, store.progressStatements.length);
+      const total = Math.max(1, allActiveGeneratedStatements.length);
       return statuses.map((st) => {
-        const c = store.progressStatements.filter((item) => item.status === st).length;
+        const c = allActiveGeneratedStatements.filter((item) => item.status === st).length;
         return {
           label: st,
           value: c,
@@ -945,9 +1082,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const inProg = enabled.filter((s) => s.status === 'در حال انجام').length;
     const pending = enabled.filter((s) => s.status === 'انجام‌نشده').length;
     const bud = store.budgets.find((b) => b.projectId === selectedProject.id);
-    const paid = globalLedger.byProject[selectedProject.id]?.confirmedPaidTotal ?? 0;
+    const approvedWork = techMetricsByProject[selectedProject.id]?.actualApprovedWorkRial ?? 0;
     const financialPct =
-      bud && bud.approvedCredit > 0 ? Math.min(100, Math.round((paid / bud.approvedCredit) * 100)) : 0;
+      bud && bud.approvedCredit > 0 ? Math.min(100, Math.round((approvedWork / bud.approvedCredit) * 100)) : 0;
 
     return [
       {
@@ -957,9 +1094,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         pct: selectedProject.physicalProgress,
       },
       {
-        label: 'جذب اعتبار مصوب (پرداخت‌های قطعی)',
+        label: 'جذب اعتبار مصوب (کارکرد تأییدشده فنی)',
         value: financialPct,
-        display: `${toPersianDigits(financialPct)}٪ (${formatRial(paid)})`,
+        display: `${toPersianDigits(financialPct)}٪ (${formatRial(approvedWork)})`,
         pct: financialPct,
       },
       {
@@ -1112,7 +1249,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const cardCounts: Record<ReportType, string> = {
     projects: `${toPersianDigits(store.projects.length)} پروژه`,
     budget: `${toPersianDigits(store.budgets.length)} ردیف`,
-    statements: `${toPersianDigits(store.progressStatements.length)} فقره`,
+    statements: `${toPersianDigits(allActiveGeneratedStatements.length || store.progressStatements.length)} فقره`,
     proposals: `${toPersianDigits(store.proposals.length)} پیشنهاد`,
     actions: `${toPersianDigits(store.actions.length)} اقدام`,
     documents: `${toPersianDigits(store.documents.length)} سند`,
@@ -1634,7 +1771,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       ['includeStages', 'وضعیت و مراحل اجرایی'],
                       ['includeActions', 'اقدامات و پیگیری‌ها'],
                       ['includeBudget', 'بودجه و اعتبارات'],
-                      ['includePayments', 'صورت‌وضعیت‌ها و پرداخت‌ها'],
+                      ['includePayments', 'صورت‌وضعیت‌ها و کارکرد فنی'],
                       ['includeDocuments', 'اسناد و مکاتبات'],
                       ['includeImagesAndAttachments', 'تصویر پروژه و پیوست‌ها'],
                       ['includeSignatures', 'اشخاص و امضاکنندگان'],

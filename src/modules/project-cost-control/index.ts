@@ -1,6 +1,7 @@
 export * from './types';
 export * from './calculations';
 export * from './integratedWorkflow';
+export * from './projectStatementsEngine';
 export * from './storage';
 export * from './exports';
 export { ProjectCostControlModule } from './components/ProjectCostControlModule';
@@ -18,4 +19,6 @@ export {
 } from './components/DossierOverviewAndRelations';
 export { ProjectReportsCenter } from './components/ProjectReportsCenter';
 export { ProjectWorkflowBar } from './components/ProjectWorkflowBar';
+export { ProjectStatementsWorkspace } from './components/ProjectStatementsWorkspace';
+export type { ProjectStatementsWorkspaceProps } from './components/ProjectStatementsWorkspace';
 export type { DossierRegisterId } from './components/DossierOverviewAndRelations';

@@ -137,24 +137,37 @@ export function buildOfficeActivityExportPayload(params: {
 export function buildProjectDossierExportPayload(params: {
   project: Project;
   letterhead: LetterheadConfig;
-  initialContractAmount: number;
-  modifiedContractAmount: number;
-  approvedPayableTotal: number;
-  confirmedPaidTotal: number;
-  confirmedContractorPayableBalance: number;
-  formatProjectAmount: (amount: number) => string;
+  initialContractAmount?: number;
+  modifiedContractAmount?: number;
+  approvedBudgetRial?: number;
+  workOrderCommitmentRial?: number;
+  actualApprovedWorkRial?: number;
+  generatedStatementsTotalRial?: number;
+  remainingBudgetRial?: number;
+  approvedPayableTotal?: number;
+  confirmedPaidTotal?: number;
+  confirmedContractorPayableBalance?: number;
+  formatProjectAmount?: (amount: number) => string;
 }): ExportTablePayload {
   const {
     project,
     letterhead,
-    initialContractAmount,
-    modifiedContractAmount,
+    initialContractAmount = Number(project.contractAmount) || 0,
+    modifiedContractAmount = Number(project.contractAmount) || 0,
+    approvedBudgetRial,
+    workOrderCommitmentRial,
+    actualApprovedWorkRial,
+    generatedStatementsTotalRial,
+    remainingBudgetRial,
     approvedPayableTotal,
-    confirmedPaidTotal,
-    confirmedContractorPayableBalance,
-    formatProjectAmount,
+    formatProjectAmount = formatRial,
   } = params;
 
+  const approvedWork = actualApprovedWorkRial ?? approvedPayableTotal ?? 0;
+  const statementsTotal = generatedStatementsTotalRial ?? approvedPayableTotal ?? 0;
+  const effectiveApprovedBudget = approvedBudgetRial ?? 0;
+  const effectiveRemainingBudget =
+    remainingBudgetRial ?? Math.max(0, effectiveApprovedBudget - approvedWork);
   const enabledStages = project.stages.filter((s) => s.enabled);
 
   return {
@@ -164,7 +177,7 @@ export function buildProjectDossierExportPayload(params: {
     date: todayIsoDate(),
     letterhead: { ...letterhead, showDateAndNumber: true },
     narrativeParagraphs: [
-      `گزارش کامل پرونده فنی و مالی پروژه «${project.title}» با کد ${project.code}، وضعیت «${project.status}» و پیشرفت فیزیکی ${toPersianDigits(project.physicalProgress || 0)}٪.`,
+      `گزارش کامل پرونده فنی و اعتباری پروژه «${project.title}» با کد ${project.code}، وضعیت «${project.status}» و پیشرفت فیزیکی ${toPersianDigits(project.physicalProgress || 0)}٪.`,
     ],
     summaryRows: [
       { label: 'کد پروژه', value: project.code },
@@ -186,12 +199,16 @@ export function buildProjectDossierExportPayload(params: {
         value: `${project.ceoOrderNumber || '—'} (${formatJalaliDate(project.ceoOrderDate)})`,
       },
       {
-        label: 'صورت‌وضعیت تأییدشده / پرداخت قطعی با سند (ریال)',
-        value: `${formatProjectAmount(approvedPayableTotal)} / ${formatProjectAmount(confirmedPaidTotal)}`,
+        label: 'اعتبار مصوب / تعهد دستورکارها (ریال)',
+        value: `${formatProjectAmount(effectiveApprovedBudget)} / ${formatProjectAmount(workOrderCommitmentRial ?? 0)}`,
       },
       {
-        label: 'مانده طلب قطعی پیمانکار (ریال)',
-        value: formatProjectAmount(confirmedContractorPayableBalance),
+        label: 'کارکرد تأییدشده فنی / صورت‌وضعیت‌ها (ریال)',
+        value: `${formatProjectAmount(approvedWork)} / ${formatProjectAmount(statementsTotal)}`,
+      },
+      {
+        label: 'مانده اعتبار پروژه (ریال)',
+        value: formatProjectAmount(effectiveRemainingBudget),
       },
     ],
     headers: ['ردیف', 'مرحله اجرایی', 'وضعیت', 'درصد', 'تاریخ اتمام', 'توضیحات'],

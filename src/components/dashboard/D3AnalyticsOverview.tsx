@@ -19,6 +19,11 @@ import {
 } from '../../types';
 import { calculateGlobalFinancialLedger } from '../../utils/financialLedger';
 import { formatAmount, formatPercent, toPersianDigits } from '../../utils/format';
+import {
+  computeTechnicalOfficeProjectMetrics,
+  createEmptyCostControlLedger,
+  ProjectCostControlLedger,
+} from '../../modules/project-cost-control';
 
 export type ProjectStatusBucketKey = 'active' | 'stopped' | 'completed';
 
@@ -48,7 +53,8 @@ interface D3AnalyticsOverviewProps {
   projects: Project[];
   budgets: ProjectBudget[];
   progressStatements: ProgressStatement[];
-  payments: PaymentRecord[];
+  payments?: PaymentRecord[];
+  ledgersByProject?: Record<string, ProjectCostControlLedger>;
   financialEvents: FinancialEvent[];
   selectedBucket: ProjectStatusBucketKey | null;
   onSelectBucket: (bucket: ProjectStatusBucketKey | null) => void;
@@ -93,7 +99,8 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
   projects,
   budgets,
   progressStatements,
-  payments,
+  payments = [],
+  ledgersByProject = {},
   financialEvents,
   selectedBucket,
   onSelectBucket,
@@ -193,17 +200,31 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
       events: financialEvents,
     });
 
+    let totalApprovedWork = 0;
+    let totalSupervisorReadyStatements = 0;
     const projectItems: UtilizationBarItem[] = projects
       .map((project) => {
         const ledger = globalLedger.byProject[project.id];
         if (!ledger) return null;
+        const budget = budgets.find((b) => b.projectId === project.id);
+        const costLedger = ledgersByProject[project.id] ?? createEmptyCostControlLedger(project.id);
+        const techMetrics = computeTechnicalOfficeProjectMetrics({
+          project,
+          budget,
+          ledger: costLedger,
+        });
+        totalApprovedWork += techMetrics.actualApprovedWorkRial;
+        totalSupervisorReadyStatements +=
+          techMetrics.supervisorApprovedStatementsAmountRial +
+          techMetrics.issuedOrSentStatementsAmountRial;
+
         const baseCredit =
           ledger.fundedCredit > 0
             ? ledger.fundedCredit
             : ledger.allocatedCredit > 0
               ? ledger.allocatedCredit
               : ledger.approvedCredit;
-        const paidAmount = ledger.confirmedPaidTotal;
+        const paidAmount = techMetrics.actualApprovedWorkRial;
         const percent = baseCredit > 0 ? (paidAmount / baseCredit) * 100 : 0;
         const remainingAmount = Math.max(0, baseCredit - paidAmount);
 
@@ -226,7 +247,7 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
       });
 
     const totalBaseCredit = projectItems.reduce((sum, item) => sum + item.baseCredit, 0);
-    const totalPaid = globalLedger.totalConfirmedPaidAmount;
+    const totalPaid = totalApprovedWork;
     const utilizationPct = totalBaseCredit > 0 ? (totalPaid / totalBaseCredit) * 100 : 0;
     const remainingCredit = Math.max(0, totalBaseCredit - totalPaid);
 
@@ -234,8 +255,8 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
       globalLedger.totalApprovedCredit,
       globalLedger.totalAllocatedCredit,
       globalLedger.totalFundedCredit,
-      globalLedger.totalApprovedPayableAmount,
-      globalLedger.totalConfirmedPaidAmount,
+      totalSupervisorReadyStatements,
+      totalApprovedWork,
       1
     );
 
@@ -243,7 +264,8 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
       globalLedger.totalApprovedCredit > 0 ||
       globalLedger.totalAllocatedCredit > 0 ||
       globalLedger.totalFundedCredit > 0 ||
-      globalLedger.totalConfirmedPaidAmount > 0;
+      totalSupervisorReadyStatements > 0 ||
+      totalApprovedWork > 0;
 
     const stageItems: UtilizationBarItem[] = [
       {
@@ -277,21 +299,21 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
         color: '#298C74',
       },
       {
-        id: 'payable',
-        label: 'تأیید قابل پرداخت',
-        fullTitle: 'جمع صورت‌وضعیت‌های تأییدشده قابل پرداخت',
-        percent: hasAnyFinancials ? (globalLedger.totalApprovedPayableAmount / maxPipeline) * 100 : 0,
-        paidAmount: globalLedger.totalApprovedPayableAmount,
+        id: 'supervisor-ready',
+        label: 'تأیید ناظر / آماده صدور',
+        fullTitle: 'جمع صورت‌وضعیت‌های تأیید ناظر، صادرشده و ارسال‌شده',
+        percent: hasAnyFinancials ? (totalSupervisorReadyStatements / maxPipeline) * 100 : 0,
+        paidAmount: totalSupervisorReadyStatements,
         baseCredit: totalBaseCredit || maxPipeline,
-        remainingAmount: Math.max(0, totalBaseCredit - globalLedger.totalApprovedPayableAmount),
+        remainingAmount: Math.max(0, totalBaseCredit - totalSupervisorReadyStatements),
         color: '#C67D24',
       },
       {
-        id: 'paid',
-        label: 'پرداخت قطعی',
-        fullTitle: 'جمع پرداخت‌های قطعی ثبت‌شده',
-        percent: hasAnyFinancials ? (globalLedger.totalConfirmedPaidAmount / maxPipeline) * 100 : 0,
-        paidAmount: globalLedger.totalConfirmedPaidAmount,
+        id: 'approved-work',
+        label: 'کارکرد تأییدشده فنی',
+        fullTitle: 'جمع کارکردهای تأییدشده فنی دفتر فنی',
+        percent: hasAnyFinancials ? (totalApprovedWork / maxPipeline) * 100 : 0,
+        paidAmount: totalApprovedWork,
         baseCredit: totalBaseCredit || maxPipeline,
         remainingAmount: remainingCredit,
         color: '#2E7D32',
@@ -309,7 +331,7 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
       topProjects: projectItems.slice(0, 5),
       stageItems,
     };
-  }, [projects, budgets, progressStatements, payments, financialEvents]);
+  }, [projects, budgets, progressStatements, payments, ledgersByProject, financialEvents]);
 
   // Active display bucket for Donut center readout
   const focusedBucket = useMemo(() => {
@@ -727,7 +749,7 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
     if (budgetMetrics.utilizationPct >= 85) return 'نزدیک به سقف اعتبار';
     if (budgetMetrics.utilizationPct >= 40) return 'روند جذب مطلوب';
     if (budgetMetrics.utilizationPct > 0) return 'در ابتدای جذب اعتبار';
-    return 'بدون پرداخت قطعی';
+    return 'بدون کارکرد تأییدشده';
   }, [budgetMetrics.hasCredit, budgetMetrics.utilizationPct]);
 
   return (
@@ -970,7 +992,7 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
               {/* Clean Tinted Financial Totals Strip (Unboxed, zero nested borders) */}
               <div className="mt-2 grid w-full grid-cols-2 gap-2 rounded-[var(--app-radius-inner)] bg-[#F6F8FB] px-3 py-2 text-[11px]">
                 <div className="min-w-0">
-                  <div className="text-[#5B6573]">پرداخت قطعی</div>
+                  <div className="text-[#5B6573]">کارکرد تأییدشده فنی</div>
                   <div
                     className="mt-0.5 truncate font-bold tabular-nums text-[#24663B]"
                     title={`${formatAmount(budgetMetrics.totalPaid)} ریال`}
@@ -998,7 +1020,7 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
                     اطلاعات بودجه پروژه‌ای برای نمایش ثبت نشده است
                   </p>
                   <p className="text-[11px] text-[#788290]">
-                    پس از ثبت پروژه و درج اعتبار یا پرداخت قطعی، درصد جذب هر پروژه در اینجا ترسیم می‌شود.
+                    پس از ثبت پروژه و درج اعتبار یا کارکرد تأییدشده فنی، درصد جذب هر پروژه در اینجا ترسیم می‌شود.
                   </p>
                   <button
                     type="button"
@@ -1049,7 +1071,7 @@ export const D3AnalyticsOverview: React.FC<D3AnalyticsOverviewProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span>{barMode === 'projects' ? 'پرداخت قطعی:' : 'مبلغ مرحله:'}</span>
+                      <span>{barMode === 'projects' ? 'کارکرد تأییدشده فنی:' : 'مبلغ مرحله:'}</span>
                       <span>{formatAmount(hoveredBar.item.paidAmount)} ریال</span>
                     </div>
                     {barMode === 'projects' && (

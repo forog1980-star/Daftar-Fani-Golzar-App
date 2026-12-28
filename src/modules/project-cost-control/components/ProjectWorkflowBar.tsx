@@ -4,7 +4,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
-  CreditCard,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   Receipt,
@@ -17,7 +17,7 @@ import { DossierRegisterId } from './DossierOverviewAndRelations';
 interface ProjectWorkflowBarProps {
   ledger: ProjectCostControlLedger;
   projectStatements: ProgressStatement[];
-  projectPayments: PaymentRecord[];
+  projectPayments?: PaymentRecord[];
   activeRegister: DossierRegisterId;
   onNavigateRegister: (register: DossierRegisterId) => void;
   compact?: boolean;
@@ -40,7 +40,6 @@ interface WorkflowStepDef {
 export const ProjectWorkflowBar: React.FC<ProjectWorkflowBarProps> = ({
   ledger,
   projectStatements,
-  projectPayments,
   activeRegister,
   onNavigateRegister,
   compact = false,
@@ -54,10 +53,12 @@ export const ProjectWorkflowBar: React.FC<ProjectWorkflowBarProps> = ({
       (d.documents ?? []).filter((doc) => doc.kind === 'فاکتور' || doc.kind === 'سند هزینه').length,
     0
   );
-  const statementsCount = projectStatements.length;
+  const canonicalStatements = (ledger.projectStatements ?? []).filter((s) => s.status !== 'لغوشده');
+  const statementsCount =
+    canonicalStatements.length > 0 ? canonicalStatements.length : projectStatements.length;
   const reviewCount = dossiers.length;
-  const confirmedPaymentsCount = projectPayments.filter(
-    (p) => p.paymentStatus !== 'باطل‌شده' && p.hasValidVoucher !== false && Boolean(String(p.voucherNumber || '').trim())
+  const supervisorApprovedOrIssuedCount = canonicalStatements.filter(
+    (s) => s.status === 'تأیید نهایی ناظر' || s.status === 'صادرشده' || s.status === 'ارسال‌شده'
   ).length;
   const finalizedLedgerCount = dossiers.filter(
     (d) => (d.status === 'نهایی‌شده' || d.status === 'بسته‌شده') && Boolean(d.ledgerTransfer)
@@ -106,11 +107,14 @@ export const ProjectWorkflowBar: React.FC<ProjectWorkflowBarProps> = ({
     },
     {
       code: 'F',
-      label: 'تأییدها و پرداخت',
-      count: confirmedPaymentsCount,
-      countLabel: confirmedPaymentsCount > 0 ? `${toPersianDigits(confirmedPaymentsCount)} پرداخت` : 'ثبت‌نشده',
+      label: 'تأیید ناظر و صدور ص‌وض',
+      count: supervisorApprovedOrIssuedCount,
+      countLabel:
+        supervisorApprovedOrIssuedCount > 0
+          ? `${toPersianDigits(supervisorApprovedOrIssuedCount)} فقره`
+          : 'ثبت‌نشده',
       target: 'minutes',
-      icon: <CreditCard className="h-3.5 w-3.5 shrink-0" />,
+      icon: <FileCheck2 className="h-3.5 w-3.5 shrink-0" />,
     },
     {
       code: 'G',
@@ -128,7 +132,7 @@ export const ProjectWorkflowBar: React.FC<ProjectWorkflowBarProps> = ({
       dir="rtl"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <span className="font-bold text-[#1D3250]">مسیر یکپارچه عملیات و گردش مالی (غیرمسدودکننده)</span>
+        <span className="font-bold text-[#1D3250]">مسیر یکپارچه عملیات دفتر فنی (غیرمسدودکننده)</span>
         <span className="text-[#64707D]">
           روی هر مرحله بزنید تا مستقیماً به همان بخش منتقل شوید
         </span>

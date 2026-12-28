@@ -56,7 +56,10 @@ import {
   syncFinancialsFromTechnicalAndDocs,
   validateReviewDocumentTopicAllocations,
 } from '../calculations';
-import { resolveTopicTitleById } from '../integratedWorkflow';
+import {
+  isAutoSyncedExecutionDossier,
+  resolveTopicTitleById,
+} from '../integratedWorkflow';
 import {
   COMMON_MEASUREMENT_UNITS,
   ProjectCostControlLedger,
@@ -1262,9 +1265,13 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <div className="rounded-xl border border-dashed border-[#D5CFC2] bg-[#FAF8F3] p-8 text-center text-xs text-[#64707D]">
               {workOrders.length === 0
                 ? 'ابتدا حداقل یک دستورکار در بخش «دستورکارها» ثبت کنید.'
-                : 'پرونده‌ای ثبت نشده است. برای شروع دکمه «ثبت پرونده جدید» را بزنید.'}
+                : 'پرونده رسیدگی مستقلی ثبت نشده است. با ثبت کارکرد در هر دستورکار، ردیف دفتر کل خودکار ایجاد می‌شود؛ دکمه «ثبت پرونده جدید» صرفاً برای موارد اختیاری است.'}
             </div>
           ) : (
+            <>
+            <div className="rounded-lg border border-[#CAD6E6] bg-[#F4F7FB] px-3 py-2 text-[11px] text-[#1D3250]">
+              ثبت کارکرد و هزینه از داخل هر دستورکار به‌صورت خودکار در <strong>دفتر کل</strong> درج می‌شود؛ تشکیل دستی پرونده رسیدگی <strong>اختیاری</strong> (صرفاً برای موارد استثنایی یا اصلاحیه کنترل‌شده) است.
+            </div>
             <div className="overflow-x-auto rounded-xl border border-[#E2DDD2]">
               <table className="w-full min-w-[880px] text-right text-xs">
                 <thead className="border-b border-[#E2DDD2] bg-[#F5F2EB] text-[#263448]">
@@ -1283,7 +1290,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   {filteredCases.map((d) => (
                     <tr key={d.id} className="hover:bg-[#FAF8F3]">
                       <td className="px-3 py-2.5 font-bold text-[#1D3250] tabular-nums">
-                        {toPersianDigits(d.caseNumber)}
+                        <div>{toPersianDigits(d.caseNumber)}</div>
+                        {isAutoSyncedExecutionDossier(d) && (
+                          <div className="mt-0.5 text-[10px] font-medium text-[#2D6A4F]">
+                            همگام‌سازی خودکار از کارکرد دستورکار
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 tabular-nums">
                         {toPersianDigits(d.workOrderNumber)}
@@ -1338,6 +1350,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       )}
@@ -1549,7 +1562,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   ذخیره تغییرات
                 </button>
               )}
-              {isLocked && (
+              {isLocked && !isAutoSyncedExecutionDossier(draft) && (
                 <button
                   type="button"
                   onClick={() => setShowAmendmentBox((v) => !v)}
@@ -1677,7 +1690,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                 <div className="space-y-1.5 rounded-lg border border-[#E6C27A] bg-[#FDF6E4] px-3 py-2.5 text-[11px] text-[#7A520D]">
                   <div className="flex items-center gap-1.5 font-bold">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    <span>مغایرت با دفتر مالی اصلی (صورت‌وضعیت‌ها و پرداخت‌ها)</span>
+                    <span>مغایرت با دفتر صورت‌وضعیت‌ها و کنترل فنی</span>
                   </div>
                   <ul className="list-disc space-y-1 pr-5">
                     {discrepancies.map((d) => (
@@ -2370,7 +2383,6 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   { key: 'acceptedWorkAmount', label: 'کارکرد قابل‌قبول (ریال)' },
                   { key: 'submittedStatementAmount', label: 'صورت‌وضعیت ارائه‌شده (ریال)' },
                   { key: 'approvedStatementAmount', label: 'صورت‌وضعیت تأییدشده (ریال)' },
-                  { key: 'confirmedPaidAmount', label: 'پرداخت قطعی با سند (صفر مجاز)' },
                 ] as const
               ).map((field) => (
                 <div key={field.key}>
@@ -2395,7 +2407,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-3 border-t border-[#ECE7DC] pt-3 md:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 border-t border-[#ECE7DC] pt-3 md:grid-cols-3">
               <div>
                 <label className="mb-1 block text-[10.5px] font-medium">تأیید دفتر فنی</label>
                 <select
@@ -2459,29 +2471,6 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                   className="h-8 w-full rounded-lg border border-[#CEC8BA] bg-white px-2 text-xs disabled:bg-[#F5F2EB]"
                 >
                   {REVIEW_APPROVAL_DECISIONS.map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-medium">دستور پرداخت</label>
-                <select
-                  disabled={isLocked}
-                  value={draft.financial.paymentOrderStatus}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      financial: {
-                        ...draft.financial,
-                        paymentOrderStatus: e.target.value as WorkOrderReviewDossier['financial']['paymentOrderStatus'],
-                      },
-                    })
-                  }
-                  className="h-8 w-full rounded-lg border border-[#CEC8BA] bg-white px-2 text-xs disabled:bg-[#F5F2EB]"
-                >
-                  {(['صادرنشده', 'در دست اقدام', 'صادرشده', 'پرداخت‌شده'] as const).map((v) => (
                     <option key={v} value={v}>
                       {v}
                     </option>
@@ -2864,10 +2853,6 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                 className="font-bold text-[#1E4D38]"
               />
             </div>
-            <div className="rounded-lg border border-[#DCD6C8] bg-white p-2.5">
-              <div className="text-[10.5px] text-[#526071]">پرداخت قطعی</div>
-              <RialTomanDisplay amount={ledgerSummary.totalConfirmedPaidAmount} />
-            </div>
           </div>
 
           {ledgerSummary.rows.length === 0 ? (
@@ -2889,7 +2874,6 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                     <th className="px-2.5 py-2.5 font-semibold">اسناد هزینه</th>
                     <th className="px-2.5 py-2.5 font-semibold">صورت‌وضعیت ارائه‌شده</th>
                     <th className="px-2.5 py-2.5 font-semibold">صورت‌وضعیت تأییدشده</th>
-                    <th className="px-2.5 py-2.5 font-semibold">پرداخت قطعی</th>
                     <th className="px-2.5 py-2.5 font-semibold">تاریخ نهایی‌سازی</th>
                   </tr>
                 </thead>
@@ -2908,6 +2892,11 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                           <FileText className="h-3 w-3" />
                           {toPersianDigits(row.caseNumber)}
                         </button>
+                        {isAutoSyncedExecutionDossier({ id: row.dossierId }) && (
+                          <div className="mt-0.5 text-[10px] font-medium text-[#2D6A4F]">
+                            خودکار از دستورکار
+                          </div>
+                        )}
                       </td>
                       <td className="px-2.5 py-2 tabular-nums">
                         {toPersianDigits(row.workOrderNumber)}
@@ -2935,9 +2924,6 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                           amount={row.approvedStatementAmount}
                           className="font-bold text-[#1E4D38]"
                         />
-                      </td>
-                      <td className="px-2.5 py-2">
-                        <RialTomanDisplay amount={row.confirmedPaidAmount} />
                       </td>
                       <td className="px-2.5 py-2 tabular-nums">
                         {formatJalaliDate(row.finalizedDate)}
@@ -2973,9 +2959,6 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                         className="font-bold text-[#1E4D38]"
                       />
                     </td>
-                    <td className="px-2.5 py-2.5">
-                      <RialTomanDisplay amount={ledgerSummary.totalConfirmedPaidAmount} />
-                    </td>
                     <td className="px-2.5 py-2.5">—</td>
                   </tr>
                 </tfoot>
@@ -2989,7 +2972,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       <ConfirmDialog
         open={Boolean(confirmDeleteDocId)}
         title="جدا کردن مدرک از پرونده"
-        message="آیا از حذف این مدرک از پرونده مطمئن هستید؟ (صورت‌وضعیت یا سند پرداخت اصلی در دفتر مالی حذف نمی‌شود.)"
+        message="آیا از حذف این مدرک از پرونده مطمئن هستید؟ (صورت‌وضعیت یا اسناد مالی در دفتر کل حذف نمی‌شود.)"
         confirmLabel="حذف"
         danger
         requireAcknowledge
@@ -3000,7 +2983,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       <ConfirmDialog
         open={Boolean(confirmDeleteDossierId)}
         title="حذف پرونده پیش‌نویس"
-        message="آیا از حذف این پرونده انتقال‌نیافته مطمئن هستید؟ (صورت‌وضعیت‌ها و اسناد پرداخت اصلی پروژه محفوظ می‌مانند.)"
+        message="آیا از حذف این پرونده انتقال‌نیافته مطمئن هستید؟ (صورت‌وضعیت‌ها و اسناد اصلی پروژه محفوظ می‌مانند.)"
         confirmLabel="حذف پرونده"
         danger
         requireAcknowledge

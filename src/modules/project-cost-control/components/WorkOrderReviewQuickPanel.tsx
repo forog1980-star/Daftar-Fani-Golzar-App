@@ -108,7 +108,6 @@ export const WorkOrderReviewQuickPanel: React.FC<WorkOrderReviewQuickPanelProps>
                     <span>
                       تأییدشده: {formatRialFaSigned(d.financial.approvedStatementAmount)}
                     </span>
-                    <span>پرداخت قطعی: {formatRialFaSigned(d.financial.confirmedPaidAmount)}</span>
                   </div>
                 </div>
                 <button

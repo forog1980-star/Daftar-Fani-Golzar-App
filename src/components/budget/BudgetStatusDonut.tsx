@@ -15,6 +15,8 @@ export interface ProjectFinancialRow {
   project: Project;
   budget: ProjectBudget;
   paidAmount: number;
+  actualApprovedWorkRial?: number;
+  statementsTotalRial?: number;
   remainingCredit: number;
   usagePercent: number;
   fundingPercent: number;
@@ -44,7 +46,10 @@ export function computeBudgetScopeMetrics(scopedRows: ProjectFinancialRow[]) {
   const allocated = scopedRows.reduce((s, r) => s + (r.budget.allocatedCredit || 0), 0);
   const funded = scopedRows.reduce((s, r) => s + (r.budget.fundedCredit || 0), 0);
   const committed = scopedRows.reduce((s, r) => s + (r.budget.committedAmount || 0), 0);
-  const spent = scopedRows.reduce((s, r) => s + (r.paidAmount || 0), 0);
+  const spent = scopedRows.reduce(
+    (s, r) => s + (r.actualApprovedWorkRial ?? r.paidAmount ?? 0),
+    0
+  );
   const rawRemaining = scopedRows.reduce((s, r) => s + r.remainingCredit, 0);
   const positiveRemaining = Math.max(0, rawRemaining);
 
@@ -100,15 +105,15 @@ export function buildBudgetReportPayload(
 
   const narrativeParagraphs = [
     selectedProject
-      ? `این گزارش وضعیت بودجه پروژه «${selectedProject.title}» (کد ${selectedProject.code}) را در چهار شاخص اصلی بودجه کل، تخصیص‌یافته، هزینه‌شده و باقیمانده ارائه می‌دهد.`
+      ? `این گزارش وضعیت بودجه پروژه «${selectedProject.title}» (کد ${selectedProject.code}) را در چهار شاخص اصلی بودجه کل، تخصیص‌یافته، کارکرد تأییدشده فنی و باقیمانده اعتبار ارائه می‌دهد.`
       : `این گزارش وضعیت جامع بودجه ${toPersianDigits(scopedRows.length)} پرونده پروژه دفتر فنی اداره گلزار شهدا را بر مبنای داده‌های واقعی ثبت‌شده ارائه می‌دهد.`,
     `بودجه کل مصوب برابر با ${formatRial(metrics.totalBudget)} و مبلغ تخصیص‌یافته معادل ${formatRial(metrics.allocated)} (${toPersianDigits(metrics.allocationPct)} درصد بودجه کل) است.`,
-    `تا تاریخ تهیه گزارش، مبلغ هزینه‌شده (پرداخت‌شده) معادل ${formatRial(metrics.spent)} (${toPersianDigits(metrics.usagePct)} درصد اعتبار مبنا) بوده و وضعیت نهایی دارای ${statusDesc} است.`,
+    `تا تاریخ تهیه گزارش، جمع کارکرد تأییدشده فنی معادل ${formatRial(metrics.spent)} (${toPersianDigits(metrics.usagePct)} درصد اعتبار مبنا) بوده و وضعیت اعتبار دارای ${statusDesc} است.`,
   ];
 
   const donutChartData: ExportDonutChartData = {
-    title: 'نمودار دوناتی وضعیت بودجه (تخصیص‌یافته، هزینه‌شده و باقیمانده — مبالغ به ریال)',
-    centerLabel: 'درصد هزینه‌شده',
+    title: 'نمودار دوناتی وضعیت بودجه (تخصیص‌یافته، کارکرد تأییدشده فنی و باقیمانده — مبالغ به ریال)',
+    centerLabel: 'درصد کارکرد تأییدشده',
     centerValue: `${toPersianDigits(metrics.usagePct)}٪`,
     segments: [
       {
@@ -119,14 +124,14 @@ export function buildBudgetReportPayload(
         color: '#E6CA80',
       },
       {
-        label: 'هزینه‌شده',
+        label: 'کارکرد تأییدشده فنی',
         value: metrics.spent,
         formattedValue: formatAmount(metrics.spent),
         percentText: `${toPersianDigits(metrics.usagePct)}٪`,
         color: '#6E9E89',
       },
       {
-        label: 'باقیمانده',
+        label: 'باقیمانده اعتبار',
         value: metrics.positiveRemaining,
         formattedValue: formatAmount(metrics.rawRemaining),
         percentText: `${toPersianDigits(metrics.remainingPct)}٪`,
@@ -148,25 +153,25 @@ export function buildBudgetReportPayload(
     summaryRows: [
       { label: 'بودجه کل (ریال)', value: formatAmount(metrics.totalBudget) },
       { label: 'تخصیص‌یافته (ریال)', value: formatAmount(metrics.allocated) },
-      { label: 'هزینه‌شده (ریال)', value: formatAmount(metrics.spent) },
-      { label: 'باقیمانده (ریال)', value: formatAmount(metrics.rawRemaining) },
-      { label: 'درصد هزینه‌شده', value: `${toPersianDigits(metrics.usagePct)} درصد` },
+      { label: 'کارکرد تأییدشده فنی (ریال)', value: formatAmount(metrics.spent) },
+      { label: 'باقیمانده اعتبار (ریال)', value: formatAmount(metrics.rawRemaining) },
+      { label: 'درصد جذب از کارکرد فنی', value: `${toPersianDigits(metrics.usagePct)} درصد` },
     ],
     headers: [
       'کد پروژه',
       'عنوان پروژه',
       'بودجه کل (ریال)',
       'تخصیص‌یافته (ریال)',
-      'هزینه‌شده (ریال)',
-      'باقیمانده (ریال)',
-      'درصد هزینه‌شده',
+      'کارکرد تأییدشده فنی (ریال)',
+      'باقیمانده اعتبار (ریال)',
+      'درصد مصرف',
     ],
     rows: scopedRows.map((r) => [
       r.project.code,
       r.project.title,
       formatAmount(r.budget.approvedCredit),
       formatAmount(r.budget.allocatedCredit || r.budget.fundedCredit),
-      formatAmount(r.paidAmount),
+      formatAmount(r.actualApprovedWorkRial ?? r.paidAmount),
       formatAmount(r.remainingCredit),
       `${toPersianDigits(r.usagePercent.toFixed(1))}٪`,
     ]),
@@ -238,11 +243,11 @@ export const BudgetStatusDonut: React.FC<BudgetStatusDonutProps> = ({
       },
       {
         key: 'spent',
-        label: 'هزینه‌شده',
-        shortLabel: 'هزینه‌شده',
+        label: 'کارکرد تأییدشده فنی',
+        shortLabel: 'کارکرد فنی',
         value: metrics.spent,
         color: '#2D6A4F',
-        explanation: 'جمع مبالغ پرداخت‌شده و هزینه‌شده ثبت‌شده در سوابق مالی',
+        explanation: 'جمع کارکردهای تأییدشده فنی ثبت‌شده در دستورکارها و مراحل اجرای پروژه',
       },
       {
         key: 'remaining',
@@ -252,8 +257,8 @@ export const BudgetStatusDonut: React.FC<BudgetStatusDonutProps> = ({
         color: '#243B5A',
         explanation:
           metrics.rawRemaining < 0
-            ? 'اعتبار پروژه دارای کسری نسبت به هزینه‌های انجام‌شده است'
-            : 'مانده اعتبار قابل مصرف پس از کسر هزینه‌های ثبت‌شده',
+            ? 'اعتبار پروژه دارای کسری نسبت به کارکردهای تأییدشده فنی است'
+            : 'مانده اعتبار قابل استفاده پس از کسر کارکردهای تأییدشده فنی',
       },
     ],
     [metrics]
@@ -313,7 +318,7 @@ export const BudgetStatusDonut: React.FC<BudgetStatusDonutProps> = ({
     },
     {
       id: 'spent',
-      label: 'هزینه‌شده',
+      label: 'کارکرد تأییدشده فنی',
       value: formatAmount(metrics.spent),
       badge: `${toPersianDigits(metrics.usagePct)}٪`,
       dotColor: '#2D6A4F',
@@ -545,7 +550,7 @@ export const BudgetStatusDonut: React.FC<BudgetStatusDonutProps> = ({
                 </>
               ) : (
                 <>
-                  <span className="text-[11px] text-[#788290]">هزینه‌شده</span>
+                  <span className="text-[11px] text-[#788290]">کارکرد فنی</span>
                   <span className="mt-0.5 text-xl font-bold tabular-nums text-[#1D3250]">
                     {toPersianDigits(metrics.usagePct)}٪
                   </span>

@@ -6,12 +6,13 @@ import {
   ProjectBudget,
 } from '../../types';
 import { calculateProjectFinancialLedger } from '../../utils/financialLedger';
-import { generateId } from '../../utils/format';
+import { generateId, toPersianDigits } from '../../utils/format';
 import {
   calculateExecutionReportAmount,
   calculateWorkOrderRowTotal,
   computeReviewDossierExpenseDocsTotal,
   getEffectiveWorkOrderItemIds,
+  getEffectiveWorkOrderStageIds,
   getEffectiveWorkOrderStatus,
 } from './calculations';
 import {
@@ -23,9 +24,12 @@ import {
   CostControlWorkOrder,
   ExecutionStageExpenseDoc,
   ProjectCostControlLedger,
+  ReviewDossierDocument,
+  ReviewDossierHistoryEntry,
   SupervisorStatementApproval,
   SupervisorStatementApprovalStatus,
   WorkOrderExecutionReport,
+  WorkOrderReviewDossier,
 } from './types';
 
 export const SUPERVISOR_PENDING_WARNING =
@@ -307,10 +311,14 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     let hasRateVariance = false;
     let hasAnyRealExecutionReport = false;
 
+    const seenStageExpenseDocIds = new Set<string>();
     const stages: ComputedIntegratedWorkOrderStage[] = woReports.map((r) => {
       const qty = safeNum(r.quantity);
       const rate = safeNum(r.unitCost);
       const amt = calculateExecutionReportAmount(qty, rate);
+      for (const ed of r.expenseDocs ?? []) {
+        if (ed && ed.id) seenStageExpenseDocIds.add(ed.id);
+      }
       const expAmt = sumStageExpenseDocs(r.expenseDocs);
       const baseRate =
         r.workOrderInitialUnitCost !== undefined
@@ -366,7 +374,7 @@ export function computeIntegratedProjectWorkflowSummary(params: {
       };
     });
 
-    // Include expense docs from review dossiers for this WO (deduplicated separately — never merged into execution qty!)
+    // Include expense docs from review dossiers for this WO (deduplicated separately — never double-counts stage expense docs!)
     const woDossiers = projectDossiers.filter((d) => d.workOrderId === wo.id);
     let dossierExpenseDocsTotal = 0;
     let reviewedQuantityFromDossiers = 0;
@@ -375,7 +383,7 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     let woStatementApproved = 0;
     let woConfirmedPaid = 0;
 
-    const seenDossierDocIds = new Set<string>();
+    const seenDossierDocIds = new Set<string>(seenStageExpenseDocIds);
     const seenDossierIds = new Set<string>();
     for (const d of woDossiers) {
       if (!d.id || seenDossierIds.has(d.id)) continue;
@@ -597,3 +605,333 @@ export function revokeSupervisorStatementApproval(params: {
     },
   };
 }
+
+export const AUTO_EXECUTION_DOSSIER_PREFIX = 'rdos_auto_';
+
+export function isAutoSyncedExecutionDossier(
+  dossier: Pick<WorkOrderReviewDossier, 'id'> | null | undefined
+): boolean {
+  return Boolean(dossier?.id && dossier.id.startsWith(AUTO_EXECUTION_DOSSIER_PREFIX));
+}
+
+function mapStageExpenseKindToDossierKind(
+  kind: ExecutionStageExpenseDoc['kind']
+): ReviewDossierDocument['kind'] {
+  switch (kind) {
+    case 'فاکتور':
+      return 'فاکتور';
+    default:
+      return 'سند هزینه';
+  }
+}
+
+/**
+ * Automatically and idempotently synchronizes technical-approved execution stages
+ * (`WorkOrderExecutionReport` with `status === 'تأیید فنی'`) into the Work Order's
+ * General Ledger review record (`rdos_auto_<workOrderId>`).
+ *
+ * Strict Invariants:
+ * 1. NEVER creates, modifies, or deletes any legacy/manual dossier (e.g. `RD-TF-2026-21-001` or `_r1`).
+ * 2. NEVER double-counts execution reports already covered by a finalized/closed manual dossier.
+ * 3. NEVER auto-creates any `ProgressStatement` or `PaymentRecord` (submitted/approved/paid stay 0).
+ * 4. Supervisor Final Approval (`supervisorApprovals` & `supervisorApproval`) remains completely independent.
+ * 5. Removing or returning/rejecting all approved stages cleanly removes only `rdos_auto_<workOrderId>`.
+ */
+export function syncExecutionReportsToReviewDossier(params: {
+  ledger: ProjectCostControlLedger;
+  workOrder: CostControlWorkOrder;
+  projectTitle?: string;
+  items?: CostControlItem[];
+  nowIso?: string;
+}): ProjectCostControlLedger {
+  const { ledger, workOrder } = params;
+  const now = params.nowIso || new Date().toISOString();
+  const autoDossierId = `${AUTO_EXECUTION_DOSSIER_PREFIX}${workOrder.id}`;
+  const currentDossiers = ledger.reviewDossiers ?? [];
+  const existingAuto = currentDossiers.find((d) => d && d.id === autoDossierId);
+
+  const manualDossiers = currentDossiers.filter(
+    (d) =>
+      d &&
+      d.id !== autoDossierId &&
+      d.projectId === workOrder.projectId &&
+      d.workOrderId === workOrder.id
+  );
+
+  // Protect legacy / manually finalized dossiers: skip execution reports already linked in them
+  const coveredReportIds = new Set<string>();
+  for (const d of manualDossiers) {
+    if ((d.status === 'نهایی‌شده' || d.status === 'بسته‌شده') && d.ledgerTransfer) {
+      for (const rid of d.linkedExecutionReportIds ?? []) {
+        if (rid) coveredReportIds.add(rid);
+      }
+      for (const doc of d.documents ?? []) {
+        if (doc?.sourceRefType === 'execution-report' && doc.sourceRefId) {
+          coveredReportIds.add(doc.sourceRefId);
+        }
+      }
+    }
+  }
+
+  const seenReportIds = new Set<string>();
+  const approvedReports = (ledger.executionReports ?? [])
+    .filter((r) => {
+      if (!r || !r.id || seenReportIds.has(r.id)) return false;
+      if (r.projectId !== workOrder.projectId || r.workOrderId !== workOrder.id) return false;
+      if (r.status !== 'تأیید فنی') return false;
+      if (coveredReportIds.has(r.id)) return false;
+      seenReportIds.add(r.id);
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      const cmp = (a.reportDate || '').localeCompare(b.reportDate || '');
+      return cmp !== 0 ? cmp : (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+
+  if (approvedReports.length === 0) {
+    if (!existingAuto) return ledger;
+    return {
+      ...ledger,
+      reviewDossiers: currentDossiers.filter((d) => d.id !== autoDossierId),
+      updatedAt: now,
+    };
+  }
+
+  const itemsList = params.items ?? ledger.items ?? [];
+  const resolvedTopic = resolveTopicTitleById({
+    workOrder,
+    items: itemsList,
+  });
+  const effectiveItemIds = getEffectiveWorkOrderItemIds(workOrder);
+  const effectiveStageIds = getEffectiveWorkOrderStageIds(workOrder);
+
+  let totalQty = 0;
+  let totalAmount = 0;
+  let totalExpenseDocsAmount = 0;
+  const seenExpenseDocIds = new Set<string>();
+  const seenAttachmentIds = new Set<string>(workOrder.linkedAttachmentIds ?? []);
+  const seenStageIds = new Set<string>(effectiveStageIds);
+  const documents: ReviewDossierDocument[] = [];
+  const startDates: string[] = [];
+  const endDates: string[] = [];
+
+  for (const rep of approvedReports) {
+    const qty = safeNum(rep.quantity);
+    const rate = safeNum(rep.unitCost);
+    const amt = calculateExecutionReportAmount(qty, rate);
+    totalQty += qty;
+    totalAmount += amt;
+
+    if (rep.periodStart) startDates.push(rep.periodStart);
+    else if (rep.reportDate) startDates.push(rep.reportDate);
+    if (rep.periodEnd) endDates.push(rep.periodEnd);
+    else if (rep.reportDate) endDates.push(rep.reportDate);
+
+    for (const sid of rep.linkedStageIds ?? []) {
+      if (sid) seenStageIds.add(sid);
+    }
+
+    const hasReal = rep.hasRealExecutionReport !== false;
+    documents.push({
+      id: `rdoc_exec_${rep.id}`,
+      kind: 'گزارش انجام کار',
+      title: rep.periodLabel ? `${rep.reportNumber} (${rep.periodLabel})` : rep.reportNumber,
+      documentNumber: rep.reportNumber,
+      documentDate: rep.reportDate || now.slice(0, 10),
+      executionDate: rep.reportDate || undefined,
+      quantity: qty,
+      unitPrice: rate,
+      unit: rep.unit || workOrder.unit || 'عدد',
+      amount: amt,
+      description: rep.description || undefined,
+      sourceRefType: hasReal ? 'execution-report' : 'manual',
+      sourceRefId: hasReal ? rep.id : undefined,
+      addedBy: rep.recordedBy || rep.recorderName || workOrder.responsibleName || 'دفتر فنی',
+      addedAt: rep.createdAt || now,
+    });
+
+    for (const ed of rep.expenseDocs ?? []) {
+      if (!ed || !ed.id || seenExpenseDocIds.has(ed.id)) continue;
+      seenExpenseDocIds.add(ed.id);
+      const edAmt = Math.max(0, safeNum(ed.amount));
+      totalExpenseDocsAmount += edAmt;
+      documents.push({
+        id: ed.id,
+        kind: mapStageExpenseKindToDossierKind(ed.kind),
+        title: ed.title,
+        documentNumber: ed.documentNumber || undefined,
+        documentDate: ed.documentDate || rep.reportDate || now.slice(0, 10),
+        executionDate: rep.reportDate || undefined,
+        amount: edAmt,
+        description: `سند هزینه ثبت‌شده در مرحله ${rep.reportNumber}`,
+        sourceRefType: 'manual',
+        addedBy: rep.recordedBy || rep.recorderName || 'دفتر فنی',
+        addedAt: ed.addedAt || rep.createdAt || now,
+      });
+    }
+
+    for (const attId of rep.linkedAttachmentIds ?? []) {
+      if (!attId || seenAttachmentIds.has(attId)) continue;
+      seenAttachmentIds.add(attId);
+      documents.push({
+        id: `rdoc_att_${attId}`,
+        kind: 'پیوست',
+        title: `پیوست مرحله ${rep.reportNumber}`,
+        documentDate: rep.reportDate || now.slice(0, 10),
+        executionDate: rep.reportDate || undefined,
+        sourceRefType: 'app-attachment',
+        sourceRefId: attId,
+        addedBy: rep.recordedBy || rep.recorderName || 'دفتر فنی',
+        addedAt: rep.createdAt || now,
+      });
+    }
+  }
+
+  startDates.sort();
+  endDates.sort();
+  const periodStart = startDates[0] || undefined;
+  const periodEnd = endDates[endDates.length - 1] || undefined;
+
+  const lastRep = approvedReports[approvedReports.length - 1];
+  const unitLabel = lastRep.unit || workOrder.unit || 'عدد';
+  const distinctRates = new Set(approvedReports.map((r) => safeNum(r.unitCost)));
+  const effectiveUnitRate =
+    distinctRates.size === 1
+      ? safeNum(lastRep.unitCost)
+      : totalQty > 0
+        ? totalAmount / totalQty
+        : safeNum(workOrder.unitCost);
+
+  const periodLabel =
+    approvedReports.length === 1
+      ? lastRep.periodLabel || `مرحله ${lastRep.reportNumber}`
+      : `${toPersianDigits(approvedReports.length)} مرحله تأیید فنی`;
+
+  const revision = existingAuto?.revision ?? 1;
+  const transferId = `ledger_tx_${autoDossierId}_r${revision}`;
+  const responsibleName =
+    lastRep.recordedBy ||
+    lastRep.recorderName ||
+    workOrder.responsibleName ||
+    existingAuto?.responsibleName ||
+    'دفتر فنی';
+  const contractorName =
+    lastRep.executorName || workOrder.executorName || existingAuto?.contractorName || '—';
+  const woNum = workOrder.letterNumber || workOrder.internalNumber || workOrder.id;
+  const caseNumber =
+    existingAuto?.caseNumber ||
+    `AUTO-${workOrder.internalNumber || workOrder.letterNumber || workOrder.id.slice(-6)}`;
+
+  const syncHistoryEntry: ReviewDossierHistoryEntry = {
+    id: existingAuto?.history?.[0]?.id || `rd_hist_auto_${workOrder.id}`,
+    timestamp: now,
+    actor: responsibleName,
+    action: 'همگام‌سازی خودکار کارکرد و هزینه دستورکار',
+    toStage: 7,
+    toStatus: 'نهایی‌شده',
+    summary: `${toPersianDigits(approvedReports.length)} مرحله تأیید فنی (${toPersianDigits(totalQty)} ${unitLabel} · ${toPersianDigits(totalAmount)} ریال) بدون نیاز به ورود مجدد در دفتر کل ثبت شد.`,
+  };
+
+  const priorNonAutoHistory = (existingAuto?.history ?? []).filter(
+    (h) => h.id !== syncHistoryEntry.id
+  );
+
+  const syncedDossier: WorkOrderReviewDossier = {
+    id: autoDossierId,
+    caseNumber,
+    projectId: workOrder.projectId,
+    projectTitle: params.projectTitle || existingAuto?.projectTitle || '',
+    workOrderId: workOrder.id,
+    workOrderNumber: woNum,
+    itemId: resolvedTopic.topicId || effectiveItemIds[0],
+    linkedItemIds: effectiveItemIds,
+    linkedStageIds: Array.from(seenStageIds),
+    topicTitle: resolvedTopic.topicTitle,
+    contractOrAmendmentRef: workOrder.linkedAmendmentId || existingAuto?.contractOrAmendmentRef,
+    contractorName,
+    responsibleName,
+    createdDate: existingAuto?.createdDate || approvedReports[0].reportDate || now.slice(0, 10),
+    periodStart,
+    periodEnd,
+    periodLabel,
+    description:
+      workOrder.title ||
+      workOrder.occasion ||
+      `کارکرد تجمعی خودکار دستورکار ${woNum}`,
+    currentStage: 7,
+    status: 'نهایی‌شده',
+    revision,
+    isAmendmentOpen: false,
+    documents,
+    linkedDocumentIds: [...(workOrder.linkedDocumentIds ?? [])],
+    linkedStatementIds: [],
+    linkedExecutionReportIds: approvedReports.map((r) => r.id),
+    technical: {
+      unit: unitLabel,
+      reportedQuantity: totalQty,
+      reviewedQuantity: totalQty,
+      acceptedQuantity: totalQty,
+      rejectedQuantity: 0,
+      unitRate: effectiveUnitRate,
+      computedReportedAmount: totalAmount,
+      computedReviewedAmount: totalAmount,
+      computedAcceptedAmount: totalAmount,
+      computedRejectedAmount: 0,
+      technicalOpinion: `تأیید فنی اولیه برای ${toPersianDigits(approvedReports.length)} مرحله اجرا در دستورکار ${woNum}`,
+    },
+    financial: {
+      expenseDocsAmount: totalExpenseDocsAmount,
+      reportedWorkAmount: totalAmount,
+      reviewedWorkAmount: totalAmount,
+      acceptedWorkAmount: totalAmount,
+      submittedStatementAmount: 0,
+      approvedStatementAmount: 0,
+      confirmedPaidAmount: 0,
+      paymentOrderStatus: 'صادرنشده',
+      technicalOfficeApproval: 'تأیید‌شده',
+      supervisorApproval: existingAuto?.financial.supervisorApproval || 'در انتظار',
+      financeApproval: existingAuto?.financial.financeApproval || 'در انتظار',
+    },
+    finalCheck: {
+      documentsComplete: true,
+      quantitiesAndAmountsReconciled: true,
+      discrepanciesResolved: true,
+      discrepancyNotes: '',
+      financialReferralStatus: 'ارجاع‌نشده',
+      finalTechnicalNote: 'همگام‌سازی خودکار از مراحل اجرای دستورکار بدون ایجاد پرداخت خودکار',
+    },
+    ledgerTransfer: {
+      transferId,
+      revision,
+      transferredAt: existingAuto?.ledgerTransfer?.transferredAt || now,
+      transferredBy: responsibleName,
+      reviewedQuantity: totalQty,
+      acceptedQuantity: totalQty,
+      rejectedQuantity: 0,
+      unit: unitLabel,
+      expenseDocsAmount: totalExpenseDocsAmount,
+      reportedWorkAmount: totalAmount,
+      reviewedWorkAmount: totalAmount,
+      acceptedWorkAmount: totalAmount,
+      submittedStatementAmount: 0,
+      approvedStatementAmount: 0,
+      confirmedPaidAmount: 0,
+    },
+    previousTransfers: existingAuto?.previousTransfers,
+    history: [syncHistoryEntry, ...priorNonAutoHistory].slice(0, 30),
+    createdAt: existingAuto?.createdAt || now,
+    updatedAt: now,
+  };
+
+  const nextDossiers = existingAuto
+    ? currentDossiers.map((d) => (d.id === autoDossierId ? syncedDossier : d))
+    : [syncedDossier, ...currentDossiers];
+
+  return {
+    ...ledger,
+    reviewDossiers: nextDossiers,
+    updatedAt: now,
+  };
+}
+

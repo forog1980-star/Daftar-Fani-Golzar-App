@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -44,6 +44,11 @@ import {
   UnifiedReportExportMenu,
 } from '../common/UnifiedReportExportMenu';
 import { CollapsibleSection } from '../common/CollapsibleSection';
+import {
+  COST_CONTROL_UPDATED_EVENT,
+  loadAllProjectCostControlLedgers,
+  ProjectCostControlLedger,
+} from '../../modules/project-cost-control';
 
 interface OfficeActivityReportPanelProps {
   store: AppStore;
@@ -72,6 +77,38 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
   const [showPreview, setShowPreview] = useState(false);
   const [busy, setBusy] = useState<'print' | 'pdf' | 'word' | 'excel' | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [ledgersByProject, setLedgersByProject] = useState<
+    Record<string, ProjectCostControlLedger>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    const loadLedgers = () => {
+      void loadAllProjectCostControlLedgers().then((map) => {
+        if (!active) return;
+        setLedgersByProject(map);
+      });
+    };
+    loadLedgers();
+    const handler = () => loadLedgers();
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    return () => {
+      active = false;
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    };
+  }, []);
+
+  const allGeneratedStatements = useMemo(
+    () =>
+      Object.values(ledgersByProject).flatMap((l) => l.projectStatements ?? []),
+    [ledgersByProject]
+  );
+
+  const allExecutionReports = useMemo(
+    () =>
+      Object.values(ledgersByProject).flatMap((l) => l.executionReports ?? []),
+    [ledgersByProject]
+  );
 
   const reportData = useMemo(
     () =>
@@ -82,7 +119,8 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
         documents: store.documents,
         actions: store.actions,
         statements: store.progressStatements,
-        payments: store.payments,
+        projectStatements: allGeneratedStatements,
+        executionReports: allExecutionReports,
         activities: store.activities,
       }),
     [
@@ -92,7 +130,8 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
       store.documents,
       store.actions,
       store.progressStatements,
-      store.payments,
+      allGeneratedStatements,
+      allExecutionReports,
       store.activities,
     ]
   );
@@ -501,8 +540,13 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
             <span className="text-xs font-medium text-[#5B6573]">پروژه</span>
           </div>
           <div className="mt-1 text-[11px] text-[#5B6573] tabular-nums">
-            صورت‌وضعیت/پرداخت بازه:{' '}
-            {toPersianDigits(reportData.statementsInPeriod.length + reportData.paymentsInPeriod.length)} مورد
+            صورت‌وضعیت/کارکرد بازه:{' '}
+            {toPersianDigits(
+              reportData.generatedStatementsInPeriod.length +
+                reportData.approvedExecutionReportsInPeriod.length +
+                reportData.statementsInPeriod.length
+            )}{' '}
+            مورد
           </div>
         </div>
       </section>
@@ -535,7 +579,7 @@ export const OfficeActivityReportPanel: React.FC<OfficeActivityReportPanelProps>
                 <span className="h-2.5 w-2.5 rounded-sm bg-[#2D6A4F]" /> اقدامات و پیگیری‌ها
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded-sm bg-[#B38834]" /> مالی / سایر
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#B38834]" /> فنی / سایر
               </span>
             </div>
           </div>

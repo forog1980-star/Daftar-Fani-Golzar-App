@@ -93,7 +93,7 @@ interface ProjectControlHubProps {
   project: Project;
   allProjects: Project[];
   budget?: ProjectBudget;
-  payments: PaymentRecord[];
+  payments?: PaymentRecord[];
   statements: ProgressStatement[];
   financialEvents: FinancialEvent[];
   projectActions: ActionItem[];
@@ -135,7 +135,7 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
   project,
   allProjects,
   budget,
-  payments,
+  payments = [],
   statements,
   financialEvents,
   projectActions,
@@ -896,11 +896,11 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
             </div>
           </div>
 
-          {/* 9 Strictly Separated Financial Indicators */}
+          {/* 8 Strictly Separated Technical & Budget Indicators */}
           <div className="rounded-xl border border-[#D7D2C6] bg-white p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-[#1D3250]">
-                ۹ شاخص تفکیک‌شده مالی و اعتبارات پروژه (بدون اختلاط یا دوباره‌شماری)
+                ۸ شاخص تفکیک‌شده اعتباری و فنی پروژه (بدون اختلاط یا دوباره‌شماری)
               </h4>
               <span className="text-[10.5px] text-[#788290]">مبالغ به ریال</span>
             </div>
@@ -913,9 +913,8 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
                 { label: '۵. هزینه واقعی دستورکار', value: financial.workOrderActualCost, tone: 'bg-[#FAF8F3] border-[#E2DDD2]' },
                 { label: '۶. صورت‌وضعیت ارائه‌شده', value: financial.submittedStatementsAmount, tone: 'bg-[#FDF8EC] border-[#E6D3A7]' },
                 { label: '۷. صورت‌وضعیت تأییدشده', value: financial.approvedStatementsAmount, tone: 'bg-[#EEF6F1] border-[#B6D1C2]' },
-                { label: '۸. پرداخت‌شده قطعی', value: financial.confirmedPaidAmount, tone: 'bg-[#EEF6F1] border-[#B6D1C2]' },
                 {
-                  label: '۹. مانده قابل استفاده',
+                  label: '۸. مانده قابل استفاده',
                   value: financial.usableRemainingCredit,
                   tone:
                     financial.usableRemainingCredit < 0

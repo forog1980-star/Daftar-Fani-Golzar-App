@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -36,6 +36,11 @@ import { CollapsibleSection } from '../common/CollapsibleSection';
 import { SectionReportExportBar } from '../layout/SectionReportExportBar';
 import { buildDashboardExportPayload } from '../../utils/unifiedExportPayloads';
 import { resolveSmartDashboardActionTarget } from '../../utils/smartNavigationMemory';
+import {
+  COST_CONTROL_UPDATED_EVENT,
+  loadAllProjectCostControlLedgers,
+  ProjectCostControlLedger,
+} from '../../modules/project-cost-control';
 
 interface DashboardViewProps {
   store: AppStore;
@@ -69,7 +74,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     projects,
     budgets,
     progressStatements,
-    payments,
     financialEvents,
     actions,
     activities,
@@ -80,6 +84,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [bucketFilter, setBucketFilter] = useState<ProjectStatusBucketKey | null>(null);
   const [statsPanelOpen, setStatsPanelOpen] = useState(false);
   const [showAllActivities, setShowAllActivities] = useState(false);
+  const [ledgersByProject, setLedgersByProject] = useState<
+    Record<string, ProjectCostControlLedger>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    const loadLedgers = () => {
+      void loadAllProjectCostControlLedgers().then((map) => {
+        if (!active) return;
+        setLedgersByProject(map);
+      });
+    };
+    loadLedgers();
+    const handler = () => loadLedgers();
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    return () => {
+      active = false;
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    };
+  }, []);
 
   const activeProjects = projects.filter(
     (p) => p.status !== 'تکمیل‌شده' && p.status !== 'متوقف'
@@ -257,7 +281,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         projects={projects}
         budgets={budgets}
         progressStatements={progressStatements}
-        payments={payments}
+        ledgersByProject={ledgersByProject}
         financialEvents={financialEvents}
         selectedBucket={bucketFilter}
         onSelectBucket={handleSelectBucket}

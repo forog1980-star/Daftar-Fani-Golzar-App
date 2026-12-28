@@ -15,7 +15,6 @@ import {
   MapPin,
   Paperclip,
   Plus,
-  RotateCcw,
   Search,
   Table2,
   Trash2,
@@ -25,7 +24,6 @@ import {
   BudgetProposal,
   DiscrepancyComparison,
   OverrideAuditEntry,
-  PaymentRecord,
   Project,
   ProjectBudget,
   ProposalImageItem,
@@ -40,8 +38,6 @@ import {
   formatGroupedNumericString,
   formatJalaliDate,
   formatRial,
-  generateId,
-  todayIsoDate,
   toPersianDigits,
 } from '../../utils/format';
 import { FloatingWindow } from '../layout/FloatingWindow';
@@ -62,11 +58,14 @@ import { JalaliDateInput } from '../common/JalaliDateInput';
 import { MoneyInput } from '../common/FormattedNumberInput';
 import { DiscrepancyComparisonPanel } from '../common/DiscrepancyComparisonPanel';
 import { summarizeProjectStatements } from '../../utils/statementCalculations';
+import { calculateProjectFinancialLedger } from '../../utils/financialLedger';
 import {
-  calculateProjectFinancialLedger,
-  checkPaymentOverpayment,
-  isPaymentConfirmedValid,
-} from '../../utils/financialLedger';
+  computeTechnicalOfficeProjectMetrics,
+  COST_CONTROL_UPDATED_EVENT,
+  createEmptyCostControlLedger,
+  loadAllProjectCostControlLedgers,
+  ProjectCostControlLedger,
+} from '../../modules/project-cost-control';
 import { dataUrlToBlob, saveBinaryFile } from '../../utils/platformBridge';
 import { JALALI_MONTH_NAMES, todayJalaliParts } from '../../utils/jalali';
 import { OrgBudgetProposalFormView } from './OrgBudgetProposalFormView';
@@ -102,20 +101,40 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
   onOpenProject,
   onOpenHelp,
 }) => {
-  const [subTab, setSubTab] = useState<BudgetSubTab>(activeTab ?? 'credits');
-  const [creditsSubView, setCreditsSubView] = useState<'credits' | 'payments'>(() =>
-    activeTab === 'payments' ? 'payments' : 'credits'
-  );
+  const normalizeTab = (tab?: BudgetSubTab): BudgetSubTab =>
+    tab === 'payments' ? 'credits' : (tab ?? 'credits');
+
+  const [subTab, setSubTab] = useState<BudgetSubTab>(() => normalizeTab(activeTab));
   const [creditsWindowOpen, setCreditsWindowOpen] = useState<boolean>(
-    () => activeTab === 'payments'
+    () => activeTab === 'payments' || activeTab === 'credits' || !activeTab
   );
   const [proposalsWindowOpen, setProposalsWindowOpen] = useState<boolean>(
     () => activeTab === 'proposals'
   );
+  const [ledgersByProject, setLedgersByProject] = useState<
+    Record<string, ProjectCostControlLedger>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    const loadLedgers = () => {
+      void loadAllProjectCostControlLedgers().then((map) => {
+        if (!active) return;
+        setLedgersByProject(map);
+      });
+    };
+    loadLedgers();
+    const handler = () => loadLedgers();
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    return () => {
+      active = false;
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, handler);
+    };
+  }, []);
 
   const creditsSectionRef = useRef<HTMLElement | null>(null);
   const proposalsSectionRef = useRef<HTMLElement | null>(null);
-  const prevSubTabRef = useRef<BudgetSubTab>(activeTab ?? 'credits');
+  const prevSubTabRef = useRef<BudgetSubTab>(normalizeTab(activeTab));
   const savedReturnScrollRef = useRef<Record<'credits' | 'proposals', number | null>>({
     credits: null,
     proposals: null,
@@ -138,7 +157,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
   };
 
   useEffect(() => {
-    const resolved = activeTab ?? 'credits';
+    const resolved = normalizeTab(activeTab);
     const prev = prevSubTabRef.current;
 
     if (!isOrgFormSubTab(prev) && isOrgFormSubTab(resolved) && typeof window !== 'undefined') {
@@ -152,12 +171,9 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
 
     setSubTab(resolved);
 
-    if (resolved === 'payments') {
-      setCreditsSubView('payments');
-      setCreditsWindowOpen(true);
-    } else if (resolved === 'proposals') {
+    if (resolved === 'proposals') {
       setProposalsWindowOpen(true);
-    } else if (resolved === 'credits' && prev === 'org-tracking') {
+    } else if (resolved === 'credits' && (prev === 'org-tracking' || activeTab === 'payments')) {
       setCreditsWindowOpen(true);
     }
 
@@ -194,7 +210,8 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
     prevSubTabRef.current = resolved;
   }, [activeTab]);
 
-  const handleSelectSubTab = (next: BudgetSubTab) => {
+  const handleSelectSubTab = (nextRaw: BudgetSubTab) => {
+    const next = normalizeTab(nextRaw);
     const prev = subTab;
     if (!isOrgFormSubTab(prev) && (next === 'org-proposal' || next === 'org-tracking')) {
       captureScrollBeforeOrgForm(next);
@@ -202,46 +219,17 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
 
     setSubTab(next);
     if (next === 'credits') {
-      setCreditsSubView('credits');
-      setCreditsWindowOpen(true);
-    } else if (next === 'payments') {
-      setCreditsSubView('payments');
       setCreditsWindowOpen(true);
     } else if (next === 'proposals') {
       setProposalsWindowOpen(true);
     }
     onTabChange?.(next);
   };
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('همه');
   const [donutScopeProjectId, setDonutScopeProjectId] = useState<string>('همه');
   const [budgetProjectSearch, setBudgetProjectSearch] = useState('');
-  const [paymentsSearch, setPaymentsSearch] = useState('');
   const [editingBudget, setEditingBudget] = useState<{ project: Project; budget: ProjectBudget } | null>(null);
-  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [proposalEditing, setProposalEditing] = useState<BudgetProposal | null | undefined>(undefined);
   const [deletingProposal, setDeletingProposal] = useState<BudgetProposal | null>(null);
-  const [reversingPayment, setReversingPayment] = useState<PaymentRecord | null>(null);
-
-  // Payment form state
-  const [payProjectId, setPayProjectId] = useState(store.projects[0]?.id ?? '');
-  const [payStatementId, setPayStatementId] = useState('');
-  const [payDate, setPayDate] = useState(todayIsoDate());
-  const [payAmount, setPayAmount] = useState('');
-  const [payVoucher, setPayVoucher] = useState('');
-  const [payStatementRef, setPayStatementRef] = useState('');
-  const [payDesc, setPayDesc] = useState('');
-  const [payOverpaymentReason, setPayOverpaymentReason] = useState('');
-  const [payFormError, setPayFormError] = useState('');
-  const [payComparison, setPayComparison] = useState<DiscrepancyComparison | undefined>(undefined);
-  const [payOverrideLogs, setPayOverrideLogs] = useState<OverrideAuditEntry[]>([]);
-
-  // Reverse / Amend modal state
-  const [revMode, setRevMode] = useState<'reverse' | 'amend'>('amend');
-  const [revReason, setRevReason] = useState('');
-  const [revAmount, setRevAmount] = useState('');
-  const [revVoucher, setRevVoucher] = useState('');
-  const [revDate, setRevDate] = useState(todayIsoDate());
-  const [revError, setRevError] = useState('');
 
   // Proposal tab UI state
   const [selectedOrgProposalId, setSelectedOrgProposalId] = useState<string | undefined>(undefined);
@@ -300,19 +288,36 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           updatedByDevice: store.settings.deviceId,
         };
       const pStmts = store.progressStatements.filter((s) => s.projectId === project.id);
-      const pPays = store.payments.filter((p) => p.projectId === project.id);
       const pEvents = store.financialEvents.filter((ev) => ev.projectId === project.id);
-      const ledger = calculateProjectFinancialLedger(project, budget, pStmts, pPays, pEvents);
+      const ledger = calculateProjectFinancialLedger(project, budget, pStmts, [], pEvents);
+      const costLedger = ledgersByProject[project.id] ?? createEmptyCostControlLedger(project.id);
+      const techMetrics = computeTechnicalOfficeProjectMetrics({
+        project,
+        budget,
+        ledger: costLedger,
+      });
 
-      const paidAmount = ledger.confirmedPaidTotal;
+      const actualApprovedWorkRial = techMetrics.actualApprovedWorkRial;
+      const statementsTotalRial =
+        techMetrics.draftOrReviewStatementsAmountRial +
+        techMetrics.supervisorApprovedStatementsAmountRial +
+        techMetrics.issuedOrSentStatementsAmountRial;
+      const supervisorReadyStatementsRial =
+        techMetrics.supervisorApprovedStatementsAmountRial +
+        techMetrics.issuedOrSentStatementsAmountRial;
+      const activeStatementsCount = (costLedger.projectStatements ?? []).filter(
+        (s) => s && s.status !== 'لغوشده'
+      ).length;
+
       const baseCredit =
         budget.fundedCredit > 0
           ? budget.fundedCredit
           : budget.allocatedCredit > 0
             ? budget.allocatedCredit
             : budget.approvedCredit;
-      const remainingCredit = ledger.usableRemainingCredit;
-      const usagePercent = baseCredit > 0 ? (paidAmount / baseCredit) * 100 : 0;
+      const paidAmount = actualApprovedWorkRial;
+      const remainingCredit = baseCredit > 0 ? baseCredit - actualApprovedWorkRial : techMetrics.remainingBudgetRial;
+      const usagePercent = baseCredit > 0 ? (actualApprovedWorkRial / baseCredit) * 100 : 0;
 
       // نسبت پیشرفت فیزیکی به تأمین اعتبار (درصد تأمین اعتبار نسبت به اعتبار مصوب)
       const fundingPercent =
@@ -325,6 +330,11 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
         project,
         budget,
         paidAmount,
+        actualApprovedWorkRial,
+        statementsTotalRial,
+        supervisorReadyStatementsRial,
+        activeStatementsCount,
+        techMetrics,
         remainingCredit,
         usagePercent,
         fundingPercent,
@@ -336,154 +346,25 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
   }, [
     store.projects,
     store.budgets,
-    store.payments,
     store.progressStatements,
     store.financialEvents,
     store.settings.deviceId,
+    ledgersByProject,
   ]);
 
-  const validConfirmedPayments = useMemo(
-    () => store.payments.filter(isPaymentConfirmedValid),
-    [store.payments]
+  const totalApprovedReportsCount = useMemo(
+    () =>
+      Object.values(ledgersByProject).reduce(
+        (sum, l) =>
+          sum +
+          (l.executionReports ?? []).filter((r) => r && r.status === 'تأیید فنی').length,
+        0
+      ),
+    [ledgersByProject]
   );
-
-  const selectedPayProject = useMemo(
-    () => store.projects.find((p) => p.id === payProjectId),
-    [store.projects, payProjectId]
-  );
-
-  const selectedPayRow = useMemo(
-    () => projectFinancialRows.find((r) => r.project.id === payProjectId),
-    [projectFinancialRows, payProjectId]
-  );
-
-  const selectedPayProjectPayments = useMemo(
-    () => store.payments.filter((p) => p.projectId === payProjectId),
-    [store.payments, payProjectId]
-  );
-
-  const liveOverpaymentCheck = useMemo(() => {
-    if (!selectedPayRow) return null;
-    return checkPaymentOverpayment({
-      candidateAmount: Number(payAmount) || 0,
-      statementId: payStatementId || undefined,
-      projectLedger: selectedPayRow.ledger,
-      allProjectPayments: selectedPayProjectPayments,
-    });
-  }, [selectedPayRow, payAmount, payStatementId, selectedPayProjectPayments]);
-
-  const resetPaymentForm = (defaultProjectId?: string) => {
-    setPayProjectId(defaultProjectId ?? store.projects[0]?.id ?? '');
-    setPayStatementId('');
-    setPayDate(todayIsoDate());
-    setPayAmount('');
-    setPayVoucher('');
-    setPayStatementRef('');
-    setPayDesc('');
-    setPayOverpaymentReason('');
-    setPayFormError('');
-    setPayComparison(undefined);
-    setPayOverrideLogs([]);
-  };
-
-  const openReverseModal = (pay: PaymentRecord) => {
-    setReversingPayment(pay);
-    setRevMode('amend');
-    setRevReason('');
-    setRevAmount(String(pay.amount || ''));
-    setRevVoucher(pay.voucherNumber || '');
-    setRevDate(pay.date || todayIsoDate());
-    setRevError('');
-  };
 
   const openProposalEditor = (prop: BudgetProposal | null) => {
     setProposalEditing(prop);
-  };
-
-  const handleSavePayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPayFormError('');
-    const targetProj = store.projects.find((p) => p.id === payProjectId);
-    if (!targetProj || !(Number(payAmount) > 0)) {
-      setPayFormError('انتخاب پروژه و ثبت مبلغ پرداختی مثبت الزامی است.');
-      return;
-    }
-    if (liveOverpaymentCheck?.isOverpayment && !payOverpaymentReason.trim()) {
-      setPayFormError('برای ثبت پرداخت مازاد بر مانده مجاز، درج دلیل صریح الزامی است.');
-      return;
-    }
-    const now = new Date().toISOString();
-    const trimmedVoucher = payVoucher.trim();
-    await store.savePayment(
-      {
-        id: generateId('pay'),
-        projectId: targetProj.id,
-        contractorName: targetProj.contractor || undefined,
-        contractNumber: targetProj.contractNumber || undefined,
-        statementId: payStatementId || undefined,
-        date: payDate,
-        amount: Number(payAmount),
-        voucherNumber: trimmedVoucher,
-        hasValidVoucher: Boolean(trimmedVoucher),
-        paymentStatus: trimmedVoucher ? 'پرداخت قطعی' : 'ثبت‌شده',
-        statementRef: payStatementRef.trim(),
-        description: payDesc.trim(),
-        overpaymentOverrideReason: liveOverpaymentCheck?.isOverpayment
-          ? payOverpaymentReason.trim()
-          : undefined,
-        referenceComparison: payComparison,
-        overrideLogs: payOverrideLogs.length > 0 ? payOverrideLogs : undefined,
-        createdAt: now,
-        updatedAt: now,
-        updatedByDevice: store.settings.deviceId,
-      },
-      true,
-      targetProj.title
-    );
-    setPaymentModalOpen(false);
-    resetPaymentForm();
-  };
-
-  const handleConfirmReverseOrAmend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reversingPayment) return;
-    setRevError('');
-    const trimmedReason = revReason.trim();
-    if (!trimmedReason) {
-      setRevError('ثبت علت ابطال یا اصلاح پرداخت الزامی است.');
-      return;
-    }
-    if (revMode === 'amend' && !(Number(revAmount) > 0)) {
-      setRevError('برای ثبت سند اصلاحی، مبلغ جدید باید بزرگ‌تر از صفر باشد.');
-      return;
-    }
-    const projTitle = projectMap.get(reversingPayment.projectId)?.title ?? 'پروژه';
-    try {
-      await store.reverseOrAmendPayment(reversingPayment, {
-        mode: revMode,
-        reason: trimmedReason,
-        projectTitle: projTitle,
-        replacement:
-          revMode === 'amend'
-            ? {
-                projectId: reversingPayment.projectId,
-                contractorName: reversingPayment.contractorName,
-                contractNumber: reversingPayment.contractNumber,
-                statementId: reversingPayment.statementId,
-                date: revDate,
-                amount: Number(revAmount),
-                voucherNumber: revVoucher.trim(),
-                hasValidVoucher: Boolean(revVoucher.trim()),
-                statementRef: reversingPayment.statementRef,
-                description: reversingPayment.description,
-                reversalReason: trimmedReason,
-              }
-            : undefined,
-      });
-      setReversingPayment(null);
-    } catch (err) {
-      setRevError(err instanceof Error ? err.message : 'خطا در ابطال/اصلاح پرداخت');
-    }
   };
 
   const filteredProposals = useMemo(() => {
@@ -559,27 +440,6 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
     );
   }, [projectFinancialRows, budgetProjectSearch]);
 
-  const filteredPayments = useMemo(() => {
-    return store.payments.filter((p) => {
-      if (selectedProjectId !== 'همه' && p.projectId !== selectedProjectId) return false;
-      if (!paymentsSearch.trim()) return true;
-      const proj = projectMap.get(p.projectId);
-      return matchesPersianSearch(paymentsSearch, [
-        proj?.title,
-        proj?.code,
-        p.contractorName,
-        p.contractNumber,
-        p.voucherNumber,
-        p.statementRef,
-        p.description,
-        p.paymentStatus,
-        p.reversalReason,
-        indexableDateText(p.date),
-        indexableAmountText(p.amount),
-      ]);
-    });
-  }, [store.payments, selectedProjectId, paymentsSearch, projectMap]);
-
   return (
     <div className="animate-page-in mx-auto max-w-[1320px] px-3.5 py-4 sm:px-6 space-y-5">
       {/* Interactive Budget Status Donut & Monthly Bar Chart (hidden while working inside wide 14/20-column org forms to avoid top scroll jumps) */}
@@ -592,15 +452,15 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
           />
 
           <CollapsibleSection
-            title="نمودار ماهانه اعتبارات تخصیصی و پرداخت‌ها"
-            subtitle="مقایسه روند ماهانه تأمین اعتبار و پرداخت‌های قطعی پروژه‌ها"
-            summary={`${toPersianDigits(validConfirmedPayments.length)} پرداخت قطعی`}
+            title="نمودار ماهانه اعتبارات تخصیصی و کارکردهای تأییدشده"
+            subtitle="مقایسه روند ماهانه تأمین اعتبار و کارکرد تأییدشده فنی پروژه‌ها"
+            summary={`${toPersianDigits(totalApprovedReportsCount)} کارکرد تأییدشده فنی`}
             icon={<Calendar className="h-4 w-4" />}
             defaultOpen={false}
           >
             <MonthlyAllocatedBarChart
               rows={projectFinancialRows}
-              payments={validConfirmedPayments}
+              ledgersByProject={ledgersByProject}
               scopeProjectId={donutScopeProjectId}
             />
           </CollapsibleSection>
@@ -635,12 +495,12 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-[#1D3250]">
-                    بررسی وضعیت اعتبارات و سوابق پرداخت‌ها
+                    بررسی وضعیت اعتبارات و کارکرد فنی پروژه‌ها
                   </h2>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5B6573] tabular-nums">
                     <span>{toPersianDigits(projectFinancialRows.length)} پروژه مالی</span>
                     <span aria-hidden="true">·</span>
-                    <span>{toPersianDigits(store.payments.length)} سابقه پرداخت</span>
+                    <span>کارکرد تأییدشده / صورت‌وضعیت‌ها</span>
                     <span aria-hidden="true">·</span>
                     <span>کد پروژه‌های سال جاری</span>
                   </div>
@@ -664,25 +524,9 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectSubTab('credits')}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer ${
-                        creditsSubView === 'credits'
-                          ? 'border border-[#243B5A] bg-[#243B5A] text-[#FFFFFF]'
-                          : 'border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:bg-[#F3EFE6]'
-                      }`}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3 text-xs font-medium text-[#FFFFFF] transition-colors cursor-pointer"
                     >
-                      <span>جدول اعتبارات پروژه‌ها</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSubTab('payments')}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer ${
-                        creditsSubView === 'payments'
-                          ? 'border border-[#243B5A] bg-[#243B5A] text-[#FFFFFF]'
-                          : 'border border-[#D4CEBF] bg-[#FFFFFF] text-[#243B5A] hover:bg-[#F3EFE6]'
-                      }`}
-                    >
-                      <span>سوابق پرداخت‌ها ({toPersianDigits(store.payments.length)})</span>
+                      <span>جدول اعتبارات و کارکرد فنی پروژه‌ها</span>
                     </button>
                   </div>
 
@@ -730,26 +574,11 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                         ] as UnifiedExportMenuItem[]
                       }
                     />
-
-                    {creditsSubView === 'payments' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          resetPaymentForm(store.projects[0]?.id ?? '');
-                          setPaymentModalOpen(true);
-                        }}
-                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#243B5A] bg-[#243B5A] px-3.5 text-xs font-medium text-[#FAF8F3] hover:bg-[#354F73] cursor-pointer whitespace-nowrap"
-                      >
-                        <Plus className="h-3.5 w-3.5 shrink-0" />
-                        <span>ثبت پرداخت جدید</span>
-                      </button>
-                    )}
                   </div>
                 </div>
 
-                {/* Sub-view 1A: Per-Project Financial Matrix */}
-                {creditsSubView === 'credits' && (
-                  <div className="overflow-x-auto">
+                {/* Per-Project Technical Office Financial Matrix */}
+                <div className="overflow-x-auto">
                     {projectFinancialRows.length > 0 && (
                       <div className="border-b border-[#EFECE4] bg-[#FFFFFF] px-4 py-2.5">
                         <div className="relative max-w-md">
@@ -790,8 +619,8 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                   <th className="px-3 py-3 font-medium">مصوب / ابلاغی (ریال)</th>
                   <th className="px-3 py-3 font-medium">تخصیص / تأمین (ریال)</th>
                   <th className="px-3 py-3 font-medium">تعهدشده (ریال)</th>
-                  <th className="px-3 py-3 font-medium">ص‌وض ارائه‌شده / تأییدشده (ریال)</th>
-                  <th className="px-3 py-3 font-medium">پرداخت‌شده (ریال)</th>
+                  <th className="px-3 py-3 font-medium">ص‌وض‌ها (کل / تأیید ناظر) (ریال)</th>
+                  <th className="px-3 py-3 font-medium">کارکرد تأییدشده فنی (ریال)</th>
                   <th className="px-3 py-3 font-medium">مانده اعتبار (ریال)</th>
                   <th className="px-3 py-3 font-medium">مصرف / نسبت فیزیکی به تأمین</th>
                   <th className="px-3 py-3 font-medium">عملیات</th>
@@ -837,41 +666,46 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                     <td className="px-3 py-3 tabular-nums whitespace-nowrap">
                       <div>
                         {formatAmount(
-                          row.statementSummary.count > 0
-                            ? row.ledger.submittedGrossTotal
-                            : row.budget.submittedStatementAmount
+                          row.activeStatementsCount > 0
+                            ? row.statementsTotalRial
+                            : row.statementSummary.count > 0
+                              ? row.ledger.submittedGrossTotal
+                              : row.budget.submittedStatementAmount
                         )}
                       </div>
                       <div className="text-[11px] text-[#2D6A4F]">
                         {formatAmount(
-                          row.statementSummary.count > 0
-                            ? row.ledger.approvedPayableTotal
-                            : row.budget.approvedStatementAmount
+                          row.activeStatementsCount > 0
+                            ? row.supervisorReadyStatementsRial
+                            : row.statementSummary.count > 0
+                              ? row.ledger.approvedPayableTotal
+                              : row.budget.approvedStatementAmount
                         )}
                       </div>
-                      {row.ledger.unapprovedSubmittedAmount > 0 && (
-                        <div className="text-[10px] text-[#8B6B2E]">
-                          در انتظار تأیید: {formatAmount(row.ledger.unapprovedSubmittedAmount)}
-                        </div>
-                      )}
-                      {row.statementSummary.count > 0 && (
+                      {row.activeStatementsCount > 0 ? (
                         <div className="text-[10px] text-[#5B6573]">
-                          {toPersianDigits(row.statementSummary.count)} فقره فرم رسیدگی
+                          {toPersianDigits(row.activeStatementsCount)} صورت‌وضعیت یکپارچه
                         </div>
+                      ) : (
+                        row.statementSummary.count > 0 && (
+                          <div className="text-[10px] text-[#5B6573]">
+                            {toPersianDigits(row.statementSummary.count)} فقره بایگانی قدیمی
+                          </div>
+                        )
                       )}
                     </td>
                     <td className="px-3 py-3 tabular-nums whitespace-nowrap">
                       <div className="font-semibold text-[#2D6A4F]">
-                        {formatAmount(row.paidAmount)}
+                        {formatAmount(row.actualApprovedWorkRial)}
                       </div>
-                      {row.ledger.confirmedContractorPayableBalance > 0 && (
+                      {row.techMetrics.workOrderCommitmentRial > 0 && (
                         <div className="text-[10.5px] text-[#243B5A]">
-                          مانده پیمانکار: {formatAmount(row.ledger.confirmedContractorPayableBalance)}
+                          تعهد دستورکار: {formatAmount(row.techMetrics.workOrderCommitmentRial)}
                         </div>
                       )}
-                      {row.ledger.unvoucheredPaymentsTotal > 0 && (
-                        <div className="text-[10px] text-[#B43E3E]">
-                          فاقد سند معتبر: {formatAmount(row.ledger.unvoucheredPaymentsTotal)}
+                      {row.techMetrics.pendingWorkRial > 0 && (
+                        <div className="text-[10px] text-[#8B6B2E]">
+                          کارکرد در انتظار تأیید: {formatAmount(row.techMetrics.pendingWorkRial)}
                         </div>
                       )}
                     </td>
@@ -881,9 +715,9 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                       }`}
                     >
                       <div>{formatAmount(row.remainingCredit)}</div>
-                      {row.ledger.approvedPayableTotal > row.paidAmount && (
+                      {row.techMetrics.unclaimedApprovedAmountRial > 0 && (
                         <div className="text-[10px] font-normal text-[#5B6573]">
-                          پس از تأییدها: {formatAmount(row.ledger.remainingCreditAfterApproved)}
+                          آماده صدور ص‌وض: {formatAmount(row.techMetrics.unclaimedApprovedAmountRial)}
                         </div>
                       )}
                     </td>
@@ -905,17 +739,6 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            resetPaymentForm(row.project.id);
-                            setPaymentModalOpen(true);
-                          }}
-                          className="border border-[#CEC7B6] bg-[#FFFFFF] px-2 py-1 text-xs text-[#2B3033] hover:bg-[#F3EFE6] cursor-pointer"
-                          title="ثبت پرداخت برای این پروژه"
-                        >
-                          + پرداخت
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => onOpenProject(row.project)}
                           className="inline-flex h-7 w-7 items-center justify-center border border-[#D4CEBF] text-[#5B6268] hover:text-[#243B5A] cursor-pointer"
                           title="گشودن پرونده پروژه"
@@ -930,163 +753,7 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
             </table>
           )}
             </div>
-          )}
 
-          {/* Sub-view 1B: Payments History */}
-          {creditsSubView === 'payments' && (
-            <div className="p-4 space-y-3.5">
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="relative min-w-[220px] flex-1 max-w-md">
-                  <Search className="pointer-events-none absolute right-3 top-2.5 h-3.5 w-3.5 text-[#788290]" />
-                  <input
-                    type="search"
-                    value={paymentsSearch}
-                    onChange={(e) => setPaymentsSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape' && paymentsSearch) setPaymentsSearch('');
-                    }}
-                    placeholder="جست‌وجوی بلادرنگ در شماره سند، پروژه، پیمانکار، صورت‌وضعیت و مبلغ..."
-                    className="h-9 w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] pr-8 pl-7 text-xs text-[#2B3033] focus:border-[#243B5A] focus:bg-[#FFFFFF] focus:outline-none"
-                  />
-                  {paymentsSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setPaymentsSearch('')}
-                      className="absolute left-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded text-[#788290] hover:bg-[#E8E5DE] cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-                <select
-                  value={selectedProjectId}
-                  onChange={(e) => setSelectedProjectId(e.target.value)}
-                  className="h-9 rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 text-xs text-[#2B3033]"
-                >
-                  <option value="همه">همه پروژه‌ها</option>
-                  {store.projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.title}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-xs text-[#7C8287]">
-                  هر پرداخت به‌صورت خودکار از مانده اعتبار پروژه کسر و در سوابق مالی حفظ می‌شود.
-                </span>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-[#E2DDD0] bg-[#FFFFFF]">
-                {filteredPayments.length === 0 ? (
-                  <div className="p-8 text-center text-sm text-[#7C8287]">
-                    سابقه پرداختی ثبت نشده است.
-                  </div>
-                ) : (
-              <table className="w-full text-right text-sm">
-                <thead>
-                  <tr className="border-b border-[#E2DDD0] bg-[#F3EFE6] text-xs text-[#5B6268]">
-                    <th className="px-4 py-3 font-medium">پروژه</th>
-                    <th className="px-4 py-3 font-medium">تاریخ پرداخت</th>
-                    <th className="px-4 py-3 font-medium">شماره سند</th>
-                    <th className="px-4 py-3 font-medium">وضعیت سند</th>
-                    <th className="px-4 py-3 font-medium">بابت / صورت‌وضعیت</th>
-                    <th className="px-4 py-3 font-medium">مبلغ پرداختی (ریال)</th>
-                    <th className="px-4 py-3 font-medium">عملیات حسابرسی</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#ECE7DA]">
-                  {filteredPayments.map((pay) => {
-                    const isConfirmed = isPaymentConfirmedValid(pay);
-                    const statusLabel =
-                      pay.paymentStatus === 'باطل‌شده'
-                        ? 'باطل‌شده'
-                        : !isConfirmed
-                          ? 'ثبت‌شده (فاقد سند معتبر)'
-                          : pay.paymentStatus === 'اصلاح‌شده'
-                            ? 'اصلاح‌شده'
-                            : 'پرداخت قطعی';
-                    const statusCls =
-                      pay.paymentStatus === 'باطل‌شده'
-                        ? 'border-[#E6C5C5] bg-[#FBF1F1] text-[#9E3B3B]'
-                        : !isConfirmed
-                          ? 'border-[#D4B46A] bg-[#FDF6E3] text-[#785616]'
-                          : pay.paymentStatus === 'اصلاح‌شده'
-                            ? 'border-[#CAD6E6] bg-[#EEF3F9] text-[#243B5A]'
-                            : 'border-[#C6D5C4] bg-[#E7ECE6] text-[#2D6A4F]';
-                    return (
-                      <tr
-                        key={pay.id}
-                        className={pay.paymentStatus === 'باطل‌شده' ? 'bg-[#FAF8F3]/60 opacity-80' : 'hover:bg-[#FAF8F3]'}
-                      >
-                        <td className="px-4 py-3 text-xs font-medium text-[#2B3033]">
-                          <div>{projectMap.get(pay.projectId)?.title ?? 'پروژه حذف‌شده'}</div>
-                          {pay.contractorName && (
-                            <div className="mt-0.5 text-[11px] text-[#7C8287]">
-                              پیمانکار: {pay.contractorName}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-xs tabular-nums text-[#5B6268] whitespace-nowrap">
-                          {formatJalaliDate(pay.date)}
-                        </td>
-                        <td className="px-4 py-3 text-xs text-[#2B3033] whitespace-nowrap">
-                          {pay.voucherNumber || 'بدون شماره سند'}
-                        </td>
-                        <td className="px-4 py-3 text-xs whitespace-nowrap">
-                          <span className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${statusCls}`}>
-                            {statusLabel}
-                          </span>
-                          {pay.reversalReason && (
-                            <div className="mt-0.5 max-w-[200px] truncate text-[10.5px] text-[#7C8287]" title={pay.reversalReason}>
-                              علت: {pay.reversalReason}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-xs text-[#5B6268]">
-                          <div>{pay.statementRef || '—'}</div>
-                          {pay.description && (
-                            <div className="text-[11px] text-[#7C8287]">{pay.description}</div>
-                          )}
-                          {pay.overpaymentOverrideReason && (
-                            <div className="text-[10.5px] text-[#785616]">
-                              تأیید مازاد: {pay.overpaymentOverrideReason}
-                            </div>
-                          )}
-                        </td>
-                        <td
-                          className={`px-4 py-3 text-xs font-semibold tabular-nums whitespace-nowrap ${
-                            pay.paymentStatus === 'باطل‌شده'
-                              ? 'line-through text-[#9E3B3B]'
-                              : isConfirmed
-                                ? 'text-[#2D6A4F]'
-                                : 'text-[#785616]'
-                          }`}
-                        >
-                          {formatAmount(pay.amount)}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          {pay.paymentStatus !== 'باطل‌شده' ? (
-                            <button
-                              type="button"
-                              onClick={() => openReverseModal(pay)}
-                              className="inline-flex items-center gap-1 rounded border border-[#243B5A]/40 bg-[#FAF8F3] px-2.5 py-1 text-xs text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-                              title="ابطال یا اصلاح سند با حفظ سابقه مالی"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>ابطال / اصلاح</span>
-                            </button>
-                          ) : (
-                            <span className="text-[11px] text-[#7C8287]">سابقه محفوظ</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-              </div>
-            </div>
-          )}
               </div>
             )}
           </section>
@@ -1604,326 +1271,6 @@ export const BudgetView: React.FC<BudgetViewProps> = ({
         />
       )}
 
-      {/* New Payment Floating Window */}
-      {paymentModalOpen && (
-        <FloatingWindow
-          title="ثبت پرداخت مالی (کنترل سند، مانده و مغایرت مرجع)"
-          onClose={() => setPaymentModalOpen(false)}
-          width={640}
-        >
-          <form onSubmit={handleSavePayment} className="space-y-3.5">
-            {payFormError && (
-              <div role="alert" className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-xs text-[#9E3B3B]">
-                {payFormError}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs text-[#5B6268]">پروژه مرتبط *</label>
-                <select
-                  required
-                  value={payProjectId}
-                  onChange={(e) => {
-                    setPayProjectId(e.target.value);
-                    setPayStatementId('');
-                    setPayStatementRef('');
-                    setPayFormError('');
-                  }}
-                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-                >
-                  {store.projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#5B6268]">اتصال به صورت‌وضعیت (اختیاری)</label>
-                <select
-                  value={payStatementId}
-                  onChange={(e) => {
-                    const stId = e.target.value;
-                    setPayStatementId(stId);
-                    if (stId && selectedPayRow) {
-                      const entry = selectedPayRow.ledger.statementLedgers.find(
-                        (item) => item.statement.id === stId
-                      );
-                      if (entry) {
-                        setPayStatementRef(
-                          `صورت‌وضعیت شماره ${entry.statement.statementNumber} (${entry.statement.statementType})`
-                        );
-                        if (!payAmount && entry.remainingPayableAmount > 0) {
-                          setPayAmount(String(entry.remainingPayableAmount));
-                        }
-                      }
-                    }
-                  }}
-                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-xs"
-                >
-                  <option value="">پرداخت عمومی پروژه / بدون اتصال مستقیم</option>
-                  {(selectedPayRow?.ledger.statementLedgers ?? []).map((entry) => (
-                    <option key={entry.statement.id} value={entry.statement.id}>
-                      شماره {toPersianDigits(entry.statement.statementNumber)} ({entry.statement.statementType}) — خالص: {formatAmount(entry.netPayableAmount)} — مانده: {formatAmount(entry.remainingPayableAmount)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {selectedPayProject && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[#E2DDD0] bg-[#FAF8F3] px-3 py-2 text-[11px] text-[#5B6573]">
-                <span>پیمانکار: <strong className="text-[#243B5A]">{selectedPayProject.contractor || 'ثبت‌نشده'}</strong></span>
-                <span>قرارداد: <strong className="text-[#243B5A]">{selectedPayProject.contractNumber || '—'}</strong></span>
-                {selectedPayRow && (
-                  <span>
-                    مانده تأییدشده پیمانکار:{' '}
-                    <strong className="text-[#2D6A4F]">
-                      {formatRial(selectedPayRow.ledger.confirmedContractorPayableBalance)}
-                    </strong>
-                  </span>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs text-[#5B6268]">مبلغ پرداختی (ریال) *</label>
-                <MoneyInput
-                  required
-                  value={payAmount}
-                  onValueChange={(_num, cleanStr) => {
-                    setPayAmount(cleanStr);
-                    setPayFormError('');
-                  }}
-                  placeholder="مبلغ پرداخت به ریال"
-                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-[#5B6268]">تاریخ پرداخت</label>
-                <JalaliDateInput
-                  value={payDate}
-                  onChange={setPayDate}
-                  required
-                  ariaLabel="تاریخ پرداخت شمسی"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs text-[#5B6268]">شماره سند مالی / چک</label>
-                <input
-                  type="text"
-                  value={payVoucher}
-                  onChange={(e) => setPayVoucher(e.target.value)}
-                  placeholder="درج شماره سند برای احتساب قطعی"
-                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-[#5B6268]">مرجع صورت‌وضعیت</label>
-                <input
-                  type="text"
-                  value={payStatementRef}
-                  onChange={(e) => setPayStatementRef(e.target.value)}
-                  placeholder="مثال: صورت‌وضعیت موقت ۲"
-                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-
-            {!payVoucher.trim() && (
-              <div className="flex items-start gap-2 rounded-lg border border-[#D4B46A] bg-[#FDF6E3] px-3 py-2 text-[11px] text-[#785616]">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B38834]" />
-                <span>
-                  در صورت خالی بودن شماره سند مالی معتبر، این رکورد با وضعیت «ثبت‌شده (فاقد سند معتبر)» ذخیره می‌شود و تا زمان ثبت شماره سند در جمع پرداخت‌های قطعی محاسبه نمی‌گردد.
-                </span>
-              </div>
-            )}
-
-            {liveOverpaymentCheck?.isOverpayment && (
-              <div className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] p-3 space-y-2 text-xs text-[#9E3B3B]">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <div>
-                    <div className="font-bold">هشدار پرداخت مازاد ({liveOverpaymentCheck.scopeLabel})</div>
-                    <div className="mt-0.5 text-[11px]">{liveOverpaymentCheck.message}</div>
-                  </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium">دلیل تأیید پرداخت مازاد *</label>
-                  <input
-                    type="text"
-                    value={payOverpaymentReason}
-                    onChange={(e) => {
-                      setPayOverpaymentReason(e.target.value);
-                      setPayFormError('');
-                    }}
-                    placeholder="مثال: علی‌الحساب مصوب مدیریت / مجوز تنخواه..."
-                    className="w-full rounded border border-[#D8B4B4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#263448]"
-                  />
-                </div>
-              </div>
-            )}
-
-            <DiscrepancyComparisonPanel
-              enteredAmount={Number(payAmount) || 0}
-              comparison={payComparison}
-              overrideLogs={payOverrideLogs}
-              confirmerName={store.settings.deviceName}
-              fieldKey="paymentAmount"
-              fieldLabel="مبلغ سند پرداخت"
-              enteredLabel="مبلغ پرداختی واردشده"
-              onUpdateComparison={setPayComparison}
-              onAcceptReferenceAmount={(refVal, audit, updatedComp) => {
-                setPayAmount(String(refVal));
-                setPayComparison(updatedComp);
-                setPayOverrideLogs((prev) => [...prev, audit]);
-              }}
-              onConfirmOverrideWithReason={(audit, updatedComp) => {
-                setPayComparison(updatedComp);
-                setPayOverrideLogs((prev) => [...prev, audit]);
-              }}
-            />
-
-            <div>
-              <label className="mb-1 block text-xs text-[#5B6268]">توضیحات</label>
-              <textarea
-                rows={2}
-                value={payDesc}
-                onChange={(e) => setPayDesc(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPaymentModalOpen(false)}
-                className="border border-[#CEC7B6] px-4 py-2 text-xs cursor-pointer"
-              >
-                انصراف
-              </button>
-              <button
-                type="submit"
-                className="border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs text-[#FAF8F3] cursor-pointer"
-              >
-                ثبت پرداخت
-              </button>
-            </div>
-          </form>
-        </FloatingWindow>
-      )}
-
-      {/* Reverse / Amend Payment Floating Window (Non-destructive Audit Trail) */}
-      {reversingPayment && (
-        <FloatingWindow
-          title="ابطال / اصلاح سند پرداخت با حفظ سابقه حسابرسی"
-          onClose={() => setReversingPayment(null)}
-          width={560}
-        >
-          <form onSubmit={handleConfirmReverseOrAmend} className="space-y-3.5 text-xs">
-            <div className="rounded-lg border border-[#E2DDD0] bg-[#FAF8F3] p-3 space-y-1">
-              <div className="font-semibold text-[#243B5A]">
-                سند فعلی: {reversingPayment.voucherNumber || 'بدون شماره'} · مبلغ: {formatRial(reversingPayment.amount)}
-              </div>
-              <div className="text-[#5B6573]">
-                پروژه: {projectMap.get(reversingPayment.projectId)?.title ?? '—'} · تاریخ: {formatJalaliDate(reversingPayment.date)}
-              </div>
-            </div>
-
-            {revError && (
-              <div role="alert" className="rounded-lg border border-[#D8B4B4] bg-[#FBF1F1] px-3 py-2 text-[#9E3B3B]">
-                {revError}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setRevMode('amend')}
-                className={`rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer ${
-                  revMode === 'amend'
-                    ? 'border-[#243B5A] bg-[#E5EBF2] text-[#243B5A]'
-                    : 'border-[#D4CEBF] bg-[#FFFFFF] text-[#5B6573]'
-                }`}
-              >
-                ابطال و ثبت سند اصلاحی جدید
-              </button>
-              <button
-                type="button"
-                onClick={() => setRevMode('reverse')}
-                className={`rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer ${
-                  revMode === 'reverse'
-                    ? 'border-[#9E3B3B] bg-[#FBF1F1] text-[#9E3B3B]'
-                    : 'border-[#D4CEBF] bg-[#FFFFFF] text-[#5B6573]'
-                }`}
-              >
-                ابطال قطعی (بدون جایگزین)
-              </button>
-            </div>
-
-            {revMode === 'amend' && (
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-[#E2DDD0] bg-[#FFFFFF] p-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-[11px] text-[#5B6573]">مبلغ اصلاحی (ریال) *</label>
-                  <MoneyInput
-                    required
-                    compact
-                    value={revAmount}
-                    onValueChange={(_num, cleanStr) => setRevAmount(cleanStr)}
-                    placeholder="مبلغ اصلاحی"
-                    className="w-full rounded border border-[#CEC7B6] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-[#5B6573]">شماره سند جدید</label>
-                  <input
-                    type="text"
-                    value={revVoucher}
-                    onChange={(e) => setRevVoucher(e.target.value)}
-                    className="w-full rounded border border-[#CEC7B6] bg-[#FAF8F3] px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-[#5B6573]">تاریخ سند جدید</label>
-                  <JalaliDateInput value={revDate} onChange={setRevDate} compact ariaLabel="تاریخ سند اصلاحی" />
-                </div>
-              </div>
-            )}
-
-            <div>
-              <label className="mb-1 block text-xs text-[#5B6268]">علت ابطال یا اصلاح (الزامی برای دفتر رویدادها) *</label>
-              <textarea
-                rows={2}
-                required
-                value={revReason}
-                onChange={(e) => setRevReason(e.target.value)}
-                placeholder="توضیح دقیق علت ابطال یا اصلاح مبلغ/شماره سند..."
-                className="w-full rounded-lg border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-xs"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setReversingPayment(null)}
-                className="rounded border border-[#CEC7B6] px-4 py-2 text-xs cursor-pointer"
-              >
-                انصراف
-              </button>
-              <button
-                type="submit"
-                className="rounded border border-[#243B5A] bg-[#243B5A] px-4 py-2 text-xs font-medium text-[#FAF8F3] cursor-pointer"
-              >
-                تأیید و ثبت در دفتر حسابرسی
-              </button>
-            </div>
-          </form>
-        </FloatingWindow>
-      )}
 
       {/* Proposal Floating Window (Comprehensive & Flexible) */}
       {proposalEditing !== undefined && (

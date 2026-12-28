@@ -17,11 +17,16 @@ import {
   parseAnyDateToJalaliParts,
   todayJalaliParts,
 } from '../../utils/jalali';
+import {
+  calculateExecutionReportAmount,
+  ProjectCostControlLedger,
+} from '../../modules/project-cost-control';
 import { ProjectFinancialRow } from './BudgetStatusDonut';
 
 interface MonthlyAllocatedBarChartProps {
   rows: ProjectFinancialRow[];
-  payments: PaymentRecord[];
+  payments?: PaymentRecord[];
+  ledgersByProject?: Record<string, ProjectCostControlLedger>;
   scopeProjectId: string;
 }
 
@@ -29,7 +34,7 @@ interface MonthlyBarPoint {
   monthIndex: number;
   monthName: string;
   allocated: number;
-  paid: number;
+  approvedWork: number;
   projectCount: number;
   projectTitles: string[];
 }
@@ -94,11 +99,11 @@ const MonthlyChartTooltip: React.FC<CustomTooltipProps> = ({
         </span>
       </div>
 
-      {item.paid > 0 && (
+      {item.approvedWork > 0 && (
         <div className="flex items-center justify-between gap-4">
-          <span className="text-[#5B6573]">پرداخت‌شده این ماه:</span>
+          <span className="text-[#5B6573]">کارکرد تأییدشده این ماه:</span>
           <span className="font-semibold tabular-nums text-[#2D6A4F]">
-            {formatRial(item.paid)}
+            {formatRial(item.approvedWork)}
           </span>
         </div>
       )}
@@ -128,7 +133,7 @@ const MonthlyChartTooltip: React.FC<CustomTooltipProps> = ({
 
 export const MonthlyAllocatedBarChart: React.FC<MonthlyAllocatedBarChartProps> = ({
   rows,
-  payments,
+  ledgersByProject,
   scopeProjectId,
 }) => {
   const currentYear = useMemo(() => todayJalaliParts().jy, []);
@@ -152,7 +157,7 @@ export const MonthlyAllocatedBarChart: React.FC<MonthlyAllocatedBarChartProps> =
       monthIndex: idx + 1,
       monthName,
       allocated: 0,
-      paid: 0,
+      approvedWork: 0,
       projectCount: 0,
       projectTitles: [],
     }));
@@ -213,16 +218,22 @@ export const MonthlyAllocatedBarChart: React.FC<MonthlyAllocatedBarChartProps> =
       }
     }
 
-    for (const pay of payments) {
-      if (scopeProjectId !== 'همه' && pay.projectId !== scopeProjectId) continue;
-      const parsed = parseAnyDateToJalaliParts(pay.date);
-      if (parsed && parsed.jy === currentYear && parsed.jm >= 1 && parsed.jm <= 12) {
-        buckets[parsed.jm - 1].paid += pay.amount || 0;
+    for (const row of scopedRows) {
+      const ledger = ledgersByProject?.[row.project.id];
+      for (const rep of ledger?.executionReports ?? []) {
+        if (rep.status !== 'تأیید فنی') continue;
+        const parsed = parseAnyDateToJalaliParts(rep.reportDate || rep.createdAt);
+        if (parsed && parsed.jy === currentYear && parsed.jm >= 1 && parsed.jm <= 12) {
+          buckets[parsed.jm - 1].approvedWork += calculateExecutionReportAmount(
+            rep.quantity,
+            rep.unitCost
+          );
+        }
       }
     }
 
     return buckets;
-  }, [scopedRows, payments, scopeProjectId, currentYear]);
+  }, [scopedRows, ledgersByProject, currentYear]);
 
   const summary = useMemo(() => {
     const totalAllocated = monthlyData.reduce((sum, m) => sum + m.allocated, 0);

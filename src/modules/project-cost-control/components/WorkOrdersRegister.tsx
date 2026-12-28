@@ -90,6 +90,7 @@ interface WorkOrdersRegisterProps {
   onOpenReviewDossier?: (dossierId: string) => void;
   onCreateReviewDossierForWorkOrder?: (workOrderId: string) => void;
   onOpenStatementsRegister?: () => void;
+  onUploadAttachment?: (file: File) => Promise<AttachmentRecord | null>;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -161,6 +162,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   onOpenReviewDossier,
   onCreateReviewDossierForWorkOrder,
   onOpenStatementsRegister,
+  onUploadAttachment,
   onPreviewAttachment,
   onDirtyChange,
   saveHandlerRef,
@@ -892,6 +894,7 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
             projectStatements={projectStatements}
             projectAttachments={projectAttachments}
             onSaveLedger={onSaveLedger}
+            onUploadAttachment={onUploadAttachment}
             onPreviewAttachment={onPreviewAttachment}
             autoOpenCreateKey={execReportAutoOpenKey}
             onDirtyChange={setExecReportDirty}
@@ -1157,9 +1160,16 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-[#E2DDD2] bg-white p-3">
-            <div className="text-[10.5px] text-[#5B6573]">مانده مقدار (نسبت به تأیید فنی)</div>
+            <div className="text-[10.5px] text-[#5B6573]">مانده دستورکار (مقدار و مبلغ)</div>
             <div className={`mt-1 text-sm font-bold ${approvedProg.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'}`}>
               {formatNumberFaSigned(approvedProg.remainingQuantity, 2)} {activeWo.unit || 'عدد'}
+            </div>
+            <div
+              className={`text-[10px] font-semibold tabular-nums ${
+                total - execSum.approvedAmount < 0 ? 'text-[#9E3B3B]' : 'text-[#526071]'
+              }`}
+            >
+              مانده ریالی: {formatRialFaSigned(total - execSum.approvedAmount)}
             </div>
             {approvedProg.overageQuantity > 0 && (
               <div className="text-[10px] font-semibold text-[#9E3B3B]">

@@ -61,6 +61,7 @@ interface WorkOrderExecutionReportsPanelProps {
   projectStatements: ProgressStatement[];
   projectAttachments: AttachmentRecord[];
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
+  onUploadAttachment?: (file: File) => Promise<AttachmentRecord | null>;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
   autoOpenCreateKey?: number;
   onDirtyChange?: (dirty: boolean) => void;
@@ -101,6 +102,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   projectStatements,
   projectAttachments,
   onSaveLedger,
+  onUploadAttachment,
   onPreviewAttachment,
   autoOpenCreateKey = 0,
   onDirtyChange,
@@ -484,6 +486,12 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     const updated: WorkOrderExecutionReport = {
       ...rep,
       status: nextStatus,
+      technicalApprovedBy:
+        nextStatus === 'تأیید فنی'
+          ? rep.technicalApprovedBy ?? rep.recorderName ?? 'کاربر دفتر فنی'
+          : rep.technicalApprovedBy,
+      technicalApprovedAt:
+        nextStatus === 'تأیید فنی' ? rep.technicalApprovedAt ?? now : rep.technicalApprovedAt,
       changeHistory: [
         ...(rep.changeHistory ?? []),
         {
@@ -1009,8 +1017,37 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
             </div>
 
             <div className="rounded-lg border border-[#E2DDD2] bg-white p-2.5">
-              <div className="mb-1.5 text-[11px] font-semibold text-[#334155]">
-                پیوست‌ها ({toPersianDigits(fLinkedAttIds.length)})
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#334155]">
+                  پیوست‌ها و تصاویر ({toPersianDigits(fLinkedAttIds.length)})
+                </span>
+                {onUploadAttachment && (
+                  <label className="inline-flex items-center gap-1 rounded border border-[#CAD6E6] bg-[#EEF3F9] px-2 py-0.5 text-[10.5px] font-semibold text-[#1D3250] hover:bg-[#DFE8F4] cursor-pointer">
+                    <Plus className="h-3 w-3" />
+                    <span>افزودن فایل / تصویر</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []);
+                        e.target.value = '';
+                        if (files.length === 0) return;
+                        void (async () => {
+                          const newIds: string[] = [];
+                          for (const file of files) {
+                            const uploaded = await onUploadAttachment(file);
+                            if (uploaded?.id) newIds.push(uploaded.id);
+                          }
+                          if (newIds.length > 0) {
+                            setFLinkedAttIds((prev) => Array.from(new Set([...prev, ...newIds])));
+                          }
+                        })();
+                      }}
+                    />
+                  </label>
+                )}
               </div>
               <div className="max-h-28 space-y-1 overflow-y-auto">
                 {projectAttachments.length === 0 ? (

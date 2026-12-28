@@ -1407,6 +1407,18 @@ export const ProjectStatementsWorkspace: React.FC<ProjectStatementsWorkspaceProp
                       />
                     </div>
                   </div>
+                  <div>
+                    <label className="mb-1 block text-[#1E4D38]">
+                      یادداشت پیگیری اداری / ارجاع به امور مالی (اختیاری)
+                    </label>
+                    <input
+                      type="text"
+                      value={sendNotes}
+                      onChange={(e) => setSendNotes(e.target.value)}
+                      placeholder="شماره پرونده، توضیحات ارجاع به امور مالی یا پیوست پیگیری..."
+                      className="w-full rounded border border-[#B6D1C2] bg-white px-3 py-1.5"
+                    />
+                  </div>
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
@@ -1568,6 +1580,11 @@ export const ProjectStatementsWorkspace: React.FC<ProjectStatementsWorkspaceProp
                         دبیرخانه: {selectedStatement.sendMetadata.secretariatLetterNumber} · گیرنده:{' '}
                         {selectedStatement.sendMetadata.recipientOrDestination}
                       </div>
+                      {selectedStatement.sendMetadata.adminNotes && (
+                        <div className="text-[#425264]">
+                          یادداشت ارجاع: {selectedStatement.sendMetadata.adminNotes}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

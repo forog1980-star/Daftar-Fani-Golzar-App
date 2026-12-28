@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { Person, Project, ProjectStatus } from '../../types';
 import { buildStagesForProjectType } from '../../db/seedData';
 import { findPersonMatch } from '../../utils/dataIntegrity';
@@ -49,6 +50,7 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
     initial?.code ?? `TF-${new Date().getFullYear()}-${Math.floor(10 + Math.random() * 89)}`
   );
   const [title, setTitle] = useState(initial?.title ?? '');
+  const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [type, setType] = useState(initial?.type ?? 'عمرانی');
   const [customTypeMode, setCustomTypeMode] = useState(isInitialCustomType);
   const [serviceScope, setServiceScope] = useState(initial?.serviceScope ?? '');
@@ -248,458 +250,476 @@ export const ProjectFormModal: React.FC<ProjectFormModalProps> = ({
             ))}
         </datalist>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-              نام و موضوع پروژه *
-            </label>
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              placeholder="مثال: بهسازی و روشنایی قطعه ۱۶"
-            />
+        {/* ۱. مشخصات اصلی پروژه و عوامل اجرایی (پُرکاربرد و ضروری) */}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                نام و موضوع پروژه *
+              </label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                placeholder="مثال: بهسازی و روشنایی قطعه ۱۶"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#5B6268]">کد پروژه</label>
+              <input
+                type="text"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+              />
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">کد پروژه</label>
-            <input
-              type="text"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            />
-          </div>
-        </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">نوع پروژه</label>
-            {!customTypeMode ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#5B6268]">وضعیت پروژه</label>
               <select
-                value={type}
-                onChange={(e) => {
-                  if (e.target.value === '__custom__') {
-                    setCustomTypeMode(true);
-                    setType('');
-                  } else {
-                    setType(e.target.value);
-                  }
-                }}
+                value={status}
+                onChange={(e) => setStatus(e.target.value as ProjectStatus)}
                 className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
               >
-                {availableTypes.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
+                {PROJECT_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
                   </option>
                 ))}
-                <option value="__custom__">سایر (ورود نوع دلخواه...)</option>
               </select>
-            ) : (
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={type}
-                  onChange={(e) => setType(e.target.value)}
-                  placeholder="نوع پروژه دلخواه..."
-                  className="flex-1 border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCustomTypeMode(false);
-                    setType('عمرانی');
-                  }}
-                  className="border border-[#CEC7B6] bg-[#FFFFFF] px-2.5 text-xs text-[#5B6573] cursor-pointer"
-                >
-                  لیست
-                </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#5B6268]">محل اجرا</label>
+              <input
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#5B6268]">محدوده / شرح خدمات</label>
+              <input
+                type="text"
+                value={serviceScope}
+                onChange={(e) => setServiceScope(e.target.value)}
+                placeholder="مثال: اجرای جدول‌گذاری، روشنایی و کف‌سازی"
+                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="border-t border-[#E2DDD0] pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#243B5A]">
+                کارفرما، پیمانکار و ناظر
               </div>
-            )}
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">وضعیت پروژه</label>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as ProjectStatus)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            >
-              {PROJECT_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-              پیشرفت فیزیکی (درصد)
-            </label>
-            <CleanNumericInput
-              min={0}
-              max={100}
-              unitLabel="درصد"
-              value={physicalProgress}
-              onValueChange={(_num, cleanStr) => setPhysicalProgress(cleanStr)}
-              placeholder="۰ تا ۱۰۰"
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">محدوده / شرح خدمات</label>
-            <input
-              type="text"
-              value={serviceScope}
-              onChange={(e) => setServiceScope(e.target.value)}
-              placeholder="مثال: اجرای جدول‌گذاری، روشنایی و کف‌سازی"
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">محل اجرا</label>
-            <input
-              type="text"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-              حوزه یا معاونت متولی
-            </label>
-            <input
-              type="text"
-              value={responsibleDepartment}
-              onChange={(e) => setResponsibleDepartment(e.target.value)}
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Stakeholders & People Bank Integration */}
-        <div className="border-t border-[#E2DDD0] pt-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-[#243B5A]">
-              عوامل اجرایی، پیمانکار، ناظر و مسئول پیگیری
-            </div>
-            {onEnsurePerson && (
-              <label className="flex items-center gap-1.5 text-[11px] text-[#5B6573] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoEnsurePeople}
-                  onChange={(e) => setAutoEnsurePeople(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[#243B5A]"
-                />
-                <span>ثبت خودکار پیمانکار / ناظر / مسئول در بانک اشخاص در صورت نبودن</span>
-              </label>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">کارفرما</label>
-              <input
-                type="text"
-                value={client}
-                onChange={(e) => setClient(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">پیمانکار یا مجری</label>
-              <input
-                type="text"
-                list="project-people-suggestions"
-                value={contractor}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setContractor(v);
-                  const matched = findPersonMatch(people, v);
-                  setContractorPersonId(matched?.id ?? '');
-                }}
-                placeholder="انتخاب از بانک اشخاص یا تایپ نام..."
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                نماینده پیمانکار
-              </label>
-              <input
-                type="text"
-                value={contractorRepName}
-                onChange={(e) => setContractorRepName(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">ناظر پروژه</label>
-              <input
-                type="text"
-                list="project-people-suggestions"
-                value={supervisorName}
-                onChange={(e) => {
-                  setSupervisorName(e.target.value);
-                  setSupervisorId(findPersonMatch(people, e.target.value)?.id ?? '');
-                }}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">مشاور پروژه</label>
-              <input
-                type="text"
-                list="project-people-suggestions"
-                value={consultantName}
-                onChange={(e) => {
-                  setConsultantName(e.target.value);
-                  setConsultantId(findPersonMatch(people, e.target.value)?.id ?? '');
-                }}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">مسئول پیگیری</label>
-              <input
-                type="text"
-                list="project-people-suggestions"
-                value={followUpOwner}
-                onChange={(e) => {
-                  setFollowUpOwner(e.target.value);
-                  setFollowUpOwnerId(findPersonMatch(people, e.target.value)?.id ?? '');
-                }}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">تلفن / راه ارتباطی</label>
-              <input
-                type="text"
-                value={contactPhone}
-                onChange={(e) => setContactPhone(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#5B6268]">واحدهای مرتبط</label>
-            <input
-              type="text"
-              value={relatedUnits}
-              onChange={(e) => setRelatedUnits(e.target.value)}
-              placeholder="مثال: اداره گلزار شهدا، معاونت فنی و عمرانی، امور مالی"
-              className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Contract, Budget Ref & Timeline */}
-        <div className="border-t border-[#E2DDD0] pt-4 space-y-3">
-          <div className="text-xs font-semibold text-[#243B5A]">
-            اطلاعات قرارداد، سقف ۲۵٪، برنامه زمانی و مرجع اعتبار
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">شماره قرارداد</label>
-              <input
-                type="text"
-                value={contractNumber}
-                onChange={(e) => setContractNumber(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">تاریخ قرارداد</label>
-              <JalaliDateInput
-                value={contractDate}
-                onChange={setContractDate}
-                ariaLabel="تاریخ قرارداد شمسی"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                مبلغ اولیه قرارداد (ریال)
-              </label>
-              <MoneyInput
-                value={initialContractAmount}
-                onValueChange={(_num, cleanStr) => setInitialContractAmount(cleanStr)}
-                placeholder="مبلغ قرارداد به ریال"
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-              {approvedAmendmentsSum !== 0 && (
-                <div className="mt-1 text-[11px] tabular-nums text-[#5B6573]">
-                  جمع الحاقیه‌های مصوب: {formatAmount(approvedAmendmentsSum)} ریال → مبلغ اصلاح‌شده:{' '}
-                  {formatAmount(Math.max(0, (Number(initialContractAmount) || 0) + approvedAmendmentsSum))}
-                </div>
+              {onEnsurePerson && (
+                <label className="flex items-center gap-1.5 text-[11px] text-[#5B6573] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoEnsurePeople}
+                    onChange={(e) => setAutoEnsurePeople(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#243B5A]"
+                  />
+                  <span>ثبت خودکار پیمانکار / ناظر / مسئول در بانک اشخاص</span>
+                </label>
               )}
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">مدت قرارداد</label>
-              <input
-                type="text"
-                value={contractDuration}
-                onChange={(e) => setContractDuration(e.target.value)}
-                placeholder="مثال: ۶ ماه شمسی"
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">تاریخ ابلاغ</label>
-              <JalaliDateInput
-                value={notificationDate}
-                onChange={setNotificationDate}
-                ariaLabel="تاریخ ابلاغ شمسی"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                تاریخ شروع برنامه‌ای
-              </label>
-              <JalaliDateInput
-                value={plannedStartDate}
-                onChange={setPlannedStartDate}
-                ariaLabel="تاریخ شروع برنامه‌ای"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                تاریخ پایان برنامه‌ای
-              </label>
-              <JalaliDateInput
-                value={plannedEndDate}
-                onChange={setPlannedEndDate}
-                ariaLabel="تاریخ پایان برنامه‌ای"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">سال مالی</label>
-              <input
-                type="text"
-                value={fiscalYear}
-                onChange={(e) => setFiscalYear(e.target.value)}
-                placeholder="مثال: ۱۴۰۵"
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">کد بودجه / ردیف</label>
-              <input
-                type="text"
-                value={budgetCode}
-                onChange={(e) => setBudgetCode(e.target.value)}
-                placeholder="کد بودجه مصوب..."
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">محل تأمین اعتبار</label>
-              <input
-                type="text"
-                value={fundingSource}
-                onChange={(e) => setFundingSource(e.target.value)}
-                placeholder="عمرانی / تملک دارایی / جاری..."
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">کارفرما</label>
+                <input
+                  type="text"
+                  value={client}
+                  onChange={(e) => setClient(e.target.value)}
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">پیمانکار یا مجری</label>
+                <input
+                  type="text"
+                  list="project-people-suggestions"
+                  value={contractor}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setContractor(v);
+                    const matched = findPersonMatch(people, v);
+                    setContractorPersonId(matched?.id ?? '');
+                  }}
+                  placeholder="انتخاب یا تایپ نام..."
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">ناظر پروژه</label>
+                <input
+                  type="text"
+                  list="project-people-suggestions"
+                  value={supervisorName}
+                  onChange={(e) => {
+                    setSupervisorName(e.target.value);
+                    setSupervisorId(findPersonMatch(people, e.target.value)?.id ?? '');
+                  }}
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">مشاور پروژه</label>
+                <input
+                  type="text"
+                  list="project-people-suggestions"
+                  value={consultantName}
+                  onChange={(e) => {
+                    setConsultantName(e.target.value);
+                    setConsultantId(findPersonMatch(people, e.target.value)?.id ?? '');
+                  }}
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 rounded-lg border border-[#E2DDD0] bg-[#FAF8F3] p-3">
-            <label className="flex items-center gap-2 text-xs font-medium text-[#243B5A] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={has25PercentAuthorization}
-                onChange={(e) => setHas25PercentAuthorization(e.target.checked)}
-                className="h-4 w-4 accent-[#243B5A]"
-              />
-              <span>دارای مجوز رسمی افزایش ۲۵٪ سقف قرارداد (بدون افزودن خودکار بدون مجوز)</span>
-            </label>
-            <input
-              type="text"
-              value={authorizationDocRef}
-              onChange={(e) => setAuthorizationDocRef(e.target.value)}
-              disabled={!has25PercentAuthorization}
-              placeholder="شماره و تاریخ نامه مجوز ۲۵٪..."
-              className="w-full border border-[#CEC7B6] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#2B3033] disabled:opacity-50"
-            />
-          </div>
-        </div>
-
-        <div className="border-t border-[#E2DDD0] pt-4">
-          <div className="mb-3 text-xs font-semibold text-[#243B5A]">
-            اطلاعات دستور ابلاغ مدیرعامل
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                شماره دستور مدیرعامل
-              </label>
-              <input
-                type="text"
-                value={ceoOrderNumber}
-                onChange={(e) => setCeoOrderNumber(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
+          <div className="border-t border-[#E2DDD0] pt-4 space-y-3">
+            <div className="text-xs font-semibold text-[#243B5A]">
+              مبلغ اولیه قرارداد و برنامه زمانی اصلی
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                تاریخ دستور مدیرعامل
-              </label>
-              <JalaliDateInput
-                value={ceoOrderDate}
-                onChange={setCeoOrderDate}
-                ariaLabel="تاریخ دستور مدیرعامل شمسی"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-                ملاحظات دستور ابلاغ
-              </label>
-              <input
-                type="text"
-                value={ceoOrderNotes}
-                onChange={(e) => setCeoOrderNotes(e.target.value)}
-                className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                  مبلغ اولیه قرارداد (ریال)
+                </label>
+                <MoneyInput
+                  value={initialContractAmount}
+                  onValueChange={(_num, cleanStr) => setInitialContractAmount(cleanStr)}
+                  placeholder="مبلغ قرارداد به ریال"
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+                {approvedAmendmentsSum !== 0 && (
+                  <div className="mt-1 text-[11px] tabular-nums text-[#5B6573]">
+                    اصلاح‌شده: {formatAmount(Math.max(0, (Number(initialContractAmount) || 0) + approvedAmendmentsSum))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                  تاریخ شروع برنامه‌ای
+                </label>
+                <JalaliDateInput
+                  value={plannedStartDate}
+                  onChange={setPlannedStartDate}
+                  ariaLabel="تاریخ شروع برنامه‌ای"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">مدت قرارداد</label>
+                <input
+                  type="text"
+                  value={contractDuration}
+                  onChange={(e) => setContractDuration(e.target.value)}
+                  placeholder="مثال: ۶ ماه شمسی"
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">تاریخ ابلاغ</label>
+                <JalaliDateInput
+                  value={notificationDate}
+                  onChange={setNotificationDate}
+                  ariaLabel="تاریخ ابلاغ شمسی"
+                />
+              </div>
             </div>
           </div>
         </div>
 
-        <div>
-          <label className="mb-1 block text-xs font-medium text-[#5B6268]">
-            خلاصه آخرین اقدام انجام‌شده (اختیاری)
-          </label>
-          <input
-            type="text"
-            value={latestActionSummary}
-            onChange={(e) => setLatestActionSummary(e.target.value)}
-            placeholder="مثال: بازدید مشترک ناظر و پیمانکار جهت تطبیق احجام..."
-            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-          />
-        </div>
+        {/* ۲. اطلاعات تکمیلی (جمع‌شده به‌صورت پیش‌فرض برای سادگی کار روزمره) */}
+        <div className="rounded-lg border border-[#E2DDD0] bg-[#FAF8F3]">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFields((prev) => !prev)}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F3EFE6] cursor-pointer"
+          >
+            <span>اطلاعات تکمیلی قرارداد، کدهای بودجه، دستور مدیرعامل و سوابق</span>
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5B6573]">
+              <span>{showAdvancedFields ? 'بستن بخش تکمیلی' : 'نمایش فیلدهای تکمیلی'}</span>
+              {showAdvancedFields ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </span>
+          </button>
 
-        <div>
-          <label className="mb-1 block text-xs font-medium text-[#5B6268]">توضیحات و سوابق</label>
-          <textarea
-            rows={3}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
-          />
+          {showAdvancedFields && (
+            <div className="space-y-4 border-t border-[#E2DDD0] bg-white p-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">نوع پروژه</label>
+                  {!customTypeMode ? (
+                    <select
+                      value={type}
+                      onChange={(e) => {
+                        if (e.target.value === '__custom__') {
+                          setCustomTypeMode(true);
+                          setType('');
+                        } else {
+                          setType(e.target.value);
+                        }
+                      }}
+                      className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                    >
+                      {availableTypes.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                      <option value="__custom__">سایر (ورود نوع دلخواه...)</option>
+                    </select>
+                  ) : (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={type}
+                        onChange={(e) => setType(e.target.value)}
+                        placeholder="نوع پروژه دلخواه..."
+                        className="flex-1 border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomTypeMode(false);
+                          setType('عمرانی');
+                        }}
+                        className="border border-[#CEC7B6] bg-[#FFFFFF] px-2.5 text-xs text-[#5B6573] cursor-pointer"
+                      >
+                        لیست
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                    پیشرفت فیزیکی (درصد)
+                  </label>
+                  <CleanNumericInput
+                    min={0}
+                    max={100}
+                    unitLabel="درصد"
+                    value={physicalProgress}
+                    onValueChange={(_num, cleanStr) => setPhysicalProgress(cleanStr)}
+                    placeholder="۰ تا ۱۰۰"
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                    حوزه یا معاونت متولی
+                  </label>
+                  <input
+                    type="text"
+                    value={responsibleDepartment}
+                    onChange={(e) => setResponsibleDepartment(e.target.value)}
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                    نماینده پیمانکار
+                  </label>
+                  <input
+                    type="text"
+                    value={contractorRepName}
+                    onChange={(e) => setContractorRepName(e.target.value)}
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">مسئول پیگیری</label>
+                  <input
+                    type="text"
+                    list="project-people-suggestions"
+                    value={followUpOwner}
+                    onChange={(e) => {
+                      setFollowUpOwner(e.target.value);
+                      setFollowUpOwnerId(findPersonMatch(people, e.target.value)?.id ?? '');
+                    }}
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">تلفن / راه ارتباطی</label>
+                  <input
+                    type="text"
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">واحدهای مرتبط</label>
+                  <input
+                    type="text"
+                    value={relatedUnits}
+                    onChange={(e) => setRelatedUnits(e.target.value)}
+                    placeholder="اداره گلزار شهدا، معاونت فنی..."
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">شماره قرارداد</label>
+                  <input
+                    type="text"
+                    value={contractNumber}
+                    onChange={(e) => setContractNumber(e.target.value)}
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">تاریخ قرارداد</label>
+                  <JalaliDateInput
+                    value={contractDate}
+                    onChange={setContractDate}
+                    ariaLabel="تاریخ قرارداد شمسی"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                    تاریخ پایان برنامه‌ای
+                  </label>
+                  <JalaliDateInput
+                    value={plannedEndDate}
+                    onChange={setPlannedEndDate}
+                    ariaLabel="تاریخ پایان برنامه‌ای"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">سال مالی</label>
+                  <input
+                    type="text"
+                    value={fiscalYear}
+                    onChange={(e) => setFiscalYear(e.target.value)}
+                    placeholder="مثال: ۱۴۰۵"
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">کد بودجه / ردیف</label>
+                  <input
+                    type="text"
+                    value={budgetCode}
+                    onChange={(e) => setBudgetCode(e.target.value)}
+                    placeholder="کد بودجه مصوب..."
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm tabular-nums text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#5B6268]">محل تأمین اعتبار</label>
+                  <input
+                    type="text"
+                    value={fundingSource}
+                    onChange={(e) => setFundingSource(e.target.value)}
+                    placeholder="عمرانی / تملک دارایی / جاری..."
+                    className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 rounded-lg border border-[#E2DDD0] bg-[#FAF8F3] p-3">
+                <label className="flex items-center gap-2 text-xs font-medium text-[#243B5A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={has25PercentAuthorization}
+                    onChange={(e) => setHas25PercentAuthorization(e.target.checked)}
+                    className="h-4 w-4 accent-[#243B5A]"
+                  />
+                  <span>دارای مجوز رسمی افزایش ۲۵٪ سقف قرارداد (بدون افزودن خودکار بدون مجوز)</span>
+                </label>
+                <input
+                  type="text"
+                  value={authorizationDocRef}
+                  onChange={(e) => setAuthorizationDocRef(e.target.value)}
+                  disabled={!has25PercentAuthorization}
+                  placeholder="شماره و تاریخ نامه مجوز ۲۵٪..."
+                  className="w-full border border-[#CEC7B6] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#2B3033] disabled:opacity-50"
+                />
+              </div>
+
+              <div className="border-t border-[#E2DDD0] pt-3">
+                <div className="mb-2.5 text-xs font-semibold text-[#243B5A]">
+                  اطلاعات دستور ابلاغ مدیرعامل
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                      شماره دستور مدیرعامل
+                    </label>
+                    <input
+                      type="text"
+                      value={ceoOrderNumber}
+                      onChange={(e) => setCeoOrderNumber(e.target.value)}
+                      className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                      تاریخ دستور مدیرعامل
+                    </label>
+                    <JalaliDateInput
+                      value={ceoOrderDate}
+                      onChange={setCeoOrderDate}
+                      ariaLabel="تاریخ دستور مدیرعامل شمسی"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                      ملاحظات دستور ابلاغ
+                    </label>
+                    <input
+                      type="text"
+                      value={ceoOrderNotes}
+                      onChange={(e) => setCeoOrderNotes(e.target.value)}
+                      className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">
+                  خلاصه آخرین اقدام انجام‌شده (اختیاری)
+                </label>
+                <input
+                  type="text"
+                  value={latestActionSummary}
+                  onChange={(e) => setLatestActionSummary(e.target.value)}
+                  placeholder="مثال: بازدید مشترک ناظر و پیمانکار جهت تطبیق احجام..."
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#5B6268]">توضیحات و سوابق</label>
+                <textarea
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full border border-[#CEC7B6] bg-[#FAF8F3] px-3 py-2 text-sm text-[#2B3033] focus:border-[#243B5A] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2.5 border-t border-[#E2DDD0] pt-4">

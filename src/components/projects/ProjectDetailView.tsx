@@ -69,6 +69,9 @@ import {
   createEmptyCostControlLedger,
   deleteProjectRelation,
   DossierRegisterId,
+  formatNumberFaSigned,
+  formatRialFaSigned,
+  getEffectiveWorkOrderStatus,
   loadProjectCostControlLedger,
   loadProjectRelations,
   ProjectCostControlLedger,
@@ -1838,6 +1841,198 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
         </div>
 
+        {/* خلاصه ۹ شاخص کلیدی پرونده (مبتنی بر داده واقعی؛ بدون اختلاط واحدها) */}
+        {(() => {
+          const loadingText = 'در حال بارگذاری...';
+          if (!costLedgerLoaded) {
+            const approvedBudget = budget?.approvedCredit ?? 0;
+            const pendingTiles = [
+              {
+                label: 'اعتبار / بودجه مصوب پروژه',
+                value: approvedBudget > 0 ? formatRialFaSigned(approvedBudget) : 'ثبت‌نشده',
+              },
+              { label: 'جمع مبلغ دستورکارهای ثبت‌شده', value: loadingText },
+              { label: 'تعداد دستورکارهای فعال', value: loadingText },
+              { label: 'مبلغ کل کارکرد تأییدشده فنی', value: loadingText },
+              { label: 'مقدار کل کارکرد ثبت‌شده', value: loadingText },
+              { label: 'جمع مبلغ صورت‌وضعیت‌های تولیدشده', value: loadingText },
+              { label: 'مانده مقداری دستورکارها', value: loadingText },
+              { label: 'مانده ریالی دستورکارها', value: loadingText },
+              { label: 'مانده اعتبار / بودجه پروژه', value: loadingText },
+            ];
+            return (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {pendingTiles.map((tile) => (
+                  <div
+                    key={tile.label}
+                    className="rounded-lg border border-[#ECE7DC] bg-[#FAF8F3] px-3 py-2"
+                  >
+                    <div className="text-[10.5px] text-[#788290]">{tile.label}</div>
+                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-[#263448]">
+                      {tile.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+
+          const techMetrics = computeTechnicalOfficeProjectMetrics({
+            project,
+            budget,
+            ledger: costLedger,
+          });
+          const activeWos = (costLedger.workOrders ?? []).filter(
+            (w) => w && w.projectId === project.id && getEffectiveWorkOrderStatus(w) !== 'لغوشده'
+          );
+          const woUnitById = new Map(activeWos.map((w) => [w.id, (w.unit || 'عدد').trim() || 'عدد']));
+          const approvedReps = (costLedger.executionReports ?? []).filter(
+            (r) => r && r.projectId === project.id && r.status === 'تأیید فنی'
+          );
+          const activeRecordedReps = (costLedger.executionReports ?? []).filter(
+            (r) =>
+              r &&
+              r.projectId === project.id &&
+              r.status !== 'برگشت برای اصلاح' &&
+              r.status !== 'ردشده'
+          );
+
+          const recordedQtyByUnit = new Map<string, number>();
+          for (const rep of activeRecordedReps) {
+            const unit = (rep.unit || woUnitById.get(rep.workOrderId) || 'عدد').trim() || 'عدد';
+            const qty = Number(rep.quantity);
+            if (Number.isFinite(qty) && qty !== 0) {
+              recordedQtyByUnit.set(unit, (recordedQtyByUnit.get(unit) ?? 0) + qty);
+            }
+          }
+          const recordedQtyLabel =
+            recordedQtyByUnit.size === 0
+              ? 'ثبت‌نشده'
+              : Array.from(recordedQtyByUnit.entries())
+                  .map(([unit, qty]) => `${formatNumberFaSigned(qty, 2)} ${unit}`)
+                  .join(' · ');
+
+          const approvedQtyByWo = new Map<string, number>();
+          for (const rep of approvedReps) {
+            const qty = Number(rep.quantity);
+            if (Number.isFinite(qty)) {
+              approvedQtyByWo.set(rep.workOrderId, (approvedQtyByWo.get(rep.workOrderId) ?? 0) + qty);
+            }
+          }
+          const remainingQtyByUnit = new Map<string, number>();
+          for (const wo of activeWos) {
+            const woQty = Number(wo.quantity);
+            if (!Number.isFinite(woQty) || woQty === 0) continue;
+            const unit = (wo.unit || 'عدد').trim() || 'عدد';
+            const rem = woQty - (approvedQtyByWo.get(wo.id) ?? 0);
+            remainingQtyByUnit.set(unit, (remainingQtyByUnit.get(unit) ?? 0) + rem);
+          }
+          const remainingQtyLabel =
+            remainingQtyByUnit.size === 0
+              ? 'ثبت‌نشده'
+              : Array.from(remainingQtyByUnit.entries())
+                  .map(([unit, qty]) => `${formatNumberFaSigned(qty, 2)} ${unit}`)
+                  .join(' · ');
+
+          const generatedStatementsTotalRial =
+            techMetrics.draftOrReviewStatementsAmountRial +
+            techMetrics.supervisorApprovedStatementsAmountRial +
+            techMetrics.issuedOrSentStatementsAmountRial;
+          const remainingWorkOrdersRial =
+            techMetrics.workOrderCommitmentRial - techMetrics.actualApprovedWorkRial;
+
+          const kpiTiles: Array<{ label: string; value: string; tone?: 'neutral' | 'good' | 'warn' }> = [
+            {
+              label: 'اعتبار / بودجه مصوب پروژه',
+              value:
+                techMetrics.approvedBudgetRial > 0
+                  ? formatRialFaSigned(techMetrics.approvedBudgetRial)
+                  : 'ثبت‌نشده',
+            },
+            {
+              label: 'جمع مبلغ دستورکارهای ثبت‌شده',
+              value:
+                activeWos.length > 0
+                  ? formatRialFaSigned(techMetrics.workOrderCommitmentRial)
+                  : 'ثبت‌نشده',
+            },
+            {
+              label: 'تعداد دستورکارهای فعال',
+              value:
+                activeWos.length > 0 ? `${toPersianDigits(activeWos.length)} دستورکار` : 'ثبت‌نشده',
+            },
+            {
+              label: 'مبلغ کل کارکرد تأییدشده فنی',
+              value:
+                approvedReps.length > 0
+                  ? formatRialFaSigned(techMetrics.actualApprovedWorkRial)
+                  : 'ثبت‌نشده',
+              tone: approvedReps.length > 0 ? 'good' : 'neutral',
+            },
+            {
+              label: 'مقدار کل کارکرد ثبت‌شده',
+              value: recordedQtyLabel,
+            },
+            {
+              label: 'جمع مبلغ صورت‌وضعیت‌های تولیدشده',
+              value:
+                techMetrics.activeGeneratedStatementsCount > 0
+                  ? `${formatRialFaSigned(generatedStatementsTotalRial)} (${toPersianDigits(techMetrics.activeGeneratedStatementsCount)} فقره)`
+                  : 'ثبت‌نشده',
+            },
+            {
+              label: 'مانده مقداری دستورکارها',
+              value: remainingQtyLabel,
+            },
+            {
+              label: 'مانده ریالی دستورکارها',
+              value: activeWos.length > 0 ? formatRialFaSigned(remainingWorkOrdersRial) : 'ثبت‌نشده',
+              tone: activeWos.length > 0 && remainingWorkOrdersRial < 0 ? 'warn' : 'neutral',
+            },
+            {
+              label: 'مانده اعتبار / بودجه پروژه',
+              value:
+                techMetrics.approvedBudgetRial > 0
+                  ? formatRialFaSigned(techMetrics.remainingBudgetRial)
+                  : 'ثبت‌نشده',
+              tone:
+                techMetrics.approvedBudgetRial > 0 && techMetrics.remainingBudgetRial < 0
+                  ? 'warn'
+                  : 'neutral',
+            },
+          ];
+
+          return (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {kpiTiles.map((tile) => (
+                <div
+                  key={tile.label}
+                  className={`rounded-lg border px-3 py-2 ${
+                    tile.tone === 'good'
+                      ? 'border-[#B6D1C2] bg-[#F4FAF6]'
+                      : tile.tone === 'warn'
+                        ? 'border-[#DFB8B8] bg-[#FBF1F1]'
+                        : 'border-[#ECE7DC] bg-[#FAF8F3]'
+                  }`}
+                >
+                  <div className="text-[10.5px] text-[#788290]">{tile.label}</div>
+                  <div
+                    className={`mt-0.5 text-xs font-semibold tabular-nums ${
+                      tile.tone === 'good'
+                        ? 'text-[#1E4D38]'
+                        : tile.tone === 'warn'
+                          ? 'text-[#9E3B3B]'
+                          : 'text-[#263448]'
+                    }`}
+                  >
+                    {tile.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+
         {exportFeedback && (
           <div
             role={exportFeedback.kind === 'error' ? 'alert' : 'status'}
@@ -2327,6 +2522,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     }}
                     onOpenStatementsRegister={() =>
                       handleSelectRegister('minutes', undefined, { pushReturnFromWorkOrders: true })
+                    }
+                    onUploadAttachment={async (file) =>
+                      store.addAttachment(file, {
+                        projectId: project.id,
+                        documentType: 'مستند کارکرد دستورکار',
+                        documentDate: todayIsoDate(),
+                      })
                     }
                     onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
                     onDirtyChange={setWoDirty}

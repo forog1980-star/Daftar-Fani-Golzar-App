@@ -70,6 +70,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     [store.projectImages]
   );
 
+  const budgetByProjectId = useMemo(
+    () => new Map(store.budgets.map((b) => [b.projectId, b])),
+    [store.budgets]
+  );
+
   const projectTypes = useMemo(() => {
     const set = new Set<string>(['فرهنگی', 'عمرانی', 'بهسازی', 'مرمت']);
     store.projects.forEach((p) => set.add(p.type));
@@ -425,8 +430,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 <tr className="border-b border-[#E2DDD2] bg-[#F2EEE6] text-xs text-[#5B6573]">
                   <th className="px-4 py-3 font-medium">تصویر و موضوع پروژه</th>
                   <th className="px-4 py-3 font-medium">نوع و وضعیت</th>
-                  <th className="px-4 py-3 font-medium">پیمانکار / مجری</th>
-                  <th className="px-4 py-3 font-medium">مبلغ قرارداد (ریال)</th>
+                  <th className="px-4 py-3 font-medium">پیمانکار و ناظر</th>
+                  <th className="px-4 py-3 font-medium">اعتبار / مبلغ (ریال)</th>
                   <th className="px-4 py-3 font-medium">پیشرفت</th>
                   <th className="px-4 py-3 font-medium">ابلاغ</th>
                   <th className="px-4 py-3 font-medium">عملیات</th>
@@ -437,6 +442,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   const enabledStages = p.stages.filter((s) => s.enabled);
                   const doneStages = enabledStages.filter((s) => s.status === 'انجام‌شده').length;
                   const pImg = projectImageMap.get(p.id);
+                  const projectBudget = budgetByProjectId.get(p.id);
+                  const approvedCredit = projectBudget?.approvedCredit ?? 0;
+                  const contractAmt = calculateContractSummary(p).modifiedContractAmount;
+                  const hasRecordedProgress = p.physicalProgress > 0 || doneStages > 0;
                   return (
                     <tr key={p.id} className="animate-table-row-in hover:bg-[#FAF8F3]">
                       <td className="px-4 py-3">
@@ -482,14 +491,26 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                         </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-[#263448]">
-                        {p.contractor || 'تعیین‌نشده'}
+                        <div className="font-medium">{p.contractor || 'ثبت‌نشده'}</div>
+                        <div className="mt-0.5 text-[11px] text-[#64707D]">
+                          ناظر: {p.supervisorName || 'ثبت‌نشده'}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-xs tabular-nums text-[#263448] whitespace-nowrap">
-                        {formatAmount(calculateContractSummary(p).modifiedContractAmount)}
+                        <div className="font-medium">
+                          {approvedCredit > 0 ? `اعتبار: ${formatAmount(approvedCredit)}` : 'اعتبار: ثبت‌نشده'}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#64707D]">
+                          قرارداد: {contractAmt > 0 ? formatAmount(contractAmt) : 'ثبت‌نشده'}
+                        </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="text-xs font-semibold tabular-nums text-[#243B5A]">
-                          {toPersianDigits(p.physicalProgress)}٪
+                        <div
+                          className={`text-xs font-semibold tabular-nums ${
+                            hasRecordedProgress ? 'text-[#243B5A]' : 'text-[#788290]'
+                          }`}
+                        >
+                          {hasRecordedProgress ? `${toPersianDigits(p.physicalProgress)}٪` : 'ثبت‌نشده'}
                         </div>
                         <div className="text-[11px] tabular-nums text-[#788290]">
                           {toPersianDigits(doneStages)} از {toPersianDigits(enabledStages.length)} مرحله
@@ -543,6 +564,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             (s, p) => s + calculateContractSummary(p).modifiedContractAmount,
             0
           );
+          const totalApprovedCredit = filtered.reduce(
+            (s, p) => s + (budgetByProjectId.get(p.id)?.approvedCredit ?? 0),
+            0
+          );
           const avgProgress =
             filtered.length > 0
               ? Math.round(
@@ -566,7 +591,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 showDateAndNumber: true,
               },
               narrativeParagraphs: [
-                `این گزارش شامل مشخصات، کد پرونده، وضعیت اجرایی، پیمانکار، مبلغ قرارداد و پیشرفت فیزیکی ${toPersianDigits(filtered.length)} پرونده پروژه ثبت‌شده در دفتر فنی اداره گلزار شهدا است.`,
+                `این گزارش شامل مشخصات، کد پرونده، وضعیت اجرایی، پیمانکار، ناظر، اعتبار مصوب، مبلغ قرارداد و پیشرفت فیزیکی ${toPersianDigits(filtered.length)} پرونده پروژه ثبت‌شده در دفتر فنی اداره گلزار شهدا است.`,
                 `از میان پرونده‌های این فهرست، ${toPersianDigits(inProg)} پروژه در حال اجرا، ${toPersianDigits(issue)} پروژه دارای مشکل و ${toPersianDigits(done)} پروژه تکمیل‌شده بوده و میانگین پیشرفت فیزیکی معادل ${toPersianDigits(avgProgress)} درصد است.`,
               ],
               summaryRows: [
@@ -574,6 +599,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 { label: 'در حال اجرا / دارای مشکل', value: `${toPersianDigits(inProg)} / ${toPersianDigits(issue)}` },
                 { label: 'تکمیل‌شده', value: `${toPersianDigits(done)} پرونده` },
                 { label: 'میانگین پیشرفت فیزیکی', value: `${toPersianDigits(avgProgress)} درصد` },
+                { label: 'جمع اعتبار مصوب (ریال)', value: formatAmount(totalApprovedCredit) },
                 { label: 'جمع مبلغ قراردادها (ریال)', value: formatAmount(totalContract) },
               ],
               headers: [
@@ -582,20 +608,35 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 'نوع',
                 'وضعیت',
                 'پیمانکار / مجری',
+                'ناظر',
+                'اعتبار مصوب (ریال)',
                 'مبلغ قرارداد (ریال)',
                 'پیشرفت فیزیکی',
                 'تاریخ ابلاغ',
               ],
-              rows: filtered.map((p) => [
-                p.code,
-                p.title,
-                p.type,
-                p.status,
-                p.contractor || '—',
-                formatAmount(calculateContractSummary(p).modifiedContractAmount),
-                `${toPersianDigits(p.physicalProgress)}٪`,
-                formatJalaliDate(p.notificationDate),
-              ]),
+              rows: filtered.map((p) => {
+                const doneStagesCount = p.stages.filter(
+                  (st) => st.enabled && st.status === 'انجام‌شده'
+                ).length;
+                const creditVal = budgetByProjectId.get(p.id)?.approvedCredit ?? 0;
+                const contractVal = calculateContractSummary(p).modifiedContractAmount;
+                const progressLabel =
+                  p.physicalProgress > 0 || doneStagesCount > 0
+                    ? `${toPersianDigits(p.physicalProgress)}٪`
+                    : 'ثبت‌نشده';
+                return [
+                  p.code,
+                  p.title,
+                  p.type,
+                  p.status,
+                  p.contractor || 'ثبت‌نشده',
+                  p.supervisorName || 'ثبت‌نشده',
+                  creditVal > 0 ? formatAmount(creditVal) : 'ثبت‌نشده',
+                  contractVal > 0 ? formatAmount(contractVal) : 'ثبت‌نشده',
+                  progressLabel,
+                  formatJalaliDate(p.notificationDate),
+                ];
+              }),
             },
           };
         }}

@@ -188,6 +188,8 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<CostControlWorkOrder | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const formSnapshotRef = useRef<string>('');
 
   // Form fields
@@ -587,12 +589,16 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       : null;
 
   const executeSave = async (): Promise<boolean> => {
-    const qty = parseSignedNum(fQty);
-    const unitCost = parseSignedNum(fUnitCost);
-    if (qty === null || unitCost === null) {
-      setFeedback({ tone: 'error', text: 'وارد کردن مقدار و بهای واحد عددی معتبر الزامی است.' });
-      return false;
-    }
+    if (savingRef.current) return false;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const qty = parseSignedNum(fQty);
+      const unitCost = parseSignedNum(fUnitCost);
+      if (qty === null || unitCost === null) {
+        setFeedback({ tone: 'error', text: 'وارد کردن مقدار و بهای واحد عددی معتبر الزامی است.' });
+        return false;
+      }
 
     let topicAllocations: WorkOrderTopicAllocation[] | undefined;
     if (fLinkedItemIds.length > 1 && fAllocationMode === 'custom') {
@@ -735,13 +741,17 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     setActiveWoId(savedId);
     setDetailView('overview');
     setMode('detail');
-    setFeedback({
-      tone: 'success',
-      text: editingId
-        ? 'تغییرات دستورکار با موفقیت ذخیره شد.'
-        : 'دستورکار جدید با موفقیت ثبت شد و در محاسبات مالی و گزارش‌ها منظور گردید.',
-    });
-    return true;
+      setFeedback({
+        tone: 'success',
+        text: editingId
+          ? 'تغییرات دستورکار با موفقیت ذخیره شد.'
+          : 'دستورکار جدید با موفقیت ثبت شد و در محاسبات مالی و گزارش‌ها منظور گردید.',
+      });
+      return true;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1448,9 +1458,14 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           </div>
           <button
             type="submit"
-            className="rounded-lg bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
+            disabled={saving}
+            className="rounded-lg bg-[#2D6A4F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            {editingId ? 'ذخیره تغییرات دستورکار' : 'ثبت و ذخیره دستورکار'}
+            {saving
+              ? 'در حال ثبت...'
+              : editingId
+                ? 'ذخیره تغییرات دستورکار'
+                : 'ثبت و ذخیره دستورکار'}
           </button>
         </div>
 

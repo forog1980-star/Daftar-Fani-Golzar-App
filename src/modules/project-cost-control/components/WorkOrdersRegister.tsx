@@ -144,6 +144,14 @@ function statusBadgeClass(status: WorkOrderStatus): string {
   }
 }
 
+// Stable catalog stage excluded from new work-order linking (historical links remain read-only).
+const EXCLUDED_WORK_ORDER_STAGE_KEY = 'payment';
+const EXCLUDED_WORK_ORDER_STAGE_ID = 'stg_payment';
+
+function isExcludedPaymentStage(stage: Project['stages'][number]): boolean {
+  return stage.key === EXCLUDED_WORK_ORDER_STAGE_KEY || stage.id === EXCLUDED_WORK_ORDER_STAGE_ID;
+}
+
 export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   project,
   ledger,
@@ -1281,11 +1289,16 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
               <p className="text-[#788290]">مرحله‌ای متصل نشده است.</p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
-                {linkedStageIds.map((sid) => (
-                  <span key={sid} className="rounded-md border border-[#CAD6E6] bg-[#F4F7FB] px-2.5 py-1 text-[11px] text-[#1D3250]">
-                    {stageById.get(sid)?.title || sid}
-                  </span>
-                ))}
+                {linkedStageIds.map((sid) => {
+                  const st = stageById.get(sid);
+                  const isLegacyPayment = st ? isExcludedPaymentStage(st) : sid === EXCLUDED_WORK_ORDER_STAGE_ID;
+                  return (
+                    <span key={sid} className="rounded-md border border-[#CAD6E6] bg-[#F4F7FB] px-2.5 py-1 text-[11px] text-[#1D3250]">
+                      {st?.title || sid}
+                      {isLegacyPayment ? ' (سابقه قدیمی)' : ''}
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1784,17 +1797,30 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           <div className="rounded-xl border border-[#E2DDD2] bg-white p-3 space-y-2">
             <div className="text-xs font-bold text-[#1D3250]">مراحل اجرایی مرتبط</div>
             <div className="max-h-36 overflow-y-auto space-y-1">
-              {project.stages.map((st) => (
-                <label key={st.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={fLinkedStageIds.includes(st.id)}
-                    onChange={() => setFLinkedStageIds((prev) => toggleId(prev, st.id))}
-                    className="h-3.5 w-3.5 accent-[#243B5A]"
-                  />
-                  <span className="truncate">{st.title}</span>
-                </label>
-              ))}
+              {project.stages
+                .filter((st) => !isExcludedPaymentStage(st))
+                .map((st) => (
+                  <label key={st.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fLinkedStageIds.includes(st.id)}
+                      onChange={() => setFLinkedStageIds((prev) => toggleId(prev, st.id))}
+                      className="h-3.5 w-3.5 accent-[#243B5A]"
+                    />
+                    <span className="truncate">{st.title}</span>
+                  </label>
+                ))}
+              {project.stages
+                .filter((st) => isExcludedPaymentStage(st) && fLinkedStageIds.includes(st.id))
+                .map((st) => (
+                  <div
+                    key={st.id}
+                    className="flex items-center gap-1.5 rounded border border-[#E2DDD2] bg-[#FAF8F3] px-2 py-1 text-[11px] text-[#64707D]"
+                  >
+                    <span className="truncate">{st.title}</span>
+                    <span className="shrink-0 text-[10px] text-[#788290]">(سابقه قدیمی — فقط‌خواندنی)</span>
+                  </div>
+                ))}
             </div>
           </div>
           <div className="rounded-xl border border-[#E2DDD2] bg-white p-3 space-y-2">

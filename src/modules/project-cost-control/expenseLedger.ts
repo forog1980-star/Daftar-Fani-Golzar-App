@@ -31,6 +31,9 @@ export interface UnifiedExpenseDocView {
   createdAt: string;
   updatedAt: string;
   history: ProjectExpenseDocumentHistoryEntry[];
+  needsManualReview?: boolean;
+  manualReviewReason?: string;
+  possibleDuplicateOfId?: string;
 }
 
 export interface CategoryExpenseTotal {
@@ -48,6 +51,8 @@ export interface ProjectExpenseTotalsSummary {
   legacyExecutionReportTotalRial: number;
   legacyReviewDossierTotalRial: number;
   standaloneTotalRial: number;
+  potentialDuplicatesCount: number;
+  manualReviewDocsCount: number;
   byCategory: CategoryExpenseTotal[];
   byWorkOrder: Record<string, { totalAmountRial: number; docsCount: number }>;
   byTopic: Record<string, { totalAmountRial: number; docsCount: number }>;
@@ -77,6 +82,43 @@ function safeNum(v: unknown): number {
 function normalizeCategory(raw?: string): string {
   const trimmed = String(raw ?? '').trim();
   return trimmed || FALLBACK_CATEGORY;
+}
+
+function normalizeDocNumberKey(raw?: string): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\s\-_/]+/g, '')
+    .toLowerCase();
+}
+
+function normalizeTitleKey(raw?: string): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .toLowerCase();
+}
+
+function buildExpenseFingerprint(doc: {
+  documentNumber?: string;
+  title?: string;
+  amount: number;
+  documentDate?: string;
+  workOrderId?: string;
+}): string | null {
+  const amt = Math.round(Math.max(0, safeNum(doc.amount)));
+  if (amt <= 0) return null;
+  const dateKey = String(doc.documentDate ?? '').trim();
+  const numKey = normalizeDocNumberKey(doc.documentNumber);
+  if (numKey) {
+    return `docnum:${numKey}|${amt}|${dateKey}`;
+  }
+  const titleKey = normalizeTitleKey(doc.title);
+  if (!titleKey || !dateKey) return null;
+  return `title:${titleKey}|${amt}|${dateKey}|${doc.workOrderId || ''}`;
 }
 
 /**
@@ -197,16 +239,47 @@ export function getUnifiedProjectExpenseDocs(
     }
   }
 
+  const execReportById = new Map(
+    (ledger.executionReports ?? [])
+      .filter((r) => r && r.id && r.projectId === ledger.projectId)
+      .map((r) => [r.id, r])
+  );
+
   // 3) Legacy review dossier invoice/expense documents
   for (const dos of ledger.reviewDossiers ?? []) {
     if (!dos || dos.projectId !== ledger.projectId) continue;
     for (const dd of dos.documents ?? []) {
       if (!dd || !dd.id || seenIds.has(dd.id)) continue;
       if (dd.kind !== 'فاکتور' && dd.kind !== 'سند هزینه') continue;
-      // Skip dossier docs that explicitly reference an execution report already tracked
-      if (dd.sourceRefType === 'execution-report' && dd.sourceRefId) continue;
-      seenIds.add(dd.id);
       const amount = Math.max(0, safeNum(dd.amount));
+      let needsManualReview = false;
+      let manualReviewReason: string | undefined;
+
+      // Never blindly skip on sourceRefType === 'execution-report'!
+      // Only skip if the referenced execution report actually exists AND holds the same expense doc.
+      if (dd.sourceRefType === 'execution-report' && dd.sourceRefId) {
+        const refRep = execReportById.get(dd.sourceRefId);
+        if (refRep) {
+          const ddNum = normalizeDocNumberKey(dd.documentNumber);
+          const matchingNested = (refRep.expenseDocs ?? []).find((ed) => {
+            if (!ed || !ed.id) return false;
+            if (ed.id === dd.id) return true;
+            const sameAmt = Math.round(Math.max(0, safeNum(ed.amount))) === Math.round(amount);
+            const edNum = normalizeDocNumberKey(ed.documentNumber);
+            return sameAmt && Boolean(ddNum) && ddNum === edNum;
+          });
+          if (matchingNested) {
+            continue;
+          }
+          needsManualReview = true;
+          manualReviewReason = `ارجاع به گزارش اجرا (${refRep.reportNumber || refRep.id}) دارد اما سند هزینه متناظری در آن گزارش یافت نشد — نیازمند بررسی دستی`;
+        } else {
+          needsManualReview = true;
+          manualReviewReason = `ارجاع به گزارش اجرا (${dd.sourceRefId}) در سوابق پروژه یافت نشد — حذف خودکار انجام نشد و نیازمند بررسی دستی است`;
+        }
+      }
+
+      seenIds.add(dd.id);
       const dossierTopic =
         (Array.isArray(dd.topicAllocations) && dd.topicAllocations.length === 1
           ? dd.topicAllocations[0]?.itemId
@@ -231,7 +304,29 @@ export function getUnifiedProjectExpenseDocs(
         createdAt: dd.addedAt || dos.createdAt || '',
         updatedAt: dd.addedAt || dos.updatedAt || '',
         history: [],
+        needsManualReview: needsManualReview || undefined,
+        manualReviewReason,
       });
+    }
+  }
+
+  // Non-destructive duplicate detection across DIFFERENT IDs:
+  // Never auto-merge or drop ambiguous entries; flag them clearly for manual review.
+  const firstByFingerprint = new Map<string, UnifiedExpenseDocView>();
+  for (const doc of out) {
+    if (doc.status !== 'فعال') continue;
+    const fp = buildExpenseFingerprint(doc);
+    if (!fp) continue;
+    const first = firstByFingerprint.get(fp);
+    if (!first) {
+      firstByFingerprint.set(fp, doc);
+    } else if (first.id !== doc.id) {
+      doc.possibleDuplicateOfId = first.id;
+      doc.needsManualReview = true;
+      const dupMsg = `احتمال تکراری بودن با «${first.title}» (${first.sourceLabel} — شناسه متفاوت) — هر دو حفظ شده‌اند و نیازمند بررسی دستی هستند`;
+      doc.manualReviewReason = doc.manualReviewReason
+        ? `${doc.manualReviewReason} | ${dupMsg}`
+        : dupMsg;
     }
   }
 
@@ -262,8 +357,12 @@ export function computeProjectExpenseTotals(
   let legacyExecutionReportTotalRial = 0;
   let legacyReviewDossierTotalRial = 0;
   let standaloneTotalRial = 0;
+  let potentialDuplicatesCount = 0;
+  let manualReviewDocsCount = 0;
 
   for (const doc of docs) {
+    if (doc.needsManualReview) manualReviewDocsCount++;
+    if (doc.possibleDuplicateOfId) potentialDuplicatesCount++;
     if (doc.status === 'باطل‌شده') {
       voidedDocsCount++;
       continue;
@@ -312,6 +411,8 @@ export function computeProjectExpenseTotals(
     legacyExecutionReportTotalRial,
     legacyReviewDossierTotalRial,
     standaloneTotalRial,
+    potentialDuplicatesCount,
+    manualReviewDocsCount,
     byCategory: Array.from(categoryMap.values()),
     byWorkOrder,
     byTopic,

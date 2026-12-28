@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Edit2,
   FileText,
@@ -384,6 +385,42 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         </div>
       )}
 
+      {budgetSummary.remainingBudgetRial < 0 && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[#DFB8B8] bg-[#FBF1F1] px-3.5 py-2.5 text-xs text-[#8A2E2E]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <div className="font-bold">هشدار اضافه‌هزینه پروژه</div>
+            <div className="mt-0.5 tabular-nums">
+              مجموع هزینه واقعی اسناد فعال ({formatRialFaSigned(budgetSummary.totalActualExpenseRial)}) به میزان{' '}
+              <strong>{formatRialFaSigned(Math.abs(budgetSummary.remainingBudgetRial))}</strong> از بودجه مصوب پروژه فراتر رفته است.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {expenseTotals.manualReviewDocsCount > 0 && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-[#E6C7A8] bg-[#FDF6EE] px-3.5 py-2.5 text-xs text-[#7A4B16]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <div className="font-bold">
+              {toPersianDigits(expenseTotals.manualReviewDocsCount)} سند هزینه نیازمند بررسی دستی
+            </div>
+            <div className="mt-0.5">
+              {expenseTotals.potentialDuplicatesCount > 0
+                ? `${toPersianDigits(expenseTotals.potentialDuplicatesCount)} مورد احتمال تکراری بودن با شناسه متفاوت دارد. `
+                : ''}
+              هیچ سندی به‌صورت خودکار حذف یا ادغام نشده است؛ موارد علامت‌گذاری‌شده در جدول زیر را بررسی کنید.
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Separated KPI Cards — Zero Double Deduction */}
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5 tabular-nums">
         <div className="rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] p-3">
@@ -414,7 +451,11 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               : 'border-[#B6D1C2] bg-[#EEF6F1]'
           }`}
         >
-          <div className="text-[10.5px] text-[#1E4D38]">
+          <div
+            className={`text-[10.5px] ${
+              budgetSummary.remainingBudgetRial < 0 ? 'text-[#8A2E2E]' : 'text-[#1E4D38]'
+            }`}
+          >
             مانده بودجه پروژه (مصوب − هزینه واقعی)
           </div>
           <div
@@ -425,7 +466,9 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
             {formatRialFaSigned(budgetSummary.remainingBudgetRial)}
           </div>
           <div className="text-[10px] text-[#526071]">
-            بدون دوباره‌کسر کارکرد اجرایی
+            {budgetSummary.remainingBudgetRial < 0
+              ? 'اضافه‌هزینه نسبت به بودجه مصوب'
+              : 'بدون دوباره‌کسر کارکرد اجرایی'}
           </div>
         </div>
         <div className="rounded-xl border border-[#E2DDD0] bg-white p-3">
@@ -916,6 +959,12 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                       {isVoid && doc.voidReason && (
                         <div className="mt-0.5 text-[10px] text-[#8A2E2E]">
                           علت ابطال: {doc.voidReason}
+                        </div>
+                      )}
+                      {doc.needsManualReview && doc.manualReviewReason && (
+                        <div className="mt-1 inline-flex items-start gap-1 rounded border border-[#E6C7A8] bg-[#FDF6EE] px-2 py-0.5 text-[10px] text-[#7A4B16]">
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                          <span>{doc.manualReviewReason}</span>
                         </div>
                       )}
                     </td>

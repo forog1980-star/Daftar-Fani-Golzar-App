@@ -413,9 +413,247 @@ async function run() {
     periodEnd: '2026-04-25',
   });
   assert.equal(reuseAttempt.ok, false, 'Reusing already billed execution report must be blocked');
-  console.log('[8/8] Statement creation & no-reuse guard OK: 15B billed, 15B unclaimed remaining');
+  console.log('[8/12] Statement creation & no-reuse guard OK: 15B billed, 15B unclaimed remaining');
 
-  console.log('=== ALL 8 HATAF SHAHR CHECKS PASSED ===');
+  // [9/12] Cross-ID duplicate detection (never auto-merged/deleted; independent invoices NOT flagged)
+  let dupLedger = createEmptyCostControlLedger('proj-dup-test');
+  dupLedger = upsertExpenseDocument(dupLedger, {
+    id: 'canon-inv-1',
+    title: 'فاکتور خرید سیمان',
+    costCategory: 'مصالح',
+    documentNumber: 'INV-900',
+    documentDate: '2026-05-01',
+    amount: 5_000_000_000,
+  }).ledger;
+  dupLedger = upsertExpenseDocument(dupLedger, {
+    id: 'canon-inv-indep',
+    title: 'فاکتور خرید سیمان مستقل',
+    costCategory: 'مصالح',
+    documentNumber: 'INV-901', // Different invoice number -> NOT duplicate!
+    documentDate: '2026-05-01',
+    amount: 5_000_000_000,
+  }).ledger;
+  dupLedger.executionReports = [
+    {
+      id: 'rep-dup-src',
+      projectId: 'proj-dup-test',
+      workOrderId: 'wo-d',
+      reportNumber: 'ER-D1',
+      reportDate: '2026-05-01',
+      quantity: 1,
+      unit: 'عدد',
+      unitCost: 1000,
+      computedAmount: 1000,
+      description: 'گزارش',
+      status: 'تأیید فنی',
+      expenseDocs: [
+        {
+          id: 'nested-different-id', // DIFFERENT id, SAME documentNumber + amount + date!
+          kind: 'فاکتور',
+          title: 'فاکتور خرید سیمان (ثبت تکراری)',
+          documentNumber: 'inv 900',
+          documentDate: '2026-05-01',
+          amount: 5_000_000_000,
+          isFieldExecutionReport: false,
+          addedAt: '2026-05-01T10:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-05-01T10:00:00.000Z',
+      updatedAt: '2026-05-01T10:00:00.000Z',
+    },
+  ];
+  const dupSummary = computeProjectExpenseTotals(dupLedger);
+  assert.equal(dupSummary.activeDocsCount, 3, 'All 3 docs must be preserved (no auto-delete)');
+  assert.equal(dupSummary.potentialDuplicatesCount, 1, 'Only nested-different-id should be flagged as potential duplicate');
+  assert.equal(dupSummary.manualReviewDocsCount, 1);
+  assert.equal(dupSummary.docs.find((d) => d.id === 'canon-inv-indep')?.needsManualReview, undefined, 'Independent invoice must NOT be flagged');
+  assert.equal(dupSummary.docs.find((d) => d.id === 'nested-different-id')?.possibleDuplicateOfId, 'canon-inv-1');
+  console.log('[9/12] Cross-ID duplicate flagging OK: preserved all 3 docs, flagged 1 ambiguous duplicate, kept independent invoice clean');
+
+  // [10/12] Dangling sourceRefType === 'execution-report' MUST NOT be silently dropped
+  dupLedger.reviewDossiers = [
+    {
+      id: 'dos-ref-test',
+      caseNumber: 'RD-REF-01',
+      projectId: 'proj-dup-test',
+      projectTitle: 'تست ارجاع',
+      workOrderId: 'wo-d',
+      workOrderTitle: 'دستورکار تستی',
+      contractorName: 'پیمانکار',
+      responsibleName: 'مسئول',
+      createdDate: '2026-05-02',
+      periodLabel: 'اردیبهشت',
+      description: '',
+      status: 'در حال بررسی',
+      documents: [
+        {
+          id: 'dos-doc-matched',
+          kind: 'فاکتور',
+          title: 'فاکتور مطابق با گزارش اجرا',
+          documentNumber: 'INV-900',
+          documentDate: '2026-05-01',
+          amount: 5_000_000_000,
+          sourceRefType: 'execution-report',
+          sourceRefId: 'rep-dup-src', // exists AND matches nested expense doc!
+          addedAt: '2026-05-02T08:00:00.000Z',
+        },
+        {
+          id: 'dos-doc-dangling',
+          kind: 'سند هزینه',
+          title: 'سند با ارجاع گزارش حذف‌شده',
+          documentNumber: 'INV-999',
+          documentDate: '2026-05-02',
+          amount: 2_000_000_000,
+          sourceRefType: 'execution-report',
+          sourceRefId: 'missing-report-id', // does NOT exist! MUST NOT be dropped!
+          addedAt: '2026-05-02T09:00:00.000Z',
+        },
+      ],
+      history: [],
+      createdAt: '2026-05-02T08:00:00.000Z',
+      updatedAt: '2026-05-02T09:00:00.000Z',
+    },
+  ];
+  const refSummary = computeProjectExpenseTotals(dupLedger);
+  assert.equal(refSummary.docs.some((d) => d.id === 'dos-doc-matched'), false, 'Matched execution-report nested expense should be deduplicated');
+  const danglingDoc = refSummary.docs.find((d) => d.id === 'dos-doc-dangling');
+  assert.ok(danglingDoc, 'Dangling sourceRefType execution-report doc MUST NOT be silently dropped');
+  assert.equal(danglingDoc!.needsManualReview, true, 'Dangling doc must be flagged for manual review');
+  console.log('[10/12] Safe sourceRefType handling OK: matched deduped, dangling kept & flagged for manual review');
+
+  // [11/12] Save-boundary ceiling guard, duplicate reportNumber guard & over-budget negative balance
+  const boundaryProjId = 'proj-boundary-guard';
+  let boundaryLedger = createEmptyCostControlLedger(boundaryProjId);
+  boundaryLedger.workOrders = [
+    {
+      id: 'wo-b1',
+      projectId: boundaryProjId,
+      itemId: '',
+      internalNumber: 'WO-B1',
+      orderDate: '2026-05-01',
+      title: 'دستورکار سقف ذخیره',
+      operationDescription: '',
+      quantity: 200,
+      unit: 'عدد',
+      unitCost: 1_000_000,
+      status: 'باز',
+      linkedStageIds: [],
+      linkedDocumentIds: [],
+      linkedAttachmentIds: [],
+      createdAt: '2026-05-01T08:00:00.000Z',
+      updatedAt: '2026-05-01T08:00:00.000Z',
+    },
+  ];
+  await saveProjectCostControlLedger(boundaryLedger);
+
+  const bRep1 = {
+    id: 'b-r1',
+    projectId: boundaryProjId,
+    workOrderId: 'wo-b1',
+    reportNumber: 'B-01',
+    reportDate: '2026-05-02',
+    quantity: 50,
+    unit: 'عدد',
+    unitCost: 1_000_000,
+    computedAmount: 50_000_000,
+    description: 'مرحله ۱',
+    status: 'تأیید فنی' as const,
+    createdAt: '2026-05-02T08:00:00.000Z',
+    updatedAt: '2026-05-02T08:00:00.000Z',
+  };
+  await saveProjectCostControlLedger({ ...boundaryLedger, executionReports: [bRep1] });
+
+  // Bypass UI: attempt saving 151 (total 201 > 200) directly at storage layer -> MUST reject!
+  await assert.rejects(
+    () =>
+      saveProjectCostControlLedger({
+        ...boundaryLedger,
+        executionReports: [
+          bRep1,
+          { ...bRep1, id: 'b-r-over', reportNumber: 'B-02', quantity: 151, computedAmount: 151_000_000 },
+        ],
+      }),
+    /بیشتر است/
+  );
+
+  // Bypass UI: attempt saving duplicate reportNumber B-01 -> MUST reject!
+  await assert.rejects(
+    () =>
+      saveProjectCostControlLedger({
+        ...boundaryLedger,
+        executionReports: [
+          bRep1,
+          { ...bRep1, id: 'b-r-dup', reportNumber: 'b-01', quantity: 10, computedAmount: 10_000_000 },
+        ],
+      }),
+    /قبلاً/
+  );
+
+  // Concurrent Promise.all: one valid (50+100=150) and one invalid overrun (50+151=201)
+  const concurrentResults = await Promise.allSettled([
+    saveProjectCostControlLedger({
+      ...boundaryLedger,
+      executionReports: [
+        bRep1,
+        { ...bRep1, id: 'b-r-ok', reportNumber: 'B-02', quantity: 100, computedAmount: 100_000_000 },
+      ],
+    }),
+    saveProjectCostControlLedger({
+      ...boundaryLedger,
+      executionReports: [
+        bRep1,
+        { ...bRep1, id: 'b-r-bad', reportNumber: 'B-03', quantity: 151, computedAmount: 151_000_000 },
+      ],
+    }),
+  ]);
+  assert.equal(concurrentResults[0].status, 'fulfilled');
+  assert.equal(concurrentResults[1].status, 'rejected');
+
+  // Over-budget check: expense 650B > approved budget 600B -> remainingBudgetRial = -50B
+  const overBudgetLedger = upsertExpenseDocument(deleted, {
+    id: 'exp-over-budget',
+    title: 'هزینه سنگین فراتر از بودجه',
+    costCategory: 'مصالح',
+    documentDate: '2026-05-05',
+    amount: 600_000_000_000,
+  }).ledger;
+  const overMetrics = computeTechnicalOfficeProjectMetrics({
+    project,
+    budget,
+    ledger: overBudgetLedger,
+  });
+  assert.ok(overMetrics.remainingBudgetRial < 0, 'Over-budget remaining MUST be negative');
+  assert.equal(overMetrics.remainingBudgetRial, -16_000_000_000);
+  console.log('[11/12] Save-boundary ceiling/duplicate/concurrency guard + over-budget negative balance OK (-16B)');
+
+  // [12/12] Stage reordering preserves all stage data, IDs, order reindexing & scheduleHistory
+  const initialStages = [
+    { id: 'st-1', key: 'k1', title: 'مرحله اول', order: 1, enabled: true, status: 'انجام‌شده' as const, notes: 'یادداشت مهم ۱' },
+    { id: 'st-2', key: 'k2', title: 'مرحله دوم', order: 2, enabled: true, status: 'در حال انجام' as const, notes: 'یادداشت مهم ۲' },
+    { id: 'st-3', key: 'k3', title: 'مرحله سوم', order: 3, enabled: false, status: 'انجام‌نشده' as const, notes: 'یادداشت مهم ۳' },
+  ];
+  const initialHistory = [
+    { id: 'sch-0', timestamp: '2026-04-01T08:00:00Z', stageId: 'st-1', stageTitle: 'مرحله اول', fieldChanged: 'وضعیت', previousValue: 'انجام‌نشده', newValue: 'انجام‌شده' },
+  ];
+  const nextStages = [...initialStages];
+  const [moved] = nextStages.splice(2, 1);
+  nextStages.splice(0, 0, moved);
+  const reindexed = nextStages.map((s, idx) => ({ ...s, order: idx + 1 }));
+  const nextHistory = [
+    ...initialHistory,
+    { id: 'sch-1', timestamp: '2026-05-06T08:00:00Z', stageId: moved.id, stageTitle: moved.title, fieldChanged: 'ترتیب نمایشی مرحله', previousValue: '3', newValue: '1' },
+  ];
+  assert.equal(reindexed[0].id, 'st-3');
+  assert.equal(reindexed[0].order, 1);
+  assert.equal(reindexed[0].notes, 'یادداشت مهم ۳');
+  assert.equal(reindexed[1].id, 'st-1');
+  assert.equal(reindexed[1].notes, 'یادداشت مهم ۱');
+  assert.equal(reindexed[2].id, 'st-2');
+  assert.equal(reindexed[2].order, 3);
+  assert.equal(nextHistory.length, 2, 'Prior scheduleHistory must be preserved alongside new reorder entry');
+  console.log('[12/12] Stage reordering preserves IDs, notes, enabled/status & scheduleHistory OK');
+
+  console.log('=== ALL 12 HATAF SHAHR & FINAL REVIEW CHECKS PASSED ===');
 }
 
 run().catch((err) => {

@@ -1289,13 +1289,16 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                       <div className="text-[10.5px] text-[#64707D]">تعهد دستورکارهای مرتبط</div>
                       <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.consumedTotalCost)}</div>
                     </div>
-                    <div className="rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] p-2.5">
-                      <div className="text-[10.5px] text-[#1D3250]">کارکرد واقعی ثبت‌شده</div>
-                      <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(tExec.recordedAmount)}</div>
-                    </div>
-                    <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
-                      <div className="text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
+                    <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5 sm:col-span-2">
+                      <div className="text-[10.5px] text-[#1E4D38]">
+                        کارکرد تأییدشده فنی (ثبت کارکرد مسئول فنی = تأیید فنی)
+                      </div>
                       <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(tExec.approvedAmount)}</div>
+                      {pendingExecAmount > 0 && (
+                        <div className="mt-0.5 text-[10px] text-[#7A520D]">
+                          سوابق در انتظار تأیید / پیش‌نویس قدیمی: {formatRialFaSigned(pendingExecAmount)}
+                        </div>
+                      )}
                     </div>
                     <div className="rounded-lg border border-[#E6C7A8] bg-[#FDF6EE] p-2.5">
                       <div className="text-[10.5px] text-[#7A4B16]">
@@ -1312,10 +1315,6 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                     <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
                       <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت تأییدشده مرتبط</div>
                       <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedApprovedSt)}</div>
-                    </div>
-                    <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
-                      <div className="text-[10.5px] text-[#64707D]">کارکرد در انتظار تأیید فنی</div>
-                      <div className="mt-0.5 font-bold text-[#7A520D]">{formatRialFaSigned(pendingExecAmount)}</div>
                     </div>
                     <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5 sm:col-span-2">
                       <div className="text-[10.5px] text-[#64707D]">مانده برآورد موضوع (برآورد − هزینه واقعی اسناد)</div>

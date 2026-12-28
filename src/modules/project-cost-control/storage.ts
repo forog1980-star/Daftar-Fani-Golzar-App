@@ -3,6 +3,7 @@ import {
   COST_CONTROL_SCHEMA_VERSION,
   createEmptyCostControlLedger,
 } from './calculations';
+import { validateExecutionStageEntry } from './integratedWorkflow';
 import { ProjectCostControlLedger, ProjectRelation } from './types';
 
 /**
@@ -195,6 +196,50 @@ export async function loadProjectCostControlLedger(
   return normalizeLedger(readFallbackMap()[projectId], projectId);
 }
 
+const projectSaveQueues = new Map<string, Promise<unknown>>();
+
+function validateSaveBoundaryExecutionReports(
+  incoming: ProjectCostControlLedger,
+  persisted: ProjectCostControlLedger
+): void {
+  const incomingReports = incoming.executionReports ?? [];
+  if (incomingReports.length === 0) return;
+
+  const woById = new Map(incoming.workOrders.map((w) => [w.id, w]));
+  const prevById = new Map((persisted.executionReports ?? []).map((r) => [r.id, r]));
+
+  for (const rep of incomingReports) {
+    if (!rep || !rep.id || !rep.workOrderId) continue;
+    const prev = prevById.get(rep.id);
+    const unchanged =
+      prev &&
+      prev.workOrderId === rep.workOrderId &&
+      prev.quantity === rep.quantity &&
+      prev.unitCost === rep.unitCost &&
+      prev.status === rep.status &&
+      String(prev.reportNumber ?? '').trim() === String(rep.reportNumber ?? '').trim();
+    // Never block unrelated edits when legacy historical reports are untouched
+    if (unchanged) continue;
+
+    const wo = woById.get(rep.workOrderId);
+    if (!wo) continue;
+
+    const check = validateExecutionStageEntry({
+      workOrder: wo,
+      existingReports: incomingReports,
+      editingReportId: rep.id,
+      reportNumber: rep.reportNumber,
+      quantity: rep.quantity,
+      unitCost: rep.unitCost,
+      rateVarianceReason: rep.rateVarianceReason || (prev ? 'اصلاح بدون تغییر نرخ' : undefined),
+      status: rep.status,
+    });
+    if (!check.valid) {
+      throw new Error(check.error || 'اعتبارسنجی سقف یا شماره گزارش دستورکار در لحظه ذخیره ناموفق بود.');
+    }
+  }
+}
+
 export async function saveProjectCostControlLedger(
   ledger: ProjectCostControlLedger
 ): Promise<ProjectCostControlLedger> {
@@ -202,40 +247,59 @@ export async function saveProjectCostControlLedger(
   if (!projectId) {
     throw new Error('شناسه پروژه برای ذخیره دفتر کنترل مصرف و هزینه الزامی است.');
   }
-  const prepared: ProjectCostControlLedger = normalizeLedger(
-    {
-      ...ledger,
-      id: projectId,
-      projectId,
-      schemaVersion: COST_CONTROL_SCHEMA_VERSION,
-      updatedAt: new Date().toISOString(),
-    },
-    projectId
-  );
 
-  try {
-    const db = await getCostControlDB();
-    if (db) {
-      await db.put('ledgers', prepared);
+  const prevTask = projectSaveQueues.get(projectId) ?? Promise.resolve();
+  const nextTask = prevTask
+    .catch(() => undefined)
+    .then(async () => {
+      const prepared: ProjectCostControlLedger = normalizeLedger(
+        {
+          ...ledger,
+          id: projectId,
+          projectId,
+          schemaVersion: COST_CONTROL_SCHEMA_VERSION,
+          updatedAt: new Date().toISOString(),
+        },
+        projectId
+      );
+
+      // Authoritative save-boundary validation (protects against UI bypass & stale concurrent snapshots)
+      const persisted = await loadProjectCostControlLedger(projectId);
+      validateSaveBoundaryExecutionReports(prepared, persisted);
+
       try {
-        const map = readFallbackMap();
-        map[projectId] = prepared;
-        writeFallbackMap(map);
+        const db = await getCostControlDB();
+        if (db) {
+          await db.put('ledgers', prepared);
+          try {
+            const map = readFallbackMap();
+            map[projectId] = prepared;
+            writeFallbackMap(map);
+          } catch {
+            // non-fatal fallback mirror error
+          }
+          notifyCostControlUpdated(projectId);
+          return prepared;
+        }
       } catch {
-        // non-fatal fallback mirror error
+        // Fall through to localStorage
       }
+
+      const map = readFallbackMap();
+      map[projectId] = prepared;
+      writeFallbackMap(map);
       notifyCostControlUpdated(projectId);
       return prepared;
-    }
-  } catch {
-    // Fall through to localStorage
-  }
+    });
 
-  const map = readFallbackMap();
-  map[projectId] = prepared;
-  writeFallbackMap(map);
-  notifyCostControlUpdated(projectId);
-  return prepared;
+  projectSaveQueues.set(projectId, nextTask);
+  try {
+    return await nextTask;
+  } finally {
+    if (projectSaveQueues.get(projectId) === nextTask) {
+      projectSaveQueues.delete(projectId);
+    }
+  }
 }
 
 export async function deleteProjectCostControlLedger(projectId: string): Promise<void> {

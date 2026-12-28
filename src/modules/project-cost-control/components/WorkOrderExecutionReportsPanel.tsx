@@ -130,6 +130,8 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   const [deleteTarget, setDeleteTarget] = useState<WorkOrderExecutionReport | null>(null);
   const [pendingCloseOpen, setPendingCloseOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const initialSnapshotRef = useRef<string>('');
 
   // Form states
@@ -322,6 +324,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   };
 
   const executeSave = async (): Promise<boolean> => {
+    if (savingRef.current) return false;
     const qty = parseLocaleNum(fQty);
     const unitCost = parseLocaleNum(fUnitCost);
     if (!fNumber.trim()) {
@@ -351,6 +354,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       workOrder,
       existingReports: allReports,
       editingReportId: editingId,
+      reportNumber: fNumber.trim(),
       quantity: qty,
       unitCost,
       rateVarianceReason: fRateVarianceReason,
@@ -363,6 +367,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       });
       return false;
     }
+
+    savingRef.current = true;
+    setSaving(true);
 
     const now = new Date().toISOString();
     const existing = editingId ? allReports.find((r) => r.id === editingId) : undefined;
@@ -442,6 +449,9 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
         text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی کارکرد و هزینه.',
       });
       return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
     initialSnapshotRef.current = '';
     setShowForm(false);
@@ -1082,9 +1092,10 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-[#2D6A4F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
+              disabled={saving}
+              className="rounded-lg bg-[#2D6A4F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {editingId ? 'ذخیره تغییرات مرحله' : 'ثبت کارکرد و هزینه'}
+              {saving ? 'در حال ثبت...' : editingId ? 'ذخیره تغییرات مرحله' : 'ثبت کارکرد و هزینه'}
             </button>
           </div>
         </form>

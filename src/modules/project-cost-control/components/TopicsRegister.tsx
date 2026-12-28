@@ -55,6 +55,7 @@ import {
   getEffectiveWorkOrderStatus,
   getTrackingModeLabel,
 } from '../calculations';
+import { computeProjectExpenseTotals } from '../expenseLedger';
 import { exportCostControlReport } from '../exports';
 import {
   COMMON_MEASUREMENT_UNITS,
@@ -1272,42 +1273,66 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                 .filter((e) => e.isApprovedPayable)
                 .reduce((s, e) => s + e.netPayableAmount, 0);
               const pendingExecAmount = Math.max(0, tExec.recordedAmount - tExec.approvedAmount);
+              const topicExpenseEntry = computeProjectExpenseTotals(ledger).byTopic[
+                selectedMetric.item.id
+              ] ?? { totalAmountRial: 0, docsCount: 0 };
+              const remainingAfterExpenses =
+                selectedMetric.initialTotalCost - topicExpenseEntry.totalAmountRial;
               return (
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs tabular-nums">
-                  <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">اعتبار اولیه موضوع</div>
-                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.initialTotalCost)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">مبلغ دستورکارهای مرتبط</div>
-                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.consumedTotalCost)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] p-2.5">
-                    <div className="text-[10.5px] text-[#1D3250]">کارکرد واقعی ثبت‌شده</div>
-                    <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(tExec.recordedAmount)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
-                    <div className="text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
-                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(tExec.approvedAmount)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت ارائه‌شده مرتبط</div>
-                    <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(linkedSubmittedSt)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت تأییدشده مرتبط</div>
-                    <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedApprovedSt)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">کارکرد در انتظار تأیید فنی</div>
-                    <div className="mt-0.5 font-bold text-[#7A520D]">{formatRialFaSigned(pendingExecAmount)}</div>
-                  </div>
-                  <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-                    <div className="text-[10.5px] text-[#64707D]">مانده اعتبار پس از کارکرد تأییدشده</div>
-                    <div className={`mt-0.5 font-bold ${actualRemainingCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
-                      {formatRialFaSigned(actualRemainingCost)}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs tabular-nums">
+                    <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+                      <div className="text-[10.5px] text-[#64707D]">برآورد / اعتبار اولیه موضوع</div>
+                      <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.initialTotalCost)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+                      <div className="text-[10.5px] text-[#64707D]">تعهد دستورکارهای مرتبط</div>
+                      <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(selectedMetric.consumedTotalCost)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#CAD6E6] bg-[#EEF3F9] p-2.5">
+                      <div className="text-[10.5px] text-[#1D3250]">کارکرد واقعی ثبت‌شده</div>
+                      <div className="mt-0.5 font-bold text-[#1D3250]">{formatRialFaSigned(tExec.recordedAmount)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
+                      <div className="text-[10.5px] text-[#1E4D38]">کارکرد تأییدشده فنی</div>
+                      <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(tExec.approvedAmount)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E6C7A8] bg-[#FDF6EE] p-2.5">
+                      <div className="text-[10.5px] text-[#7A4B16]">
+                        هزینه واقعی اسناد مرتبط ({toPersianDigits(topicExpenseEntry.docsCount)} سند)
+                      </div>
+                      <div className="mt-0.5 font-bold text-[#7A4B16]">
+                        {formatRialFaSigned(topicExpenseEntry.totalAmountRial)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
+                      <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت ارائه‌شده مرتبط</div>
+                      <div className="mt-0.5 font-bold text-[#1F2933]">{formatRialFaSigned(linkedSubmittedSt)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
+                      <div className="text-[10.5px] text-[#64707D]">صورت‌وضعیت تأییدشده مرتبط</div>
+                      <div className="mt-0.5 font-bold text-[#1E4D38]">{formatRialFaSigned(linkedApprovedSt)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E3DDD1] bg-white p-2.5">
+                      <div className="text-[10.5px] text-[#64707D]">کارکرد در انتظار تأیید فنی</div>
+                      <div className="mt-0.5 font-bold text-[#7A520D]">{formatRialFaSigned(pendingExecAmount)}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5 sm:col-span-2">
+                      <div className="text-[10.5px] text-[#64707D]">مانده برآورد موضوع (برآورد − هزینه واقعی اسناد)</div>
+                      <div className={`mt-0.5 font-bold ${remainingAfterExpenses < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
+                        {formatRialFaSigned(remainingAfterExpenses)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5 sm:col-span-2">
+                      <div className="text-[10.5px] text-[#64707D]">مانده برآورد نسبت به کارکرد تأییدشده (مرجع)</div>
+                      <div className={`mt-0.5 font-bold ${actualRemainingCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'}`}>
+                        {formatRialFaSigned(actualRemainingCost)}
+                      </div>
                     </div>
                   </div>
+                  <p className="text-[10.5px] text-[#64707D]">
+                    یادداشت: برآورد موضوع یک شاخص کنترلی است و بودجه موازی پروژه محسوب نمی‌شود. مبنای مانده بودجه پروژه فقط «بودجه مصوب − مجموع هزینه واقعی اسناد ثبت‌شده» است.
+                  </p>
                 </div>
               );
             })()}

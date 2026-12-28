@@ -58,6 +58,7 @@ import {
   normalizeLetterKey,
   validateTopicAllocations,
 } from '../calculations';
+import { computeProjectExpenseTotals } from '../expenseLedger';
 import { syncExecutionReportsToReviewDossier } from '../integratedWorkflow';
 import {
   COMMON_MEASUREMENT_UNITS,
@@ -851,23 +852,11 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
     const execSum = computeWorkOrderExecutionSummary(activeWo, ledger.executionReports ?? []);
     const approvedProg = computeWorkOrderApprovedProgress(activeWo, ledger.executionReports ?? []);
     const linkedDossiers = (ledger.reviewDossiers ?? []).filter((d) => d.workOrderId === activeWo.id);
-    const uniqueExpDocIds = new Set<string>();
-    let expenseDocsAmount = 0;
-    for (const rep of execSum.reports) {
-      for (const ed of rep.expenseDocs ?? []) {
-        if (!ed || !ed.id || uniqueExpDocIds.has(ed.id)) continue;
-        uniqueExpDocIds.add(ed.id);
-        expenseDocsAmount += Math.max(0, Number(ed.amount) || 0);
-      }
-    }
-    for (const d of linkedDossiers) {
-      const uniqueDocs = (d.documents ?? []).filter((doc) => {
-        if (!doc || !doc.id || uniqueExpDocIds.has(doc.id)) return false;
-        uniqueExpDocIds.add(doc.id);
-        return true;
-      });
-      expenseDocsAmount += computeReviewDossierExpenseDocsTotal(uniqueDocs);
-    }
+    const woExpenseEntry = computeProjectExpenseTotals(ledger).byWorkOrder[activeWo.id] ?? {
+      totalAmountRial: 0,
+      docsCount: 0,
+    };
+    const expenseDocsAmount = woExpenseEntry.totalAmountRial;
     const linkedStmtIds = new Set<string>();
     for (const rep of execSum.reports) {
       if (rep.linkedStatementId) linkedStmtIds.add(rep.linkedStatementId);
@@ -1730,8 +1719,14 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
           )}
         </div>
 
+        {/* Collapsible Section: Supplementary Fields (preserves all data & fields cleanly) */}
+        <details open={Boolean(editingId)} className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-3.5 space-y-3">
+          <summary className="cursor-pointer select-none text-xs font-bold text-[#1D3250]">
+            اطلاعات تکمیلی (شماره نامه، تاریخ‌ها، مسئول، مجری، قرارداد/الحاقیه، مراحل، مکاتبات و پیوست‌ها)
+          </summary>
+          <div className="mt-3 space-y-3">
         {/* Section 4: Responsibility, Dates, Progress & Links */}
-        <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-[#D7D2C6] bg-white p-4 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="mb-1 block text-[11px] font-medium">مسئول</label>
             <input
@@ -1879,6 +1874,8 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
             </div>
           </div>
         </div>
+          </div>
+        </details>
         <ConfirmDialog
           open={Boolean(pendingBackAction)}
           title="تغییرات ذخیره‌نشده"

@@ -585,7 +585,8 @@ async function run() {
     assert.equal(metrics.workOrderCommitmentRial, 50_000_000_000); // (200*150M)+(100*200M)
     assert.equal(metrics.actualApprovedWorkRial, 13_500_000_000); // rep_1 + rep_2
     assert.equal(metrics.pendingWorkRial, 3_750_000_000); // rep_pending
-    assert.equal(metrics.remainingBudgetRial, 600_000_000_000 - 13_500_000_000);
+    assert.equal(metrics.remainingBudgetRial, 600_000_000_000 - metrics.expenseDocsTotalRial);
+    assert.equal(metrics.remainingBudgetAfterApprovedWorkRial, 600_000_000_000 - 13_500_000_000);
     assert.equal(metrics.unclaimedApprovedReportsCount, 1); // rep_2 unclaimed
     assert.equal(metrics.unclaimedApprovedAmountRial, 6_000_000_000);
 

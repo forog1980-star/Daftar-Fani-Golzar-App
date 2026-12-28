@@ -164,12 +164,61 @@ export interface ExecutionStageExpenseDoc {
   id: string;
   kind: ExecutionStageExpenseDocKind;
   title: string;
+  costCategory?: string;
   documentNumber?: string;
   documentDate?: string;
   amount: number;
   description?: string;
   isFieldExecutionReport: false;
   addedAt: string;
+}
+
+// ==================== CANONICAL PROJECT EXPENSE LEDGER ====================
+
+export const DEFAULT_COST_EXPENSE_CATEGORIES: readonly string[] = [
+  'مصالح',
+  'حمل‌ونقل',
+  'نصب و اجرا',
+  'دستمزد',
+  'ماشین‌آلات و تجهیزات',
+  'سایر هزینه‌ها',
+];
+
+export type ProjectExpenseStatus = 'فعال' | 'باطل‌شده';
+
+export interface ProjectExpenseDocumentHistoryEntry {
+  id: string;
+  timestamp: string;
+  action: 'ثبت سند' | 'ویرایش سند' | 'ابطال سند' | 'فعال‌سازی مجدد';
+  summary: string;
+}
+
+/**
+ * Canonical project-level actual expense document (invoice, receipt, expense voucher).
+ * - Strictly separate from work order commitments and execution work quantities.
+ * - May be standalone (project-level), linked to a work order (`workOrderId`),
+ *   and/or linked to a topic (`itemId`).
+ */
+export interface ProjectExpenseDocument {
+  id: string;
+  projectId: string;
+  title: string;
+  costCategory: string;
+  documentNumber?: string;
+  documentDate: string; // ISO YYYY-MM-DD (entered/displayed in Jalali)
+  amount: number; // Rials (> 0)
+  description?: string;
+  workOrderId?: string;
+  itemId?: string;
+  linkedAttachmentIds?: string[];
+  /** Optional link to the execution report that recorded this document, if any */
+  sourceReportId?: string;
+  status: ProjectExpenseStatus;
+  voidReason?: string;
+  voidedAt?: string;
+  history?: ProjectExpenseDocumentHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 /**
@@ -368,6 +417,8 @@ export interface ProjectCostControlLedger {
   reviewDossiers?: WorkOrderReviewDossier[];
   supervisorApprovals?: SupervisorStatementApproval[];
   projectStatements?: ProjectGeneratedStatement[];
+  expenseDocuments?: ProjectExpenseDocument[];
+  customCostCategories?: string[];
   stageControls?: StageExtendedControl[];
   entityLinks?: ProjectControlEntityLink[];
   updatedAt: string;
@@ -658,6 +709,7 @@ export interface ReviewDossierDocument {
   id: string;
   kind: ReviewDossierDocKind;
   title: string;
+  costCategory?: string;
   documentNumber?: string;
   documentDate: string; // ISO YYYY-MM-DD (entered/displayed in Jalali)
   /** Optional execution date (تاریخ اجرا) */
@@ -1024,10 +1076,12 @@ export interface ComputedIntegratedProjectWorkflowSummary {
   totalCumulativeApprovedCostRial: number;
   /** Pending / under-review stage costs (excluded from cumulative approved cost) */
   totalPendingStageCostRial: number;
-  /** Deduplicated sum of expense docs/invoices across stages & review dossiers */
+  /** Deduplicated sum of active actual expense docs across canonical ledger, stages & review dossiers */
   totalExpenseDocsAmountRial: number;
-  /** Formula: initialBudgetRial - totalCumulativeApprovedCostRial */
+  /** Formula: initialBudgetRial - totalExpenseDocsAmountRial (never double-deducts work + expenses) */
   remainingProjectBudgetRial: number;
+  /** Reference only: initialBudgetRial - totalCumulativeApprovedCostRial */
+  remainingBudgetAfterApprovedWorkRial?: number;
   /** Authoritative figures straight from locked `calculateProjectFinancialLedger` */
   submittedStatementsAmountRial: number;
   approvedStatementsAmountRial: number;
@@ -1199,7 +1253,11 @@ export interface TechnicalOfficeProjectMetrics {
   actualApprovedWorkRial: number;
   pendingWorkRial: number;
   expenseDocsTotalRial: number;
+  /** Formula: approvedBudgetRial - expenseDocsTotalRial (actual expenses only, never double-deducts approved work) */
   remainingBudgetRial: number;
+  /** Reference only: approvedBudgetRial - actualApprovedWorkRial */
+  remainingBudgetAfterApprovedWorkRial?: number;
+  expenseDocsCount?: number;
   generatedStatementsCount: number;
   activeGeneratedStatementsCount: number;
   draftOrReviewStatementsAmountRial: number;

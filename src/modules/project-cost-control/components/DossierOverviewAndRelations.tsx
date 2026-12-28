@@ -69,6 +69,7 @@ export type DossierRegisterId =
   | 'stages'
   | 'topics'
   | 'work-orders'
+  | 'expenses'
   | 'review-ledger'
   | 'contracts'
   | 'minutes'
@@ -450,7 +451,7 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                 : 'border-[#CAD6E6] bg-[#F4F7FB]'
             }`}
           >
-            <div className="text-[10.5px] text-[#526071]">مانده بودجه پروژه</div>
+            <div className="text-[10.5px] text-[#526071]">مانده بودجه (مصوب − هزینه واقعی)</div>
             <div
               className={`mt-1 font-bold ${
                 integratedWorkflow.remainingProjectBudgetRial < 0
@@ -460,9 +461,10 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             >
               {formatRialFaSigned(integratedWorkflow.remainingProjectBudgetRial)}
             </div>
+            <div className="mt-0.5 text-[10px] text-[#788290]">بدون دوباره‌کسر کارکرد</div>
           </div>
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-            <div className="text-[10.5px] text-[#64707D]">اسناد هزینه (جدا از اجرا)</div>
+            <div className="text-[10.5px] text-[#64707D]">هزینه واقعی اسناد (مؤثر بر بودجه)</div>
             <div className="mt-1 font-bold text-[#7A520D]">
               {formatRialFaSigned(integratedWorkflow.totalExpenseDocsAmountRial)}
             </div>

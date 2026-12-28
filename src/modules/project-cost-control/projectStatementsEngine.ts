@@ -5,6 +5,7 @@ import {
   calculateWorkOrderRowTotal,
   getEffectiveWorkOrderStatus,
 } from './calculations';
+import { computeProjectExpenseTotals } from './expenseLedger';
 import { resolveTopicTitleById } from './integratedWorkflow';
 import {
   CostControlWorkOrder,
@@ -107,8 +108,8 @@ export function getAvailableExecutionReportsForStatement(
 
 /**
  * Pure Technical Office KPI metrics (100% free of contractor payment records).
- * - Remaining Budget = Approved Budget - Valid Approved Actual Work (`تأیید فنی`).
- * - Commitments (`workOrderCommitmentRial`) remain strictly separate from Actual Work.
+ * - Remaining Budget = Approved Budget - Actual Expense Documents Total (no double-deduction of approved work).
+ * - Commitments (`workOrderCommitmentRial`) and Approved Execution Work (`actualApprovedWorkRial`) remain strictly separate.
  * - Issued/Sent statements summarize official documentation and NEVER double-count cost.
  */
 export function computeTechnicalOfficeProjectMetrics(params: {
@@ -129,11 +130,9 @@ export function computeTechnicalOfficeProjectMetrics(params: {
   }
 
   const seenReports = new Set<string>();
-  const seenExpenseIds = new Set<string>();
   let actualRecordedWorkRial = 0;
   let actualApprovedWorkRial = 0;
   let pendingWorkRial = 0;
-  let expenseDocsTotalRial = 0;
 
   for (const r of ledger.executionReports ?? []) {
     if (!r || !r.id || r.projectId !== project.id || seenReports.has(r.id)) continue;
@@ -147,13 +146,10 @@ export function computeTechnicalOfficeProjectMetrics(params: {
       pendingWorkRial += amt;
       actualRecordedWorkRial += amt;
     }
-
-    for (const ed of r.expenseDocs ?? []) {
-      if (!ed || !ed.id || seenExpenseIds.has(ed.id)) continue;
-      seenExpenseIds.add(ed.id);
-      expenseDocsTotalRial += Math.max(0, safeNum(ed.amount));
-    }
   }
+
+  const unifiedExpenses = computeProjectExpenseTotals(ledger);
+  const expenseDocsTotalRial = unifiedExpenses.totalActualExpenseRial;
 
   const statements = (ledger.projectStatements ?? []).filter(
     (s) => s && s.projectId === project.id
@@ -190,7 +186,9 @@ export function computeTechnicalOfficeProjectMetrics(params: {
     actualApprovedWorkRial,
     pendingWorkRial,
     expenseDocsTotalRial,
-    remainingBudgetRial: approvedBudgetRial - actualApprovedWorkRial,
+    expenseDocsCount: unifiedExpenses.activeDocsCount,
+    remainingBudgetRial: approvedBudgetRial - expenseDocsTotalRial,
+    remainingBudgetAfterApprovedWorkRial: approvedBudgetRial - actualApprovedWorkRial,
     generatedStatementsCount: statements.length,
     activeGeneratedStatementsCount: activeStatements.length,
     draftOrReviewStatementsAmountRial,

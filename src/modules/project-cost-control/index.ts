@@ -1,5 +1,6 @@
 export * from './types';
 export * from './calculations';
+export * from './expenseLedger';
 export * from './integratedWorkflow';
 export * from './projectStatementsEngine';
 export * from './storage';
@@ -11,6 +12,8 @@ export { WorkOrdersRegister } from './components/WorkOrdersRegister';
 export { WorkOrderExecutionReportsPanel } from './components/WorkOrderExecutionReportsPanel';
 export { WorkOrderReviewDossierRegister } from './components/WorkOrderReviewDossierRegister';
 export { WorkOrderReviewQuickPanel } from './components/WorkOrderReviewQuickPanel';
+export { ProjectExpensesRegister } from './components/ProjectExpensesRegister';
+export type { ProjectExpensesRegisterProps } from './components/ProjectExpensesRegister';
 export { TopicsRegister } from './components/TopicsRegister';
 export {
   ProjectOverviewDashboard,

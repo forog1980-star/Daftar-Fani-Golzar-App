@@ -75,6 +75,7 @@ import {
   loadProjectCostControlLedger,
   loadProjectRelations,
   ProjectCostControlLedger,
+  ProjectExpensesRegister,
   ProjectOverviewDashboard,
   ProjectRelation,
   ProjectRelationsPanel,
@@ -85,6 +86,7 @@ import {
   TopicsRegister,
   WorkOrderReviewDossierRegister,
   WorkOrdersRegister,
+  computeProjectExpenseTotals,
   computeTechnicalOfficeProjectMetrics,
 } from '../../modules/project-cost-control';
 import { FloatingWindow } from '../layout/FloatingWindow';
@@ -175,8 +177,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     {
       id: 'finance',
       title: 'کارکرد، هزینه و صورت‌وضعیت',
-      subtitle: 'دفتر کل و رسیدگی، اسناد هزینه و صورت‌وضعیت‌های پروژه',
-      ids: ['review-ledger', 'minutes'],
+      subtitle: 'ثبت هزینه واقعی، دفتر کل و رسیدگی، و صورت‌وضعیت‌های پروژه',
+      ids: ['expenses', 'review-ledger', 'minutes'],
     },
     {
       id: 'contracts-docs',
@@ -299,9 +301,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [woDirty, setWoDirty] = useState(false);
   const [topicsDirty, setTopicsDirty] = useState(false);
   const [reviewDirty, setReviewDirty] = useState(false);
+  const [expensesDirty, setExpensesDirty] = useState(false);
   const woSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
   const topicsSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
   const reviewSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
+  const expensesSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
   const [registerReturnStack, setRegisterReturnStack] = useState<
     Array<{
       manageGroup: ManageGroupId | null;
@@ -1349,6 +1353,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       icon: <ClipboardList className="h-3.5 w-3.5 shrink-0" />,
     },
     {
+      id: 'expenses',
+      label: 'ثبت هزینه و اسناد',
+      count: computeProjectExpenseTotals(costLedger).activeDocsCount,
+      icon: <Wallet className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
       id: 'review-ledger',
       label: 'رسیدگی و دفتر کل کارکرد',
       count: (costLedger.reviewDossiers ?? []).length,
@@ -1570,13 +1580,16 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       ? woDirty
       : activeRegister === 'topics'
         ? topicsDirty
-        : activeRegister === 'review-ledger'
-          ? reviewDirty
-          : false;
+        : activeRegister === 'expenses'
+          ? expensesDirty
+          : activeRegister === 'review-ledger'
+            ? reviewDirty
+            : false;
 
   const getActiveRegisterSaveFn = (): (() => Promise<boolean>) | null => {
     if (activeRegister === 'work-orders') return woSaveHandlerRef.current;
     if (activeRegister === 'topics') return topicsSaveHandlerRef.current;
+    if (activeRegister === 'expenses') return expensesSaveHandlerRef.current;
     if (activeRegister === 'review-ledger') return reviewSaveHandlerRef.current;
     return null;
   };
@@ -1595,6 +1608,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const clearActiveRegisterDirty = () => {
     if (activeRegister === 'work-orders') setWoDirty(false);
     else if (activeRegister === 'topics') setTopicsDirty(false);
+    else if (activeRegister === 'expenses') setExpensesDirty(false);
     else if (activeRegister === 'review-ledger') setReviewDirty(false);
   };
 
@@ -2430,6 +2444,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 (activeRegister === 'dashboard' ||
                   activeRegister === 'topics' ||
                   activeRegister === 'work-orders' ||
+                  activeRegister === 'expenses' ||
                   activeRegister === 'review-ledger') && (
                   <div className="py-10 text-center text-xs text-[#64707D]">
                     در حال بارگذاری اطلاعات کنترل پروژه...
@@ -2536,6 +2551,35 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   />
                 </div>
               )}
+
+            {costLedgerLoaded && activeRegister === 'expenses' && (
+              <ProjectExpensesRegister
+                project={project}
+                budget={budget}
+                ledger={costLedger}
+                projectAttachments={projectAttachments}
+                globalSearchQuery={activeDossierQuery}
+                onSaveLedger={handleSaveCostLedger}
+                onUploadAttachment={async (file) =>
+                  store.addAttachment(file, {
+                    projectId: project.id,
+                    documentType: 'سند هزینه / فاکتور',
+                    documentDate: todayIsoDate(),
+                  })
+                }
+                onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+                onOpenWorkOrderDetail={(woId) => {
+                  setJumpWoId(woId);
+                  handleSelectRegister('work-orders');
+                }}
+                onOpenTopicDetail={(topicId) => {
+                  setJumpTopicId(topicId);
+                  handleSelectRegister('topics');
+                }}
+                onDirtyChange={setExpensesDirty}
+                saveHandlerRef={expensesSaveHandlerRef}
+              />
+            )}
 
             {costLedgerLoaded && activeRegister === 'review-ledger' && (
               <WorkOrderReviewDossierRegister

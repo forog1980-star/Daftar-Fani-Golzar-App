@@ -1011,6 +1011,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   { label: 'تأمین اعتبار', val: techMetrics.fundedBudgetRial },
                   { label: 'تعهد اولیه دستورکارها', val: techMetrics.workOrderCommitmentRial },
                   { label: 'کارکرد تأییدشده فنی', val: techMetrics.actualApprovedWorkRial },
+                  { label: 'هزینه واقعی اسناد (مؤثر بر بودجه)', val: techMetrics.expenseDocsTotalRial },
                   {
                     label: 'جمع صورت‌وضعیت‌های تأیید/صادرشده',
                     val:
@@ -1018,7 +1019,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                       techMetrics.issuedOrSentStatementsAmountRial,
                   },
                   {
-                    label: 'مانده بودجه پروژه',
+                    label: 'مانده بودجه (مصوب − هزینه واقعی)',
                     val: techMetrics.remainingBudgetRial,
                     highlight: true,
                   },

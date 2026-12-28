@@ -220,7 +220,8 @@ async function run() {
       projectPayments: payments,
     });
     assert.equal(wf1.totalCumulativeApprovedCostRial, 7_500_000_000);
-    assert.equal(wf1.remainingProjectBudgetRial, 592_500_000_000);
+    assert.equal(wf1.remainingProjectBudgetRial, 600_000_000_000 - 120_000_000);
+    assert.equal(wf1.remainingBudgetAfterApprovedWorkRial, 592_500_000_000);
     // Expense doc NOT double counted between stage.expenseDocs and auto dossier documents!
     assert.equal(wf1.totalExpenseDocsAmountRial, 120_000_000);
 
@@ -276,7 +277,8 @@ async function run() {
       ledger: ledgerAfterS2,
     });
     assert.equal(wf2.totalCumulativeApprovedCostRial, 15_000_000_000);
-    assert.equal(wf2.remainingProjectBudgetRial, 585_000_000_000);
+    assert.equal(wf2.remainingProjectBudgetRial, 600_000_000_000 - 120_000_000);
+    assert.equal(wf2.remainingBudgetAfterApprovedWorkRial, 585_000_000_000);
     assert.equal(wf2.totalExpenseDocsAmountRial, 120_000_000);
 
     const gl2 = computeProjectReviewLedgerRows(

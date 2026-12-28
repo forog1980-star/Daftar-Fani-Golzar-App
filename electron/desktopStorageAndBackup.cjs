@@ -299,6 +299,8 @@ const LEDGER_ARRAY_FIELDS = [
   'entityLinks',
   'supervisorApprovals',
   'projectStatements',
+  'expenseDocuments',
+  'customCostCategories',
 ];
 
 /**

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { PaymentRecord, ProgressStatement } from '../../../types';
 import { toPersianDigits } from '../../../utils/format';
+import { computeProjectExpenseTotals } from '../expenseLedger';
 import { ProjectCostControlLedger } from '../types';
 import { DossierRegisterId } from './DossierOverviewAndRelations';
 
@@ -47,12 +48,7 @@ export const ProjectWorkflowBar: React.FC<ProjectWorkflowBarProps> = ({
   const workOrdersCount = ledger.workOrders.length;
   const executionReportsCount = (ledger.executionReports ?? []).length;
   const dossiers = ledger.reviewDossiers ?? [];
-  const expenseDocsCount = dossiers.reduce(
-    (sum, d) =>
-      sum +
-      (d.documents ?? []).filter((doc) => doc.kind === 'فاکتور' || doc.kind === 'سند هزینه').length,
-    0
-  );
+  const expenseDocsCount = computeProjectExpenseTotals(ledger).activeDocsCount;
   const canonicalStatements = (ledger.projectStatements ?? []).filter((s) => s.status !== 'لغوشده');
   const statementsCount =
     canonicalStatements.length > 0 ? canonicalStatements.length : projectStatements.length;
@@ -86,7 +82,7 @@ export const ProjectWorkflowBar: React.FC<ProjectWorkflowBarProps> = ({
       label: 'فاکتور و سند هزینه',
       count: expenseDocsCount,
       countLabel: expenseDocsCount > 0 ? `${toPersianDigits(expenseDocsCount)} سند` : 'ثبت‌نشده',
-      target: 'review-ledger',
+      target: 'expenses',
       icon: <Receipt className="h-3.5 w-3.5 shrink-0" />,
     },
     {

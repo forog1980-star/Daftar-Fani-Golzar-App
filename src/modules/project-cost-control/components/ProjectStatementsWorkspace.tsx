@@ -501,13 +501,16 @@ export const ProjectStatementsWorkspace: React.FC<ProjectStatementsWorkspaceProp
               : 'border-[#CAD6E6] bg-[#F4F7FB]'
           }`}
         >
-          <div className="text-[11px] text-[#526071]">مانده بودجه پروژه</div>
+          <div className="text-[11px] text-[#526071]">مانده بودجه (مصوب − هزینه واقعی)</div>
           <div
             className={`mt-1 font-bold ${
               metrics.remainingBudgetRial < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'
             }`}
           >
             {formatRialFaSigned(metrics.remainingBudgetRial)}
+          </div>
+          <div className="mt-0.5 text-[10px] text-[#64707D]">
+            هزینه واقعی اسناد: {formatRialFaSigned(metrics.expenseDocsTotalRial)}
           </div>
         </div>
         <div className="rounded-lg border border-[#E2DDD2] bg-white p-3">

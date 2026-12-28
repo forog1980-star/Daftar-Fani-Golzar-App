@@ -15,6 +15,7 @@ import {
   getEffectiveWorkOrderStageIds,
   getEffectiveWorkOrderStatus,
 } from './calculations';
+import { computeProjectExpenseTotals } from './expenseLedger';
 import {
   ComputedIntegratedProjectWorkflowSummary,
   ComputedIntegratedWorkOrderStage,
@@ -122,6 +123,7 @@ export function validateExecutionStageEntry(params: {
   workOrder: CostControlWorkOrder;
   existingReports: WorkOrderExecutionReport[];
   editingReportId?: string | null;
+  reportNumber?: string;
   quantity: number;
   unitCost: number;
   rateVarianceReason?: string;
@@ -133,16 +135,39 @@ export function validateExecutionStageEntry(params: {
   const rateVariance = computeWorkOrderRateVariance(params.workOrder, unitCost);
   const computedAmount = calculateExecutionReportAmount(qty, unitCost);
 
-  const otherActiveQty = (params.existingReports ?? [])
-    .filter(
+  const otherReports = (params.existingReports ?? []).filter(
+    (r) =>
+      r &&
+      r.workOrderId === params.workOrder.id &&
+      r.projectId === params.workOrder.projectId &&
+      r.id !== params.editingReportId
+  );
+
+  const normalizedReportNumber = String(params.reportNumber ?? '').trim().toLowerCase();
+  if (normalizedReportNumber) {
+    const duplicateReport = otherReports.find(
       (r) =>
-        r &&
-        r.workOrderId === params.workOrder.id &&
-        r.projectId === params.workOrder.projectId &&
-        r.id !== params.editingReportId &&
-        r.status !== 'برگشت برای اصلاح' &&
-        r.status !== 'ردشده'
-    )
+        r.status !== 'ردشده' &&
+        String(r.reportNumber ?? '').trim().toLowerCase() === normalizedReportNumber
+    );
+    if (duplicateReport) {
+      const otherActiveQtyDup = otherReports
+        .filter((r) => r.status !== 'برگشت برای اصلاح' && r.status !== 'ردشده')
+        .reduce((sum, r) => sum + safeNum(r.quantity), 0);
+      const remDup = initialQty - otherActiveQtyDup;
+      return {
+        valid: false,
+        error: `شماره گزارش «${params.reportNumber?.trim()}» قبلاً برای این دستورکار ثبت شده است (جلوگیری از ثبت تکراری).`,
+        remainingBefore: remDup,
+        remainingAfter: remDup,
+        rateVariance,
+        computedAmount,
+      };
+    }
+  }
+
+  const otherActiveQty = otherReports
+    .filter((r) => r.status !== 'برگشت برای اصلاح' && r.status !== 'ردشده')
     .reduce((sum, r) => sum + safeNum(r.quantity), 0);
 
   const remainingBefore = initialQty - otherActiveQty;
@@ -264,10 +289,11 @@ export function computeIntegratedProjectWorkflowSummary(params: {
   }
   const uniqueReports = Array.from(uniqueReportsById.values());
 
+  const unifiedExpenses = computeProjectExpenseTotals(ledger);
   let initialWorkOrdersCommitmentRial = 0;
   let totalCumulativeApprovedCostRial = 0;
   let totalPendingStageCostRial = 0;
-  let totalExpenseDocsAmountRial = 0;
+  const totalExpenseDocsAmountRial = unifiedExpenses.totalActualExpenseRial;
 
   const unitMap = new Map<
     string,
@@ -403,13 +429,12 @@ export function computeIntegratedProjectWorkflowSummary(params: {
       }
     }
 
-    const expenseDocsTotal = stageExpenseDocsTotal + dossierExpenseDocsTotal;
+    const expenseDocsTotal = unifiedExpenses.byWorkOrder[wo.id]?.totalAmountRial ?? 0;
     const remainingQuantity = initialQuantity - approvedQuantity;
 
     if (!isCanceled) {
       totalCumulativeApprovedCostRial += cumulativeStageCost;
       totalPendingStageCostRial += pendingStageCost;
-      totalExpenseDocsAmountRial += expenseDocsTotal;
 
       const uEntry = unitMap.get(unit) ?? {
         unit,
@@ -456,7 +481,9 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     });
   }
 
-  const remainingProjectBudgetRial = initialBudgetRial - totalCumulativeApprovedCostRial;
+  const remainingProjectBudgetRial = initialBudgetRial - totalExpenseDocsAmountRial;
+  const remainingBudgetAfterApprovedWorkRial =
+    initialBudgetRial - totalCumulativeApprovedCostRial;
 
   // Latest supervisor final approval for this project (never alters finance/payment!)
   const projectSupervisorApprovals = (ledger.supervisorApprovals ?? [])
@@ -480,6 +507,7 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     totalPendingStageCostRial,
     totalExpenseDocsAmountRial,
     remainingProjectBudgetRial,
+    remainingBudgetAfterApprovedWorkRial,
     submittedStatementsAmountRial: safeNum(finLedger.submittedGrossTotal),
     approvedStatementsAmountRial: safeNum(finLedger.approvedPayableTotal),
     confirmedPaidAmountRial: safeNum(finLedger.confirmedPaidTotal),

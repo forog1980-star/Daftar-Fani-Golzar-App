@@ -76,6 +76,18 @@ function normalizeLedger(
   const projectStatements = Array.isArray(raw.projectStatements)
     ? raw.projectStatements.filter((s) => s && s.projectId === projectId && s.id)
     : [];
+  const expenseDocuments = Array.isArray(raw.expenseDocuments)
+    ? raw.expenseDocuments.filter((e) => e && e.projectId === projectId && e.id)
+    : [];
+  const customCostCategories = Array.isArray(raw.customCostCategories)
+    ? Array.from(
+        new Set(
+          raw.customCostCategories
+            .map((c) => String(c ?? '').trim())
+            .filter(Boolean)
+        )
+      )
+    : [];
   return {
     id: projectId,
     projectId,
@@ -88,6 +100,8 @@ function normalizeLedger(
     entityLinks,
     supervisorApprovals,
     projectStatements,
+    expenseDocuments,
+    customCostCategories: customCostCategories.length > 0 ? customCostCategories : undefined,
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
 }
@@ -281,7 +295,9 @@ export async function exportAllCostControlLedgers(): Promise<ProjectCostControlL
       (l.stageControls?.length ?? 0) > 0 ||
       (l.entityLinks?.length ?? 0) > 0 ||
       (l.supervisorApprovals?.length ?? 0) > 0 ||
-      (l.projectStatements?.length ?? 0) > 0
+      (l.projectStatements?.length ?? 0) > 0 ||
+      (l.expenseDocuments?.length ?? 0) > 0 ||
+      (l.customCostCategories?.length ?? 0) > 0
   );
 }
 
@@ -395,6 +411,19 @@ export async function importAllCostControlLedgers(
         stmtMap.set(stmt.id, stmt);
       }
     }
+    const expMap = new Map((existing.expenseDocuments ?? []).map((e) => [e.id, e]));
+    for (const exp of inc.expenseDocuments ?? []) {
+      const prev = expMap.get(exp.id);
+      if (!prev || (exp.updatedAt || '') > (prev.updatedAt || '')) {
+        expMap.set(exp.id, exp);
+      }
+    }
+    const mergedCategories = Array.from(
+      new Set([
+        ...(existing.customCostCategories ?? []),
+        ...(inc.customCostCategories ?? []),
+      ].map((c) => String(c ?? '').trim()).filter(Boolean))
+    );
     const merged: ProjectCostControlLedger = {
       id: inc.projectId,
       projectId: inc.projectId,
@@ -407,6 +436,8 @@ export async function importAllCostControlLedgers(
       entityLinks: Array.from(linkMap.values()),
       supervisorApprovals: Array.from(supMap.values()),
       projectStatements: Array.from(stmtMap.values()),
+      expenseDocuments: Array.from(expMap.values()),
+      customCostCategories: mergedCategories.length > 0 ? mergedCategories : undefined,
       updatedAt:
         inc.updatedAt > existing.updatedAt ? inc.updatedAt : new Date().toISOString(),
     };

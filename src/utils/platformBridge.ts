@@ -25,6 +25,11 @@ export interface DesktopSaveFileResult {
   ok: boolean;
   cancelled?: boolean;
   savedPath?: string;
+  reusedExisting?: boolean;
+  collisionResolved?: boolean;
+  collisionReason?: string;
+  sanitized?: boolean;
+  sanitizeReasons?: string[];
   error?: string;
 }
 
@@ -73,6 +78,11 @@ export interface DesktopRollingBackupResult {
   latestPath?: string;
   previousPath?: string | null;
   hasPrevious?: boolean;
+  previousRotated?: boolean;
+  latestUpdated?: boolean;
+  partialFailure?: boolean;
+  previousRotationSkippedReason?: string;
+  leftoverTempFiles?: string[];
   sizeBytes?: number;
   sha256?: string;
   savedAt?: string;
@@ -83,6 +93,7 @@ export interface DesktopRollingBackupStatus {
   backupsDir: string;
   latest: { path: string; sizeBytes: number; updatedAt: string } | null;
   previous: { path: string; sizeBytes: number; updatedAt: string } | null;
+  leftoverTempFiles?: string[];
 }
 
 export interface DesktopBridgeAPI {
@@ -109,6 +120,7 @@ export interface DesktopBridgeAPI {
     base64Data: string;
     mimeType?: string;
     interactive?: boolean;
+    attachmentId?: string;
   }) => Promise<DesktopSaveFileResult>;
   saveFileToFolder?: (payload: {
     dirPath: string;
@@ -667,6 +679,7 @@ export async function syncAttachmentToDesktopDisk(
       category: 'attachments',
       base64Data,
       mimeType: blob.type || 'application/octet-stream',
+      attachmentId,
     });
     return res.ok ? res.savedPath : undefined;
   } catch {

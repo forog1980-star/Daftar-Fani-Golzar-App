@@ -18,6 +18,11 @@ export interface RollingBackupResult {
   latestPath?: string;
   previousPath?: string | null;
   hasPrevious?: boolean;
+  previousRotated?: boolean;
+  latestUpdated?: boolean;
+  partialFailure?: boolean;
+  previousRotationSkippedReason?: string;
+  leftoverTempFiles?: string[];
   error?: string;
 }
 
@@ -35,6 +40,11 @@ export interface RollingBackupDeps {
     latestPath?: string;
     previousPath?: string | null;
     hasPrevious?: boolean;
+    previousRotated?: boolean;
+    latestUpdated?: boolean;
+    partialFailure?: boolean;
+    previousRotationSkippedReason?: string;
+    leftoverTempFiles?: string[];
     sizeBytes?: number;
     sha256?: string;
     savedAt?: string;
@@ -203,6 +213,15 @@ export async function runVerifiedRollingBackup(
           return {
             ok: false,
             platform,
+            ...(diskRes.previousRotated !== undefined ? { previousRotated: diskRes.previousRotated } : {}),
+            ...(diskRes.latestUpdated !== undefined ? { latestUpdated: diskRes.latestUpdated } : {}),
+            ...(diskRes.partialFailure !== undefined ? { partialFailure: diskRes.partialFailure } : {}),
+            ...(diskRes.previousRotationSkippedReason
+              ? { previousRotationSkippedReason: diskRes.previousRotationSkippedReason }
+              : {}),
+            ...(diskRes.leftoverTempFiles && diskRes.leftoverTempFiles.length > 0
+              ? { leftoverTempFiles: diskRes.leftoverTempFiles }
+              : {}),
             error: diskRes.error || 'ثبت یا راستی‌آزمایی فایل پشتیبان روی دیسک ناموفق بود.',
           };
         }
@@ -217,6 +236,15 @@ export async function runVerifiedRollingBackup(
           latestPath: diskRes.latestPath,
           previousPath: diskRes.previousPath ?? null,
           hasPrevious: Boolean(diskRes.hasPrevious),
+          ...(diskRes.previousRotated !== undefined ? { previousRotated: diskRes.previousRotated } : {}),
+          ...(diskRes.latestUpdated !== undefined ? { latestUpdated: diskRes.latestUpdated } : {}),
+          ...(diskRes.partialFailure !== undefined ? { partialFailure: diskRes.partialFailure } : {}),
+          ...(diskRes.previousRotationSkippedReason
+            ? { previousRotationSkippedReason: diskRes.previousRotationSkippedReason }
+            : {}),
+          ...(diskRes.leftoverTempFiles && diskRes.leftoverTempFiles.length > 0
+            ? { leftoverTempFiles: diskRes.leftoverTempFiles }
+            : {}),
         };
       }
 

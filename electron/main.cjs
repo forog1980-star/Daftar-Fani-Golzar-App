@@ -23,6 +23,10 @@ const {
   promptUnavailableSavedRoot,
 } = require('./desktopStorageAndBackup.cjs');
 const {
+  resolveCollisionSafeAttachmentTarget,
+  sanitizeWindowsSafeFilename,
+} = require('./attachmentFilenameGuard.cjs');
+const {
   confirmPendingOtaActivation,
   readPendingOtaActivation,
   rollbackPendingOtaActivation,
@@ -575,7 +579,15 @@ function registerIpcHandlers() {
       }
 
       const rawName = path.basename(String(payload?.filename || 'backup.bin').trim());
-      const safeName = rawName.replace(/[/\\:*?"<>|]/g, '_') || 'backup.bin';
+      const guardedName = sanitizeWindowsSafeFilename(rawName, { fallbackPrefix: 'backup' });
+      const safeName = guardedName.safeName;
+      if (guardedName.changed) {
+        appendLogLine(
+          activeDataRoot,
+          'info',
+          `Sanitized backup filename for Windows/NTFS safety (${guardedName.reasons.join(', ')}): ${safeName}`
+        );
+      }
       const buffer = Buffer.from(String(payload?.base64Data || ''), 'base64');
       if (buffer.length === 0) {
         return { ok: false, error: 'فایل پشتیبان خالی است و قابل ذخیره نیست.' };
@@ -622,10 +634,13 @@ function registerIpcHandlers() {
 
   ipcMain.handle('desktop:save-file', async (_event, payload) => {
     try {
+      const guarded = sanitizeWindowsSafeFilename(payload?.filename, {
+        fallbackPrefix: payload?.category === 'attachments' ? 'attachment' : 'file',
+      });
       const { subName, targetDir, targetPath } = resolveSaveTargetPath(
         activeDataRoot,
         payload?.category,
-        payload?.filename,
+        guarded.safeName,
         payload?.mimeType
       );
       const buffer = Buffer.from(String(payload?.base64Data || ''), 'base64');
@@ -673,19 +688,79 @@ function registerIpcHandlers() {
           }
         }
 
-        appendLogLine(activeDataRoot, 'info', `Saved interactive ${subName} file: ${finalPath} (${buffer.length} bytes)`);
+        appendLogLine(
+          activeDataRoot,
+          'info',
+          `Saved interactive ${subName} file: ${finalPath} (${buffer.length} bytes${guarded.changed ? `, sanitized=${guarded.reasons.join('+')}` : ''})`
+        );
         try {
           shell.showItemInFolder(finalPath);
         } catch {
           // Non-fatal
         }
-        return { ok: true, savedPath: finalPath };
+        return {
+          ok: true,
+          savedPath: finalPath,
+          ...(guarded.changed ? { sanitized: true, sanitizeReasons: guarded.reasons } : {}),
+        };
       }
 
       fs.mkdirSync(targetDir, { recursive: true });
-      fs.writeFileSync(targetPath, buffer);
-      appendLogLine(activeDataRoot, 'info', `Saved ${subName} file: ${targetPath} (${buffer.length} bytes)`);
-      return { ok: true, savedPath: targetPath };
+      let resolvedInfo = null;
+      if (payload?.category === 'attachments') {
+        resolvedInfo = resolveCollisionSafeAttachmentTarget(
+          targetDir,
+          path.basename(targetPath),
+          buffer,
+          fs,
+          { attachmentId: payload?.attachmentId }
+        );
+        finalPath = resolvedInfo.targetPath;
+        if (resolvedInfo.skippedOverwrite) {
+          appendLogLine(
+            activeDataRoot,
+            'info',
+            `Skipped overwriting identical ${subName} file: ${finalPath}${resolvedInfo.collision ? ` (resolved=${resolvedInfo.collisionReason}, matched=${resolvedInfo.diskMatchedName})` : ''}`
+          );
+          return {
+            ok: true,
+            savedPath: finalPath,
+            reusedExisting: true,
+            ...(resolvedInfo.collision
+              ? {
+                  collisionResolved: true,
+                  collisionReason: resolvedInfo.collisionReason,
+                }
+              : {}),
+            ...(guarded.changed ? { sanitized: true, sanitizeReasons: guarded.reasons } : {}),
+          };
+        }
+      }
+
+      fs.writeFileSync(finalPath, buffer);
+      if (resolvedInfo?.collision) {
+        appendLogLine(
+          activeDataRoot,
+          'warn',
+          `Attachment filename collision resolved (${resolvedInfo.collisionReason}): ${resolvedInfo.originalTargetName} vs ${resolvedInfo.diskMatchedName} -> saved as ${resolvedInfo.fileName}`
+        );
+      }
+      appendLogLine(
+        activeDataRoot,
+        'info',
+        `Saved ${subName} file: ${finalPath} (${buffer.length} bytes${guarded.changed ? `, sanitized=${guarded.reasons.join('+')}` : ''})`
+      );
+      return {
+        ok: true,
+        savedPath: finalPath,
+        ...(resolvedInfo?.collision
+          ? {
+              collisionResolved: true,
+              collisionReason: resolvedInfo.collisionReason,
+            }
+          : {}),
+        ...(guarded.changed ? { sanitized: true, sanitizeReasons: guarded.reasons } : {}),
+      };
     } catch (err) {
       appendLogLine(activeDataRoot, 'error', `Save file failed: ${err.message}`);
       return { ok: false, error: err.message };

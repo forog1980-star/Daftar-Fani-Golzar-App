@@ -399,6 +399,8 @@ export interface ProjectRelation {
   registeredDate: string;
   status: 'فعال' | 'متوقف' | 'تکمیل‌شده' | 'بایگانی';
   referenceDocumentId?: string;
+  /** Independent optimistic-concurrency counter (legacy records default to 0) */
+  revision?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -1212,9 +1214,22 @@ export interface ProjectGeneratedStatement {
   currentPeriodAmountRial: number;
   cumulativeAmountRial: number;
   remainingBudgetRial: number;
+  /** Statement-scoped expense docs total (reference only; DO NOT sum across sequential statements for the same work order!) */
   expenseDocsTotalRial: number;
+  /** Authoritative project-wide active actual expense total (single count across all sources, includes standalone project expenses) */
+  projectExpenseDocsTotalRial?: number;
+  /** Standalone project-level expense docs not tied to any work order or execution report */
+  standaloneProjectExpenseTotalRial?: number;
+  /** Count of WO-level expense docs without sourceReportId (explicitly flagged as non-exclusive across sequential statements) */
+  ambiguousAllocationDocsCount?: number;
+  /** Human-readable allocation note explaining project total vs statement reference scope */
+  expenseDocsAllocationNote?: string;
+  /** Project-wide manual review & potential duplicate counts (preserved for backward compatibility) */
   manualReviewDocsCount?: number;
   potentialDuplicatesCount?: number;
+  /** Statement-scoped manual review & potential duplicate counts (strictly within this statement's documentRefs) */
+  statementManualReviewDocsCount?: number;
+  statementPotentialDuplicatesCount?: number;
   missingFields: MissingStatementFieldDiagnostic[];
   supervisorApproval?: {
     approvedBy: string;

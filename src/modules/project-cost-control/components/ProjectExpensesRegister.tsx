@@ -275,37 +275,60 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
 
   const handleConfirmVoid = async () => {
     if (!voidTarget) return;
-    const nextLedger = voidOrDeleteExpenseDocument(ledger, voidTarget.id, {
-      mode: 'void',
-      reason: voidReason,
-    });
-    await onSaveLedger(nextLedger);
-    setVoidTarget(null);
-    setVoidReason('');
-    setFeedback({
-      tone: 'success',
-      text: `سند «${voidTarget.title}» باطل شد و مبلغ آن از مجموع هزینه واقعی و مانده بودجه کسر/بازگردانده شد (سابقه حفظ گردید).`,
-    });
+    try {
+      const nextLedger = voidOrDeleteExpenseDocument(ledger, voidTarget.id, {
+        mode: 'void',
+        reason: voidReason,
+      });
+      await onSaveLedger(nextLedger);
+      const title = voidTarget.title;
+      setVoidTarget(null);
+      setVoidReason('');
+      setFeedback({
+        tone: 'success',
+        text: `سند «${title}» باطل شد و مبلغ آن از مجموع هزینه واقعی و مانده بودجه کسر/بازگردانده شد (سابقه حفظ گردید).`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در ابطال سند هزینه.',
+      });
+    }
   };
 
   const handleRestoreDoc = async (doc: UnifiedExpenseDocView) => {
-    const nextLedger = voidOrDeleteExpenseDocument(ledger, doc.id, { mode: 'restore' });
-    await onSaveLedger(nextLedger);
-    setFeedback({
-      tone: 'success',
-      text: `سند «${doc.title}» مجدداً فعال شد.`,
-    });
+    try {
+      const nextLedger = voidOrDeleteExpenseDocument(ledger, doc.id, { mode: 'restore' });
+      await onSaveLedger(nextLedger);
+      setFeedback({
+        tone: 'success',
+        text: `سند «${doc.title}» مجدداً فعال شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در فعال‌سازی مجدد سند هزینه.',
+      });
+    }
   };
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    const nextLedger = voidOrDeleteExpenseDocument(ledger, deleteTarget.id, { mode: 'delete' });
-    await onSaveLedger(nextLedger);
-    setDeleteTarget(null);
-    setFeedback({
-      tone: 'success',
-      text: `سند «${deleteTarget.title}» حذف شد و مانده بودجه پروژه بازمحاسبه گردید.`,
-    });
+    try {
+      const nextLedger = voidOrDeleteExpenseDocument(ledger, deleteTarget.id, { mode: 'delete' });
+      await onSaveLedger(nextLedger);
+      const title = deleteTarget.title;
+      setDeleteTarget(null);
+      setFeedback({
+        tone: 'success',
+        text: `سند «${title}» حذف شد و مانده بودجه پروژه بازمحاسبه گردید.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در حذف سند هزینه.',
+      });
+    }
   };
 
   const filteredDocs = useMemo(() => {
@@ -402,21 +425,31 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         </div>
       )}
 
-      {expenseTotals.manualReviewDocsCount > 0 && (
+      {(expenseTotals.manualReviewDocsCount > 0 || expenseTotals.voidedReferenceConflictCount > 0 || expenseTotals.deduplicatedDocsCount > 0) && (
         <div
           role="alert"
           className="flex items-start gap-2.5 rounded-xl border border-[#E6C7A8] bg-[#FDF6EE] px-3.5 py-2.5 text-xs text-[#7A4B16]"
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div>
-            <div className="font-bold">
-              {toPersianDigits(expenseTotals.manualReviewDocsCount)} سند هزینه نیازمند بررسی دستی
-            </div>
-            <div className="mt-0.5">
+          <div className="space-y-0.5">
+            {expenseTotals.manualReviewDocsCount > 0 && (
+              <div className="font-bold">
+                {toPersianDigits(expenseTotals.manualReviewDocsCount)} سند هزینه نیازمند بررسی دستی
+              </div>
+            )}
+            {expenseTotals.voidedReferenceConflictCount > 0 && (
+              <div className="font-semibold text-[#8A2E2E]">
+                هشدار: {toPersianDigits(expenseTotals.voidedReferenceConflictCount)} نسخه فعال از سابقه قدیمی با یک سند اصلی «باطل‌شده» مطابقت دارد (بدون حذف یا ابطال خودکار).
+              </div>
+            )}
+            <div>
               {expenseTotals.potentialDuplicatesCount > 0
                 ? `${toPersianDigits(expenseTotals.potentialDuplicatesCount)} مورد احتمال تکراری بودن با شناسه متفاوت دارد. `
                 : ''}
-              هیچ سندی به‌صورت خودکار حذف یا ادغام نشده است؛ موارد علامت‌گذاری‌شده در جدول زیر را بررسی کنید.
+              {expenseTotals.deduplicatedDocsCount > 0
+                ? `${toPersianDigits(expenseTotals.deduplicatedDocsCount)} سند تکراری قطعی در ردپای حسابرسی (Dedup) از جمع مالی خارج شده ولی در سوابق اصلی حفظ است. `
+                : ''}
+              هیچ سندی به‌صورت خودکار حذف یا ادغام نشده است.
             </div>
           </div>
         </div>

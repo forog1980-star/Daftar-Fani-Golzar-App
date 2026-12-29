@@ -54,6 +54,11 @@ import {
 } from '../calculations';
 import { exportCostControlReport, ProjectControlExportContext } from '../exports';
 import {
+  COST_CONTROL_FALLBACK_KEY,
+  COST_CONTROL_STORAGE_STATUS_EVENT,
+  COST_CONTROL_UPDATED_EVENT,
+  CostControlStorageStatus,
+  getCostControlStorageStatus,
   loadProjectCostControlLedger,
   saveProjectCostControlLedger,
 } from '../storage';
@@ -130,6 +135,13 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     text: string;
   } | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
+  const [storageStatus, setStorageStatus] = useState<CostControlStorageStatus>(() =>
+    getCostControlStorageStatus()
+  );
+  const [staleLedgerWarning, setStaleLedgerWarning] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const lastSavedRevisionRef = React.useRef<number>(0);
+  const selfUpdatedAtRef = React.useRef<number>(0);
 
   // Item form state
   const [itemFormOpen, setItemFormOpen] = useState(false);
@@ -192,21 +204,61 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setEditingWoId(null);
     setFeedback(null);
 
-    void loadProjectCostControlLedger(project.id).then((loaded) => {
-      if (!active) return;
-      setLedger(loaded);
-      const firstActive = loaded.items.find((i) => !i.archived) ?? loaded.items[0];
-      if (firstActive) {
-        setSelectedItemId(firstActive.id);
-        setReportItemId(firstActive.id);
-      }
-      setLoading(false);
-    });
+    void loadProjectCostControlLedger(project.id)
+      .then((loaded) => {
+        if (!active) return;
+        lastSavedRevisionRef.current = loaded.revision ?? 0;
+        setLedger(loaded);
+        setStaleLedgerWarning(false);
+        setStorageStatus(getCostControlStorageStatus());
+        const firstActive = loaded.items.find((i) => !i.archived) ?? loaded.items[0];
+        if (firstActive) {
+          setSelectedItemId(firstActive.id);
+          setReportItemId(firstActive.id);
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setStorageStatus(getCostControlStorageStatus());
+        setFeedback({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'خطا در بارگذاری دفتر کنترل هزینه.',
+        });
+        setLoading(false);
+      });
 
     return () => {
       active = false;
     };
-  }, [project.id, externalRefreshKey]);
+  }, [project.id, externalRefreshKey, reloadTick]);
+
+  // Listen for cross-tab / cross-view updates and storage mode changes
+  useEffect(() => {
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ projectId?: string }>).detail;
+      if (detail?.projectId && detail.projectId !== project.id) return;
+      if (Date.now() - selfUpdatedAtRef.current < 300) return;
+      setStaleLedgerWarning(true);
+    };
+    const onStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<CostControlStorageStatus>).detail;
+      setStorageStatus(detail ?? getCostControlStorageStatus());
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (!ev.key || ev.key === COST_CONTROL_FALLBACK_KEY) {
+        setStaleLedgerWarning(true);
+      }
+    };
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, onUpdated);
+    window.addEventListener(COST_CONTROL_STORAGE_STATUS_EVENT, onStatus);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(COST_CONTROL_STORAGE_STATUS_EVENT, onStatus);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [project.id]);
 
   const summary = useMemo(
     () => computeProjectCostControlSummary(project.id, ledger.items, ledger.workOrders),
@@ -237,15 +289,16 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
     setLabelDraft2(selectedMetric.item.freeField2Label || DEFAULT_FREE_FIELD_2_LABEL);
   }, [selectedMetric]);
 
-  const persistLedger = useCallback(async (next: ProjectCostControlLedger) => {
-    const baseRevision = ledger.revision ?? 0;
+  const persistLedger = useCallback(async (next: ProjectCostControlLedger): Promise<ProjectCostControlLedger | null> => {
+    const baseRevision = ledger.revision ?? lastSavedRevisionRef.current ?? 0;
     const ok = await requestGlobalConfirm({
       kind: 'update',
       title: 'تأیید ثبت تغییرات کنترل هزینه',
       message: `آیا ذخیره این تغییرات در دفتر کنترل هزینه پروژه «${project.title}» را تأیید می‌کنید؟`,
     });
-    if (!ok) return ledger;
+    if (!ok) return null;
     try {
+      selfUpdatedAtRef.current = Date.now();
       const saved = await saveProjectCostControlLedger(
         {
           ...next,
@@ -254,10 +307,14 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
         },
         { expectedRevision: baseRevision }
       );
+      lastSavedRevisionRef.current = saved.revision ?? baseRevision + 1;
       setLedger(saved);
+      setStaleLedgerWarning(false);
+      setStorageStatus(getCostControlStorageStatus());
       onLedgerChange?.(saved);
       return saved;
     } catch (err) {
+      setStorageStatus(getCostControlStorageStatus());
       setFeedback({
         tone: 'error',
         text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی دفتر کنترل هزینه.',
@@ -342,7 +399,6 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
             }
           : it
       );
-      setFeedback({ tone: 'success', text: `اطلاعات موضوع «${trimmedTitle}» به‌روزرسانی شد.` });
     } else {
       const newItem: CostControlItem = {
         id: generateId('cc_item'),
@@ -365,25 +421,34 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
       };
       nextItems = [...ledger.items, newItem];
       focusId = newItem.id;
-      setFeedback({
-        tone:
-          (itemTrackingMode === 'quantity' && parsedQty === null) || parsedCost === null
-            ? 'warning'
-            : 'success',
-        text:
-          (itemTrackingMode === 'quantity' && parsedQty === null) || parsedCost === null
-            ? `موضوع «${trimmedTitle}» ثبت شد. توجه: مقدار یا اعتبار اولیه خالی است و در محاسبات هشدار نمایش داده می‌شود.`
-            : `موضوع «${trimmedTitle}» با موفقیت به دفتر کنترل مصرف این پروژه افزوده شد.`,
-      });
     }
 
-    await persistLedger({ ...ledger, items: nextItems });
-    if (focusId) {
-      setSelectedItemId(focusId);
-      setReportItemId((prev) => prev || focusId);
+    try {
+      const saved = await persistLedger({ ...ledger, items: nextItems });
+      if (!saved) return;
+      if (editingItemId) {
+        setFeedback({ tone: 'success', text: `اطلاعات موضوع «${trimmedTitle}» به‌روزرسانی شد.` });
+      } else {
+        setFeedback({
+          tone:
+            (itemTrackingMode === 'quantity' && parsedQty === null) || parsedCost === null
+              ? 'warning'
+              : 'success',
+          text:
+            (itemTrackingMode === 'quantity' && parsedQty === null) || parsedCost === null
+              ? `موضوع «${trimmedTitle}» ثبت شد. توجه: مقدار یا اعتبار اولیه خالی است و در محاسبات هشدار نمایش داده می‌شود.`
+              : `موضوع «${trimmedTitle}» با موفقیت به دفتر کنترل مصرف این پروژه افزوده شد.`,
+        });
+      }
+      if (focusId) {
+        setSelectedItemId(focusId);
+        setReportItemId((prev) => prev || focusId);
+      }
+      setItemFormOpen(false);
+      setEditingItemId(null);
+    } catch {
+      // error feedback is already set in persistLedger
     }
-    setItemFormOpen(false);
-    setEditingItemId(null);
   };
 
   const handleToggleArchiveItem = async (item: CostControlItem) => {
@@ -393,27 +458,37 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
         ? { ...it, archived: nextArchived, updatedAt: new Date().toISOString() }
         : it
     );
-    await persistLedger({ ...ledger, items: nextItems });
-    setFeedback({
-      tone: 'success',
-      text: nextArchived
-        ? `موضوع «${item.title}» با حفظ کامل سوابق دستورکارها بایگانی شد.`
-        : `موضوع «${item.title}» مجدداً فعال شد.`,
-    });
+    try {
+      const saved = await persistLedger({ ...ledger, items: nextItems });
+      if (!saved) return;
+      setFeedback({
+        tone: 'success',
+        text: nextArchived
+          ? `موضوع «${item.title}» با حفظ کامل سوابق دستورکارها بایگانی شد.`
+          : `موضوع «${item.title}» مجدداً فعال شد.`,
+      });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   const handleConfirmDeleteItem = async () => {
     if (!deleteItemTarget) return;
     const nextItems = ledger.items.filter((i) => i.id !== deleteItemTarget.id);
     const nextWos = ledger.workOrders.filter((w) => w.itemId !== deleteItemTarget.id);
-    await runWithConfirmBypass(() =>
-      persistLedger({ ...ledger, items: nextItems, workOrders: nextWos })
-    );
-    setFeedback({
-      tone: 'success',
-      text: `موضوع «${deleteItemTarget.title}» و دستورکارهای وابسته به آن با تأیید شما حذف دائمی شدند.`,
-    });
-    setDeleteItemTarget(null);
+    try {
+      const saved = await runWithConfirmBypass(() =>
+        persistLedger({ ...ledger, items: nextItems, workOrders: nextWos })
+      );
+      if (!saved) return;
+      setFeedback({
+        tone: 'success',
+        text: `موضوع «${deleteItemTarget.title}» و دستورکارهای وابسته به آن با تأیید شما حذف دائمی شدند.`,
+      });
+      setDeleteItemTarget(null);
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   // Work order CRUD
@@ -444,9 +519,14 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
           }
         : it
     );
-    await persistLedger({ ...ledger, items: nextItems });
-    setEditingLabels(false);
-    setFeedback({ tone: 'success', text: 'عناوین دو ستون آزاد این موضوع ذخیره شد.' });
+    try {
+      const saved = await persistLedger({ ...ledger, items: nextItems });
+      if (!saved) return;
+      setEditingLabels(false);
+      setFeedback({ tone: 'success', text: 'عناوین دو ستون آزاد این موضوع ذخیره شد.' });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   const handleSaveWorkOrder = async (e: React.FormEvent) => {
@@ -512,19 +592,24 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
       nextWos = [...ledger.workOrders, newWo];
     }
 
-    await persistLedger({ ...ledger, workOrders: nextWos });
-    const projected = computeProjectCostControlSummary(project.id, ledger.items, nextWos);
-    const projectedItem = projected.itemMetrics.find((m) => m.item.id === selectedMetric.item.id);
-    const hasWarn = Boolean(projectedItem && projectedItem.warnings.length > 0);
-    setFeedback({
-      tone: hasWarn ? 'warning' : 'success',
-      text: editingWoId
-        ? 'دستورکار ویرایش و تمامی جمع‌بندی‌ها و نمودارها به‌روزرسانی شدند.'
-        : hasWarn
-          ? 'دستورکار ثبت شد؛ لطفاً هشدارهای کنترل مصرف/اعتبار را در پایین بررسی نمایید.'
-          : 'دستورکار جدید با موفقیت ثبت و محاسبات به‌روزرسانی شدند.',
-    });
-    resetWoForm();
+    try {
+      const saved = await persistLedger({ ...ledger, workOrders: nextWos });
+      if (!saved) return;
+      const projected = computeProjectCostControlSummary(project.id, ledger.items, nextWos);
+      const projectedItem = projected.itemMetrics.find((m) => m.item.id === selectedMetric.item.id);
+      const hasWarn = Boolean(projectedItem && projectedItem.warnings.length > 0);
+      setFeedback({
+        tone: hasWarn ? 'warning' : 'success',
+        text: editingWoId
+          ? 'دستورکار ویرایش و تمامی جمع‌بندی‌ها و نمودارها به‌روزرسانی شدند.'
+          : hasWarn
+            ? 'دستورکار ثبت شد؛ لطفاً هشدارهای کنترل مصرف/اعتبار را در پایین بررسی نمایید.'
+            : 'دستورکار جدید با موفقیت ثبت و محاسبات به‌روزرسانی شدند.',
+      });
+      resetWoForm();
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   const startEditWorkOrder = (wo: CostControlWorkOrder) => {
@@ -545,15 +630,20 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   const handleConfirmDeleteWorkOrder = async () => {
     if (!deleteWoTarget) return;
     const nextWos = ledger.workOrders.filter((w) => w.id !== deleteWoTarget.id);
-    await runWithConfirmBypass(() =>
-      persistLedger({ ...ledger, workOrders: nextWos })
-    );
-    if (editingWoId === deleteWoTarget.id) resetWoForm();
-    setDeleteWoTarget(null);
-    setFeedback({
-      tone: 'success',
-      text: 'دستورکار حذف شد و جمع‌بندی و نمودارها مجدداً محاسبه شدند.',
-    });
+    try {
+      const saved = await runWithConfirmBypass(() =>
+        persistLedger({ ...ledger, workOrders: nextWos })
+      );
+      if (!saved) return;
+      if (editingWoId === deleteWoTarget.id) resetWoForm();
+      setDeleteWoTarget(null);
+      setFeedback({
+        tone: 'success',
+        text: 'دستورکار حذف شد و جمع‌بندی و نمودارها مجدداً محاسبه شدند.',
+      });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   // Filtered summary rows
@@ -762,6 +852,50 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
           />
         </div>
       </div>
+
+      {/* Storage fallback / error warning */}
+      {storageStatus.mode !== 'indexeddb' && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-[#DFB8B8] bg-[#FBF1F1] px-3.5 py-2.5 text-xs text-[#8A2E2E]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <div className="font-bold">
+              {storageStatus.mode === 'localstorage-fallback'
+                ? 'هشدار: حالت ذخیره پشتیبان مرورگر (localStorage)'
+                : 'هشدار: خطا در دسترسی به پایگاه داده محلی'}
+            </div>
+            <div className="mt-0.5">
+              {storageStatus.mode === 'localstorage-fallback'
+                ? 'پایگاه داده IndexedDB در دسترس نیست؛ ایمنی هم‌زمانی بین تب‌های مرورگر تضمین نمی‌شود.'
+                : storageStatus.lastError || 'خطا در برقراری ارتباط با IndexedDB.'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stale data warning */}
+      {staleLedgerWarning && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6D3A7] bg-[#FDF8EC] px-3.5 py-2.5 text-xs text-[#785616]"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              اطلاعات این پروژه در پنجره یا بخش دیگری به‌روزرسانی شده است. پیش از ثبت تغییرات، داده‌ها را بازخوانی کنید.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="rounded-lg border border-[#C9A96E] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#785616] hover:bg-[#FAF0D7] cursor-pointer"
+          >
+            بارگذاری مجدد
+          </button>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (

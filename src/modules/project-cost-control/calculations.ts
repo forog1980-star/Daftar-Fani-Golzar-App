@@ -800,10 +800,129 @@ export function formatRialFaSigned(value: number | null): string {
   return `${formatNumberFaSigned(Math.round(value), 0)} ریال`;
 }
 
+// ==================== EXACT DECIMAL & MONETARY HELPERS (NO IEEE-754 DRIFT) ====================
+
+interface ExactDecimal {
+  coeff: bigint;
+  scale: number;
+}
+
+const DEFAULT_RATE_PRECISION_SCALE = 6;
+
+function parseExactDecimal(raw: unknown, maxScale = DEFAULT_RATE_PRECISION_SCALE): ExactDecimal {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num) || num === 0) return { coeff: 0n, scale: 0 };
+  const sign = num < 0 ? -1n : 1n;
+  const abs = Math.abs(num);
+  // Convert without scientific notation drift
+  let str = abs.toString();
+  if (str.includes('e') || str.includes('E')) {
+    str = abs.toFixed(Math.min(maxScale + 2, 12));
+  }
+  const [intPartRaw, fracPartRaw = ''] = str.split('.');
+  const fracTrimmed = fracPartRaw.slice(0, maxScale).replace(/0+$/, '');
+  const intDigits = intPartRaw.replace(/\D/g, '') || '0';
+  const combined = `${intDigits}${fracTrimmed}`;
+  return { coeff: sign * BigInt(combined || '0'), scale: fracTrimmed.length };
+}
+
+function pow10BigInt(exp: number): bigint {
+  let result = 1n;
+  for (let i = 0; i < exp; i++) result *= 10n;
+  return result;
+}
+
+function roundBigIntDiv(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n || numerator === 0n) return 0n;
+  const sign = numerator < 0n ? -1n : 1n;
+  const absNum = numerator < 0n ? -numerator : numerator;
+  const quotient = absNum / denominator;
+  const remainder = absNum % denominator;
+  const rounded = remainder * 2n >= denominator ? quotient + 1n : quotient;
+  return sign * rounded;
+}
+
+/**
+ * Exact subtraction `a - b` avoiding IEEE-754 drift (e.g. `100000.01 - 100000 === 0.01`).
+ */
+export function exactDecimalDiff(a: unknown, b: unknown, maxScale = DEFAULT_RATE_PRECISION_SCALE): number {
+  const da = parseExactDecimal(a, maxScale);
+  const db = parseExactDecimal(b, maxScale);
+  const targetScale = Math.max(da.scale, db.scale);
+  const ca = da.coeff * pow10BigInt(targetScale - da.scale);
+  const cb = db.coeff * pow10BigInt(targetScale - db.scale);
+  const diff = ca - cb;
+  if (diff === 0n) return 0;
+  return Number(diff) / Number(pow10BigInt(targetScale));
+}
+
+/**
+ * Exact multiplication returning exact Rial integer (half-away-from-zero).
+ */
+export function exactMultiplyRoundRial(quantity: unknown, unitCost: unknown): number {
+  const dq = parseExactDecimal(quantity, DEFAULT_RATE_PRECISION_SCALE);
+  const dr = parseExactDecimal(unitCost, DEFAULT_RATE_PRECISION_SCALE);
+  const product = dq.coeff * dr.coeff;
+  const totalScale = dq.scale + dr.scale;
+  if (totalScale === 0) return Number(product);
+  return Number(roundBigIntDiv(product, pow10BigInt(totalScale)));
+}
+
+/**
+ * Exact comparison of unit rates separating unit-rate variance from Rial total-amount impact.
+ * Never relies on raw IEEE-754 `Math.abs(a - b) >= 0.01`.
+ */
+export function compareUnitRatesExact(params: {
+  baseRate: unknown;
+  nextRate: unknown;
+  quantity?: unknown;
+}): {
+  initialUnitCost: number;
+  stageUnitCost: number;
+  diffPerUnit: number;
+  hasUnitRateVariance: boolean;
+  amountDiffRial: number;
+  hasMaterialAmountImpact: boolean;
+  hasVariance: boolean;
+} {
+  const initialUnitCost = safeFiniteNumber(Number(params.baseRate));
+  const stageUnitCost = safeFiniteNumber(Number(params.nextRate));
+  const da = parseExactDecimal(initialUnitCost, DEFAULT_RATE_PRECISION_SCALE);
+  const db = parseExactDecimal(stageUnitCost, DEFAULT_RATE_PRECISION_SCALE);
+  const targetScale = Math.max(da.scale, db.scale);
+  const ca = da.coeff * pow10BigInt(targetScale - da.scale);
+  const cb = db.coeff * pow10BigInt(targetScale - db.scale);
+  const diffCoeff = cb - ca;
+  const diffPerUnit =
+    diffCoeff === 0n ? 0 : Number(diffCoeff) / Number(pow10BigInt(targetScale));
+  const hasUnitRateVariance = diffCoeff !== 0n;
+  const hasQty = params.quantity !== undefined && Number.isFinite(Number(params.quantity));
+  const amountDiffRial = hasQty
+    ? exactMultiplyRoundRial(params.quantity, stageUnitCost) -
+      exactMultiplyRoundRial(params.quantity, initialUnitCost)
+    : 0;
+  const hasMaterialAmountImpact = hasQty && Math.abs(amountDiffRial) >= 1;
+  return {
+    initialUnitCost,
+    stageUnitCost,
+    diffPerUnit,
+    hasUnitRateVariance,
+    amountDiffRial,
+    hasMaterialAmountImpact,
+    hasVariance: hasUnitRateVariance || hasMaterialAmountImpact,
+  };
+}
+
 // ==================== WORK ORDER EXECUTION REPORTS (PURE ENGINE) ====================
 
 export function calculateExecutionReportAmount(quantity: number, unitCost: number): number {
-  return safeFiniteNumber(quantity) * safeFiniteNumber(unitCost);
+  const dq = parseExactDecimal(safeFiniteNumber(quantity), DEFAULT_RATE_PRECISION_SCALE);
+  const dr = parseExactDecimal(safeFiniteNumber(unitCost), DEFAULT_RATE_PRECISION_SCALE);
+  if (dq.coeff === 0n || dr.coeff === 0n) return 0;
+  const totalScale = dq.scale + dr.scale;
+  const prod = dq.coeff * dr.coeff;
+  if (totalScale === 0) return Number(prod);
+  return Number(prod) / Number(pow10BigInt(totalScale));
 }
 
 /**

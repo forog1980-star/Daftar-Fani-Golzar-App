@@ -63,9 +63,15 @@ import {
   REPORT_SCOPE_META,
 } from '../exports';
 import {
+  COST_CONTROL_FALLBACK_KEY,
+  COST_CONTROL_STORAGE_STATUS_EVENT,
+  COST_CONTROL_UPDATED_EVENT,
+  CostControlStorageStatus,
   deleteProjectRelation,
+  getCostControlStorageStatus,
   loadProjectCostControlLedger,
   loadProjectRelations,
+  PROJECT_RELATIONS_FALLBACK_KEY,
   saveProjectCostControlLedger,
   saveProjectRelation,
 } from '../storage';
@@ -158,6 +164,13 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
     tone: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
+  const [storageStatus, setStorageStatus] = useState<CostControlStorageStatus>(() =>
+    getCostControlStorageStatus()
+  );
+  const [staleWarning, setStaleWarning] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const lastRevisionRef = React.useRef<number>(0);
+  const selfUpdatedAtRef = React.useRef<number>(0);
 
   // Stage extended control inline editor
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
@@ -218,28 +231,75 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
     void Promise.all([
       loadProjectCostControlLedger(project.id),
       loadProjectRelations(project.id),
-    ]).then(([loadedLedger, loadedRelations]) => {
-      if (!active) return;
-      setLedger(loadedLedger);
-      setRelations(loadedRelations);
-      setLoading(false);
-    });
+    ])
+      .then(([loadedLedger, loadedRelations]) => {
+        if (!active) return;
+        lastRevisionRef.current = loadedLedger.revision ?? 0;
+        setLedger(loadedLedger);
+        setRelations(loadedRelations);
+        setStaleWarning(false);
+        setStorageStatus(getCostControlStorageStatus());
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setStorageStatus(getCostControlStorageStatus());
+        setFeedback({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'خطا در بارگذاری اطلاعات کنترل پروژه.',
+        });
+        setLoading(false);
+      });
 
     return () => {
       active = false;
     };
+  }, [project.id, reloadTick]);
+
+  useEffect(() => {
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ projectId?: string }>).detail;
+      if (detail?.projectId && detail.projectId !== project.id) return;
+      if (Date.now() - selfUpdatedAtRef.current < 300) return;
+      setStaleWarning(true);
+    };
+    const onStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<CostControlStorageStatus>).detail;
+      setStorageStatus(detail ?? getCostControlStorageStatus());
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (
+        !ev.key ||
+        ev.key === COST_CONTROL_FALLBACK_KEY ||
+        ev.key === PROJECT_RELATIONS_FALLBACK_KEY
+      ) {
+        setStaleWarning(true);
+      }
+    };
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, onUpdated);
+    window.addEventListener(COST_CONTROL_STORAGE_STATUS_EVENT, onStatus);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(COST_CONTROL_STORAGE_STATUS_EVENT, onStatus);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [project.id]);
 
   const persistLedger = useCallback(
-    async (next: ProjectCostControlLedger, notifyChild = true) => {
-      const baseRevision = ledger.revision ?? 0;
+    async (
+      next: ProjectCostControlLedger,
+      notifyChild = true
+    ): Promise<ProjectCostControlLedger | null> => {
+      const baseRevision = ledger.revision ?? lastRevisionRef.current ?? 0;
       const ok = await requestGlobalConfirm({
         kind: 'update',
         title: 'تأیید ثبت تغییرات کنترل پروژه',
         message: `آیا ذخیره این تغییرات در دفتر کنترل پروژه «${project.title}» را تأیید می‌کنید؟`,
       });
-      if (!ok) return ledger;
+      if (!ok) return null;
       try {
+        selfUpdatedAtRef.current = Date.now();
         const saved = await saveProjectCostControlLedger(
           {
             ...next,
@@ -248,10 +308,14 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
           },
           { expectedRevision: baseRevision }
         );
+        lastRevisionRef.current = saved.revision ?? baseRevision + 1;
         setLedger(saved);
+        setStaleWarning(false);
+        setStorageStatus(getCostControlStorageStatus());
         if (notifyChild) setChildRefreshKey((k) => k + 1);
         return saved;
       } catch (err) {
+        setStorageStatus(getCostControlStorageStatus());
         setFeedback({
           tone: 'error',
           text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی دفتر کنترل پروژه.',
@@ -420,9 +484,14 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
       ...(ledger.stageControls ?? []).filter((s) => s.stageId !== editingStageId),
       updatedCtrl,
     ];
-    await persistLedger({ ...ledger, stageControls: nextList });
-    setEditingStageId(null);
-    setFeedback({ tone: 'success', text: 'اطلاعات کنترلی مرحله ذخیره شد.' });
+    try {
+      const saved = await persistLedger({ ...ledger, stageControls: nextList });
+      if (!saved) return;
+      setEditingStageId(null);
+      setFeedback({ tone: 'success', text: 'اطلاعات کنترلی مرحله ذخیره شد.' });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   // ==================== TOPIC CRUD HANDLERS ====================
@@ -542,26 +611,36 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
       nextItems = [...ledger.items, created];
     }
 
-    await persistLedger({ ...ledger, items: nextItems });
-    setTopicFormOpen(false);
-    setEditingTopicId(null);
-    setFeedback({
-      tone: 'success',
-      text: editingTopicId
-        ? `موضوع «${title}» به‌روزرسانی شد.`
-        : `موضوع «${title}» با موفقیت ثبت شد.`,
-    });
+    try {
+      const saved = await persistLedger({ ...ledger, items: nextItems });
+      if (!saved) return;
+      setTopicFormOpen(false);
+      setEditingTopicId(null);
+      setFeedback({
+        tone: 'success',
+        text: editingTopicId
+          ? `موضوع «${title}» به‌روزرسانی شد.`
+          : `موضوع «${title}» با موفقیت ثبت شد.`,
+      });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   const handleConfirmDeleteTopic = async () => {
     if (!deleteTopicTarget) return;
     const nextItems = ledger.items.filter((i) => i.id !== deleteTopicTarget.id);
     const nextWos = ledger.workOrders.filter((w) => w.itemId !== deleteTopicTarget.id);
-    await runWithConfirmBypass(() =>
-      persistLedger({ ...ledger, items: nextItems, workOrders: nextWos })
-    );
-    setDeleteTopicTarget(null);
-    setFeedback({ tone: 'success', text: 'موضوع و دستورکارهای وابسته حذف شدند.' });
+    try {
+      const saved = await runWithConfirmBypass(() =>
+        persistLedger({ ...ledger, items: nextItems, workOrders: nextWos })
+      );
+      if (!saved) return;
+      setDeleteTopicTarget(null);
+      setFeedback({ tone: 'success', text: 'موضوع و دستورکارهای وابسته حذف شدند.' });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   // ==================== ENTITY LINK HANDLERS ====================
@@ -608,9 +687,14 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
       ),
       nextLink,
     ];
-    await persistLedger({ ...ledger, entityLinks: nextLinks });
-    setLinkingEntity(null);
-    setFeedback({ tone: 'success', text: 'پیوند ارجاعی بدون تکرار داده ثبت شد.' });
+    try {
+      const saved = await persistLedger({ ...ledger, entityLinks: nextLinks });
+      if (!saved) return;
+      setLinkingEntity(null);
+      setFeedback({ tone: 'success', text: 'پیوند ارجاعی بدون تکرار داده ثبت شد.' });
+    } catch {
+      // error feedback is already set in persistLedger
+    }
   };
 
   // ==================== CROSS-PROJECT RELATION HANDLERS ====================
@@ -639,25 +723,51 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
       message: 'آیا ثبت این ارتباط دوطرفه بین پروژه‌ها را تأیید می‌کنید؟',
     });
     if (!ok) return;
-    await saveProjectRelation(created);
-    const reloaded = await loadProjectRelations(project.id);
-    setRelations(reloaded);
-    setRelTargetId('');
-    setRelDesc('');
-    setRelDocId('');
-    setFeedback({
-      tone: 'success',
-      text: 'ارتباط دوطرفه با پروژه منتخب ثبت شد (بدون ادغام یا دوباره‌شماری مالی).',
-    });
+    try {
+      selfUpdatedAtRef.current = Date.now();
+      await saveProjectRelation(created);
+      const reloaded = await loadProjectRelations(project.id);
+      setRelations(reloaded);
+      setStaleWarning(false);
+      setStorageStatus(getCostControlStorageStatus());
+      setRelTargetId('');
+      setRelDesc('');
+      setRelDocId('');
+      setFeedback({
+        tone: 'success',
+        text: 'ارتباط دوطرفه با پروژه منتخب ثبت شد (بدون ادغام یا دوباره‌شماری مالی).',
+      });
+    } catch (err) {
+      setStorageStatus(getCostControlStorageStatus());
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در ثبت ارتباط بین دو پروژه.',
+      });
+    }
   };
 
   const handleConfirmDeleteRelation = async () => {
     if (!deleteRelTarget) return;
-    await runWithConfirmBypass(() => deleteProjectRelation(deleteRelTarget.id));
-    const reloaded = await loadProjectRelations(project.id);
-    setRelations(reloaded);
-    setDeleteRelTarget(null);
-    setFeedback({ tone: 'success', text: 'ارتباط بین دو پروژه حذف شد.' });
+    try {
+      selfUpdatedAtRef.current = Date.now();
+      await runWithConfirmBypass(() =>
+        deleteProjectRelation(deleteRelTarget.id, {
+          expectedRevision: deleteRelTarget.revision,
+        })
+      );
+      const reloaded = await loadProjectRelations(project.id);
+      setRelations(reloaded);
+      setStaleWarning(false);
+      setStorageStatus(getCostControlStorageStatus());
+      setDeleteRelTarget(null);
+      setFeedback({ tone: 'success', text: 'ارتباط بین دو پروژه حذف شد.' });
+    } catch (err) {
+      setStorageStatus(getCostControlStorageStatus());
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'خطا در حذف ارتباط بین دو پروژه.',
+      });
+    }
   };
 
   // ==================== EXPORT HANDLER ====================
@@ -795,6 +905,50 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Storage fallback / error warning */}
+      {storageStatus.mode !== 'indexeddb' && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-[#DFB8B8] bg-[#FBF1F1] px-3.5 py-2.5 text-xs text-[#8A2E2E]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <div className="font-bold">
+              {storageStatus.mode === 'localstorage-fallback'
+                ? 'هشدار: حالت ذخیره پشتیبان مرورگر (localStorage)'
+                : 'هشدار: خطا در دسترسی به پایگاه داده محلی'}
+            </div>
+            <div className="mt-0.5">
+              {storageStatus.mode === 'localstorage-fallback'
+                ? 'پایگاه داده IndexedDB در دسترس نیست؛ ایمنی هم‌زمانی بین تب‌های مرورگر تضمین نمی‌شود.'
+                : storageStatus.lastError || 'خطا در برقراری ارتباط با IndexedDB.'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stale data warning */}
+      {staleWarning && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6D3A7] bg-[#FDF8EC] px-3.5 py-2.5 text-xs text-[#785616]"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              اطلاعات این پروژه یا ارتباطات آن در تب یا بخش دیگری تغییر کرده است. پیش از ویرایش، داده‌ها را بازخوانی کنید.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="rounded-lg border border-[#C9A96E] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#785616] hover:bg-[#FAF0D7] cursor-pointer"
+          >
+            بارگذاری مجدد
+          </button>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (

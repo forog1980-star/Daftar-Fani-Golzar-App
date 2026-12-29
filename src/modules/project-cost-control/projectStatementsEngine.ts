@@ -3,6 +3,7 @@ import { formatJalaliDate, generateId, todayIsoDate, toPersianDigits } from '../
 import {
   calculateExecutionReportAmount,
   calculateWorkOrderRowTotal,
+  compareUnitRatesExact,
   getEffectiveWorkOrderStatus,
 } from './calculations';
 import { computeProjectExpenseTotals } from './expenseLedger';
@@ -383,7 +384,12 @@ export function buildGeneratedStatementDraft(params: {
     const initialQty = safeNum(wo.quantity);
     const totalApprovedForWo = woAllApproved.reduce((s, r) => s + safeNum(r.quantity), 0);
     const hasVariance = currReps.some(
-      (r) => Math.abs(safeNum(r.unitCost) - safeNum(wo.unitCost)) >= 0.01
+      (r) =>
+        compareUnitRatesExact({
+          baseRate: wo.unitCost,
+          nextRate: r.unitCost,
+          quantity: r.quantity,
+        }).hasVariance
     );
 
     const resolvedTopic = resolveTopicTitleById({ workOrder: wo, items: ledger.items ?? [] });
@@ -445,7 +451,8 @@ export function buildGeneratedStatementDraft(params: {
 
   // Reconcile statement expense docs strictly from the canonical unified expense ledger
   // (merges canonical expenseDocuments, legacy executionReports.expenseDocs, and reviewDossiers.documents
-  // with zero double-counting by ID and zero silent drop of ambiguous/manual-review docs).
+  // with zero double-counting by ID, full dedup audit trail, and zero silent drop of ambiguous/manual-review docs).
+  // IMPORTANT: Keeps project-wide actual expense total strictly separate from statement-scoped references!
   const unifiedForStmt = computeProjectExpenseTotals(ledger);
   const woIdScopeSet = new Set(woIdsInScope);
   const reportNumberById = new Map(
@@ -453,6 +460,9 @@ export function buildGeneratedStatementDraft(params: {
       .filter((r) => r && r.projectId === project.id)
       .map((r) => [r.id, r.reportNumber])
   );
+  let statementManualReviewDocsCount = 0;
+  let statementPotentialDuplicatesCount = 0;
+  let ambiguousAllocationDocsCount = 0;
   for (const expDoc of unifiedForStmt.docs) {
     if (expDoc.status !== 'فعال') continue;
     if (seenExpenseDocIds.has(expDoc.id)) continue;
@@ -466,17 +476,22 @@ export function buildGeneratedStatementDraft(params: {
     );
     if (!belongsToSelectedReport && !belongsToScopeWorkOrderWithoutOtherReport) continue;
     seenExpenseDocIds.add(expDoc.id);
+    if (expDoc.needsManualReview) statementManualReviewDocsCount++;
+    if (expDoc.possibleDuplicateOfId) statementPotentialDuplicatesCount++;
+    const isAmbiguousWoLevel = Boolean(expDoc.workOrderId && !expDoc.sourceReportId);
+    if (isAmbiguousWoLevel) ambiguousAllocationDocsCount++;
     const edAmt = Math.max(0, safeNum(expDoc.amount));
     expenseDocsTotalRial += edAmt;
     const woRef = expDoc.workOrderId ? woMap.get(expDoc.workOrderId) : undefined;
     const woNum = woRef ? woRef.letterNumber || woRef.internalNumber || woRef.id : undefined;
     const stageNum = expDoc.sourceReportId ? reportNumberById.get(expDoc.sourceReportId) : undefined;
+    const tags: string[] = [];
+    if (expDoc.needsManualReview) tags.push('نیازمند بررسی دستی');
+    if (isAmbiguousWoLevel) tags.push('سطح دستورکار — مرجع مشترک');
     documentRefs.push({
       id: `doc_exp_${expDoc.id}`,
       kind: 'سند هزینه',
-      title: expDoc.needsManualReview
-        ? `${expDoc.title} [نیازمند بررسی دستی]`
-        : expDoc.title,
+      title: tags.length > 0 ? `${expDoc.title} [${tags.join(' | ')}]` : expDoc.title,
       documentNumber: expDoc.documentNumber || 'ثبت‌نشده',
       documentDate: expDoc.documentDate || undefined,
       amountRial: edAmt,
@@ -484,6 +499,20 @@ export function buildGeneratedStatementDraft(params: {
       stageReportNumber: stageNum,
     });
   }
+  const allocationNotes: string[] = [
+    `جمع هزینه واقعی کل پروژه (یکتا و مؤثر بر بودجه): ${toPersianDigits(unifiedForStmt.totalActualExpenseRial.toLocaleString('en-US'))} ریال`,
+  ];
+  if (unifiedForStmt.standaloneTotalRial > 0) {
+    allocationNotes.push(
+      `شامل ${toPersianDigits(unifiedForStmt.standaloneTotalRial.toLocaleString('en-US'))} ریال سند هزینه مستقل سطح پروژه (خارج از ارجاعات این صورت‌وضعیت)`
+    );
+  }
+  if (ambiguousAllocationDocsCount > 0) {
+    allocationNotes.push(
+      `${toPersianDigits(ambiguousAllocationDocsCount)} سند هزینه سطح دستورکار بدون اتصال به مرحله خاص است؛ این اسناد به‌عنوان مرجع در این صورت‌وضعیت درج شده‌اند و نباید بین صورت‌وضعیت‌های متوالی جمع زده شوند`
+    );
+  }
+  const expenseDocsAllocationNote = allocationNotes.join(' | ');
 
   collectedDates.sort();
   const autoStart = collectedDates[0] || '';
@@ -571,8 +600,14 @@ export function buildGeneratedStatementDraft(params: {
     cumulativeAmountRial,
     remainingBudgetRial: metrics.remainingBudgetRial,
     expenseDocsTotalRial,
+    projectExpenseDocsTotalRial: unifiedForStmt.totalActualExpenseRial,
+    standaloneProjectExpenseTotalRial: unifiedForStmt.standaloneTotalRial,
+    ambiguousAllocationDocsCount,
+    expenseDocsAllocationNote,
     manualReviewDocsCount: unifiedForStmt.manualReviewDocsCount,
     potentialDuplicatesCount: unifiedForStmt.potentialDuplicatesCount,
+    statementManualReviewDocsCount,
+    statementPotentialDuplicatesCount,
     missingFields,
     history: [
       {

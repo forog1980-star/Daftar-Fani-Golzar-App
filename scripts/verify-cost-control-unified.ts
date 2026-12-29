@@ -1,28 +1,39 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import 'fake-indexeddb/auto';
 import { Project, ProjectBudget } from '../src/types';
 import {
+  COST_CONTROL_FALLBACK_KEY,
+  COST_CONTROL_TOMBSTONES_KEY,
   CostControlConflictError,
   DEFAULT_COST_EXPENSE_CATEGORIES,
   buildExpenseFingerprint,
   buildGeneratedProjectStatementExcelWorkbook,
   buildGeneratedProjectStatementExportPayload,
   buildGeneratedStatementDraft,
+  compareUnitRatesExact,
   computeIntegratedProjectWorkflowSummary,
   computeProjectBudgetSummary,
   computeProjectExpenseTotals,
   computeTechnicalOfficeProjectMetrics,
   createEmptyCostControlLedger,
   deleteProjectCostControlLedger,
+  deleteProjectRelation,
+  exactMultiplyRoundRial,
   exportAllCostControlLedgers,
   getAvailableExecutionReportsForStatement,
+  getCostControlStorageStatus,
   getProjectCostCategories,
   getUnifiedProjectExpenseDocs,
   importAllCostControlLedgers,
   loadProjectCostControlLedger,
+  loadProjectRelations,
+  mergeCostControlLedgersWithReport,
   normalizeDocNumberKey,
+  replaceAllCostControlLedgersExplicit,
   resetCostControlStorageHandle,
   saveProjectCostControlLedger,
+  saveProjectRelation,
   upsertExpenseDocument,
   validateExecutionStageEntry,
   voidOrDeleteExpenseDocument,
@@ -996,9 +1007,269 @@ async function run() {
   const auditSheetText = JSON.stringify(xlsxWb.Sheets[xlsxWb.SheetNames[3]]);
   assert.ok(sumSheetText.includes('اسناد هزینه نیازمند بررسی دستی'), 'Excel summary must include manual review count');
   assert.ok(auditSheetText.includes('هشدار بررسی دستی اسناد هزینه'), 'Excel audit sheet must include manual review warning');
-  console.log('[18/18] Statement & export integrity + zero double-count + warning propagation OK');
+  console.log('[18/26] Statement & export integrity + zero double-count + warning propagation OK');
 
-  console.log('=== ALL 18 HATAF SHAHR & FINAL HARDENING CHECKS PASSED ===');
+  // [19/26] Restore/Replace safety: non-destructive default keeps missing project, explicit confirmClearMissing removes it, monotonic revision
+  const repKeepId = 'proj-rep-keep';
+  const repInId = 'proj-rep-incoming';
+  let keepLedger = createEmptyCostControlLedger(repKeepId);
+  keepLedger = upsertExpenseDocument(keepLedger, {
+    id: 'keep-doc-1', title: 'سند پروژه حفظ‌شده', costCategory: 'مصالح', documentDate: '2026-06-01', amount: 111_000,
+  }).ledger;
+  const keepSaved = await saveProjectCostControlLedger(keepLedger);
+  assert.equal(keepSaved.revision, 1);
+
+  let inLedger = createEmptyCostControlLedger(repInId);
+  inLedger = upsertExpenseDocument(inLedger, {
+    id: 'in-doc-1', title: 'سند ورودی', costCategory: 'مصالح', documentDate: '2026-06-02', amount: 222_000,
+  }).ledger;
+  const inSaved1 = await saveProjectCostControlLedger(inLedger);
+  const inSaved2 = await saveProjectCostControlLedger(inSaved1, { expectedRevision: inSaved1.revision });
+  const inSaved3 = await saveProjectCostControlLedger(inSaved2, { expectedRevision: inSaved2.revision });
+  assert.equal(inSaved3.revision, 3);
+
+  // Import older snapshot with revision=1 via default 'replace' -> MUST NOT wipe repKeepId, AND revision MUST increase monotonically (> 3)
+  const staleIncoming = { ...inSaved3, revision: 1, expenseDocuments: inSaved3.expenseDocuments };
+  await importAllCostControlLedgers([staleIncoming], 'replace');
+  const keepAfterSafeReplace = await loadProjectCostControlLedger(repKeepId);
+  assert.equal(keepAfterSafeReplace.expenseDocuments?.length, 1, 'Default replace MUST NOT wipe missing project');
+  const inAfterSafeReplace = await loadProjectCostControlLedger(repInId);
+  assert.ok((inAfterSafeReplace.revision ?? 0) > 3, 'Revision MUST advance monotonically above existing revision');
+
+  // Stale tab still holding revision 3 MUST be rejected after restore
+  await assert.rejects(
+    () => saveProjectCostControlLedger(inSaved3, { expectedRevision: 3 }),
+    (err: unknown) => err instanceof CostControlConflictError
+  );
+
+  // Explicit destructive replace removes missing project
+  await replaceAllCostControlLedgersExplicit([inAfterSafeReplace], { confirmClearMissing: true });
+  const keepAfterExplicitReplace = await loadProjectCostControlLedger(repKeepId);
+  assert.equal(keepAfterExplicitReplace.expenseDocuments?.length ?? 0, 0, 'Explicit confirmClearMissing:true MUST clear missing project');
+  console.log('[19/26] Safe non-destructive replace default, monotonic revision, stale-tab reject & explicit replace OK');
+
+  // [20/26] Delete expectedRevision guard & tombstone anti-resurrection
+  const delProjId = 'proj-del-guard';
+  const delL1 = await saveProjectCostControlLedger(createEmptyCostControlLedger(delProjId));
+  const delL2 = await saveProjectCostControlLedger(delL1, { expectedRevision: delL1.revision });
+  assert.equal(delL2.revision, 2);
+  await assert.rejects(
+    () => deleteProjectCostControlLedger(delProjId, { expectedRevision: 1 }),
+    (err: unknown) => err instanceof CostControlConflictError && err.actualRevision === 2
+  );
+  await deleteProjectCostControlLedger(delProjId, { expectedRevision: 2 });
+  const afterValidDel = await loadProjectCostControlLedger(delProjId);
+  assert.equal(afterValidDel.revision ?? 0, 0);
+  // Ensure mock localStorage check does not resurrect deleted record when IDB is active
+  const prevLs = (globalThis as { localStorage?: Storage }).localStorage;
+  const memStore = new Map<string, string>();
+  const mockLs: Storage = {
+    get length() { return memStore.size; },
+    clear() { memStore.clear(); },
+    getItem(k: string) { return memStore.get(k) ?? null; },
+    key(i: number) { return Array.from(memStore.keys())[i] ?? null; },
+    removeItem(k: string) { memStore.delete(k); },
+    setItem(k: string, v: string) { memStore.set(k, v); },
+  };
+  (globalThis as { localStorage?: Storage }).localStorage = mockLs;
+  try {
+    const staleLsPayload: Record<string, unknown> = {};
+    staleLsPayload[delProjId] = { ...delL2, items: [{ id: 'ghost', title: 'شبح' }] };
+    mockLs.setItem(COST_CONTROL_FALLBACK_KEY, JSON.stringify(staleLsPayload));
+    const tMap: Record<string, unknown> = {};
+    tMap[delProjId] = { deletedAt: new Date().toISOString(), deletedRevision: 2 };
+    mockLs.setItem(COST_CONTROL_TOMBSTONES_KEY, JSON.stringify(tMap));
+    const reloadedGhost = await loadProjectCostControlLedger(delProjId);
+    assert.equal(reloadedGhost.items.length, 0, 'Deleted ledger MUST NOT resurrect from stale localStorage');
+    console.log('[20/26] Delete expectedRevision guard & tombstone anti-resurrection OK');
+
+    // [21/26] IDB active + missing record + stale localStorage MUST NOT resurrect; storage status reported
+    const missingId = 'proj-never-in-idb';
+    const staleOnlyLs: Record<string, unknown> = {};
+    staleOnlyLs[missingId] = { ...createEmptyCostControlLedger(missingId), items: [{ id: 'ghost2', title: 'شبح۲' }] };
+    mockLs.setItem(COST_CONTROL_FALLBACK_KEY, JSON.stringify(staleOnlyLs));
+    const loadedMissing = await loadProjectCostControlLedger(missingId);
+    assert.equal(loadedMissing.items.length, 0, 'Missing IDB record MUST NOT resurrect from localStorage when IDB is active');
+    assert.equal(getCostControlStorageStatus().mode, 'indexeddb');
+    console.log('[21/26] Active-IDB no-resurrection from localStorage & storage status check OK');
+  } finally {
+    (globalThis as { localStorage?: Storage }).localStorage = prevLs;
+  }
+
+  // [22/26] Merge validation, epoch timestamp comparison + conflict report, and projectRelations revision/concurrency
+  const mergeProjId = 'proj-merge-hardening';
+  let mBase = createEmptyCostControlLedger(mergeProjId);
+  mBase.items = [{
+    id: 'm-topic', projectId: mergeProjId, title: 'موضوع تست مرج', analysisNote: '',
+    initialQuantity: 10, initialTotalCost: 1_000_000, managementNote: '',
+    freeField1Label: '', freeField2Label: '', archived: false, order: 0,
+    createdAt: '2026-05-01T00:00:00Z', updatedAt: '2026-05-01T00:00:00Z',
+  }];
+  mBase.workOrders = [{
+    id: 'm-wo', projectId: mergeProjId, itemId: 'm-topic', letterNumber: 'M-1', orderDate: '2026-05-01',
+    quantity: 10, unitCost: 100_000, occasion: '', freeField1: '', freeField2: '',
+    createdAt: '2026-05-01T00:00:00Z', updatedAt: '2026-05-01T00:00:00Z',
+  }];
+  const mSaved = await saveProjectCostControlLedger(mBase);
+  // Incoming merge with changed rate and NO reason MUST be rejected!
+  const invalidMerge = {
+    ...mSaved,
+    executionReports: [{
+      id: 'm-rep-bad', projectId: mergeProjId, workOrderId: 'm-wo',
+      reportNumber: 'MR-1', reportDate: '2026-05-02', quantity: 2, unit: 'عدد',
+      unitCost: 100_000.01, computedAmount: 200_000, description: '', status: 'ثبت‌شده' as const,
+      createdAt: '2026-05-02T00:00:00Z', updatedAt: '2026-05-02T00:00:00Z',
+    }],
+  };
+  await assert.rejects(
+    () => mergeCostControlLedgersWithReport([invalidMerge]),
+    /دلیل اختلاف نرخ/
+  );
+  // Equal timestamps produce conflict report (never silently swallow)
+  const sameTsMerge = {
+    ...mSaved,
+    items: mSaved.items.map((it) => ({ ...it, title: 'عنوان متعارض', updatedAt: '2026-05-01T00:00:00.000Z' })),
+    updatedAt: '2026-05-01T00:00:00.000Z',
+  };
+  const mergeReport = await mergeCostControlLedgersWithReport([sameTsMerge]);
+  assert.ok(mergeReport.conflicts.length >= 1, 'Equal/ambiguous timestamps MUST report conflicts');
+
+  // projectRelations revision & concurrency
+  const rel1 = await saveProjectRelation({
+    id: 'rel-hard-1', sourceProjectId: 'proj-r1', targetProjectId: 'proj-r2',
+    type: 'مرتبط', description: 'تست ارتباط', registeredDate: '2026-05-01', status: 'فعال',
+    createdAt: '2026-05-01T00:00:00Z', updatedAt: '2026-05-01T00:00:00Z',
+  });
+  assert.equal(rel1.revision, 1);
+  const relRace = await Promise.allSettled([
+    saveProjectRelation({ ...rel1, description: 'ویرایش الف' }, { expectedRevision: 1 }),
+    saveProjectRelation({ ...rel1, description: 'ویرایش ب' }, { expectedRevision: 1 }),
+  ]);
+  assert.equal(relRace[0].status, 'fulfilled');
+  assert.equal(relRace[1].status, 'rejected');
+  await assert.rejects(
+    () => deleteProjectRelation('rel-hard-1', { expectedRevision: 1 }),
+    (err: unknown) => err instanceof CostControlConflictError
+  );
+  await deleteProjectRelation('rel-hard-1', { expectedRevision: 2 });
+  assert.equal((await loadProjectRelations('proj-r1')).length, 0);
+  console.log('[22/26] Merge validation, conflict reporting, and projectRelations optimistic locking OK');
+
+  // [23/26] Sequential statements: project-wide vs statement-scoped expense totals, standalone & ambiguous WO-level docs
+  const seqProjId = 'proj-seq-stmt';
+  const seqProject: Project = { ...project, id: seqProjId, code: 'SEQ-1', title: 'پروژه متوالی' };
+  const seqBudget: ProjectBudget = { ...budget, id: 'bud-seq', projectId: seqProjId, approvedCredit: 1_000_000 };
+  let seqLedger = createEmptyCostControlLedger(seqProjId);
+  seqLedger.items = [{
+    id: 'seq-topic', projectId: seqProjId, title: 'موضوع متوالی', analysisNote: '',
+    initialQuantity: 10, initialTotalCost: 1_000_000, managementNote: '',
+    freeField1Label: '', freeField2Label: '', archived: false, order: 0,
+    createdAt: '2026-05-01T00:00:00Z', updatedAt: '2026-05-01T00:00:00Z',
+  }];
+  seqLedger.workOrders = [{
+    id: 'seq-wo', projectId: seqProjId, itemId: 'seq-topic', letterNumber: 'SW-1', orderDate: '2026-05-01',
+    quantity: 10, unitCost: 100_000, occasion: '', freeField1: '', freeField2: '',
+    createdAt: '2026-05-01T00:00:00Z', updatedAt: '2026-05-01T00:00:00Z',
+  }];
+  seqLedger.executionReports = [
+    {
+      id: 'seq-rep-1', projectId: seqProjId, workOrderId: 'seq-wo', reportNumber: 'R1', reportDate: '2026-05-02',
+      quantity: 3, unit: 'عدد', unitCost: 100_000, computedAmount: 300_000, description: '', status: 'تأیید فنی',
+      createdAt: '2026-05-02T00:00:00Z', updatedAt: '2026-05-02T00:00:00Z',
+    },
+    {
+      id: 'seq-rep-2', projectId: seqProjId, workOrderId: 'seq-wo', reportNumber: 'R2', reportDate: '2026-05-05',
+      quantity: 4, unit: 'عدد', unitCost: 100_000, computedAmount: 400_000, description: '', status: 'تأیید فنی',
+      createdAt: '2026-05-05T00:00:00Z', updatedAt: '2026-05-05T00:00:00Z',
+    },
+  ];
+  seqLedger = upsertExpenseDocument(seqLedger, {
+    id: 'seq-wo-doc', title: 'هزینه سطح دستورکار مشترک', costCategory: 'مصالح',
+    documentDate: '2026-05-03', amount: 85_000, workOrderId: 'seq-wo',
+  }).ledger;
+  seqLedger = upsertExpenseDocument(seqLedger, {
+    id: 'seq-standalone', title: 'هزینه مستقل پروژه', costCategory: 'عمومی',
+    documentDate: '2026-05-04', amount: 90_000,
+  }).ledger;
+  const st1 = buildGeneratedStatementDraft({ project: seqProject, budget: seqBudget, ledger: seqLedger, includedReportIds: ['seq-rep-1'] });
+  const st2 = buildGeneratedStatementDraft({ project: seqProject, budget: seqBudget, ledger: seqLedger, includedReportIds: ['seq-rep-2'] });
+  assert.equal(st1.ok && st2.ok, true);
+  assert.equal(st1.statement!.projectExpenseDocsTotalRial, 175_000, 'Project-wide total MUST include standalone + WO doc');
+  assert.equal(st2.statement!.projectExpenseDocsTotalRial, 175_000);
+  assert.equal(st1.statement!.standaloneProjectExpenseTotalRial, 90_000);
+  assert.equal(st1.statement!.ambiguousAllocationDocsCount, 1, 'WO-level doc without reportId MUST be flagged ambiguous');
+  assert.equal(st2.statement!.ambiguousAllocationDocsCount, 1);
+  assert.ok(st1.statement!.expenseDocsAllocationNote?.includes('مستقل'));
+  console.log('[23/26] Sequential statements project-wide vs scoped expense separation OK');
+
+  // [24/26] Voided canonical + active copy in reviewDossiers + Dedup audit trail
+  let vdLedger = createEmptyCostControlLedger('proj-void-dedup');
+  vdLedger = upsertExpenseDocument(vdLedger, {
+    id: 'vd-canon-1', title: 'فاکتور ابطال‌شده', costCategory: 'مصالح',
+    documentNumber: 'VD-77', documentDate: '2026-05-10', amount: 500_000,
+  }).ledger;
+  vdLedger = voidOrDeleteExpenseDocument(vdLedger, 'vd-canon-1', { mode: 'void', reason: 'صدور اشتباه' });
+  vdLedger.reviewDossiers = [{
+    id: 'dos-vd', projectId: 'proj-void-dedup', workOrderId: 'wo-vd', dossierNumber: 'D-1',
+    dossierDate: '2026-05-10', status: 'در حال بررسی',
+    documents: [{
+      id: 'dos-copy-active', title: 'کپی فعال فاکتور ابطال‌شده', kind: 'فاکتور',
+      documentNumber: 'VD-77', documentDate: '2026-05-10', amount: 500_000, addedAt: '2026-05-10T09:00:00Z',
+    }],
+    technical: { reviewedQuantity: 0, acceptedQuantity: 0, rejectedQuantity: 0, notes: '' },
+    financial: { approvedStatementAmount: 0, notes: '' },
+    createdAt: '2026-05-10T09:00:00Z', updatedAt: '2026-05-10T09:00:00Z',
+  }];
+  // Also add an exact-ID canonical + legacy pair for dedup audit trail
+  vdLedger = upsertExpenseDocument(vdLedger, {
+    id: 'vd-exact', title: 'سند یکسان', costCategory: 'مصالح',
+    documentNumber: 'VD-88', documentDate: '2026-05-11', amount: 200_000,
+  }).ledger;
+  vdLedger.reviewDossiers[0].documents.push({
+    id: 'vd-exact', title: 'سند یکسان', kind: 'فاکتور',
+    documentNumber: 'VD-88', documentDate: '2026-05-11', amount: 200_000, addedAt: '2026-05-11T09:00:00Z',
+  });
+  const vdTotals = computeProjectExpenseTotals(vdLedger);
+  assert.equal(vdTotals.voidedReferenceConflictCount, 1, 'Active copy matching voided canonical MUST be flagged');
+  assert.ok(vdTotals.deduplicatedDocsCount >= 1, 'Exact-ID dropped legacy copy MUST appear in dedup audit trail');
+  assert.ok(vdTotals.deduplicatedMatches.some((m) => m.droppedDocId === 'vd-exact'));
+  const activeCopy = vdTotals.docs.find((d) => d.id === 'dos-copy-active');
+  assert.equal(activeCopy?.needsManualReview, true);
+  assert.ok(activeCopy?.manualReviewReason?.includes('باطل'));
+  console.log('[24/26] Voided canonical conflict flagging & Dedup audit trail OK');
+
+  // [25/26] Exact BigInt decimal precision for unit rates & Rial rounding
+  const cmp01 = compareUnitRatesExact({ baseRate: 100000, nextRate: 100000.01, quantity: 100 });
+  assert.equal(cmp01.hasUnitRateVariance, true, '100000 vs 100000.01 MUST detect variance (IEEE-754 bug fixed)');
+  assert.equal(cmp01.amountDiffRial, 1);
+  const cmp009 = compareUnitRatesExact({ baseRate: 100000, nextRate: 100000.009, quantity: 1_000_000 });
+  assert.equal(cmp009.hasUnitRateVariance, true, '100000 vs 100000.009 MUST detect variance');
+  assert.equal(cmp009.amountDiffRial, 9_000, 'qty=1,000,000 * 0.009 MUST equal exact 9,000 Rial');
+  assert.equal(compareUnitRatesExact({ baseRate: 100000, nextRate: 100000, quantity: 10 }).hasVariance, false);
+  assert.equal(exactMultiplyRoundRial(1_000_000, 100000.009), 100_000_009_000);
+  assert.equal(exactMultiplyRoundRial(0, 100000), 0);
+  assert.equal(exactMultiplyRoundRial(-2, 50000.5), -100001);
+  assert.equal(exactMultiplyRoundRial(Number.NaN, 100), 0);
+  console.log('[25/26] Exact BigInt decimal rate comparison & Rial rounding OK');
+
+  // [26/26] UI safety checks: no pre-await success feedback in handleSaveItem & event subscriptions present
+  const ccModSrc = fs.readFileSync('src/modules/project-cost-control/components/ProjectCostControlModule.tsx', 'utf8');
+  const hubSrc = fs.readFileSync('src/modules/project-cost-control/components/ProjectControlHub.tsx', 'utf8');
+  const detailSrc = fs.readFileSync('src/components/projects/ProjectDetailView.tsx', 'utf8');
+  const handleSaveItemStart = ccModSrc.indexOf('const handleSaveItem = async');
+  const handleSaveItemEnd = ccModSrc.indexOf('const handleToggleArchiveItem = async');
+  const handleSaveItemBody = ccModSrc.slice(handleSaveItemStart, handleSaveItemEnd);
+  const persistIdx = handleSaveItemBody.indexOf('await persistLedger(');
+  const successIdx = handleSaveItemBody.indexOf("tone: 'success'");
+  assert.ok(persistIdx > 0 && successIdx > persistIdx, 'handleSaveItem MUST set success feedback ONLY after await persistLedger');
+  for (const [name, src] of [['ProjectCostControlModule', ccModSrc], ['ProjectControlHub', hubSrc], ['ProjectDetailView', detailSrc]] as const) {
+    assert.ok(src.includes('COST_CONTROL_UPDATED_EVENT'), `${name} must subscribe to COST_CONTROL_UPDATED_EVENT`);
+    assert.ok(src.includes('COST_CONTROL_STORAGE_STATUS_EVENT'), `${name} must subscribe to COST_CONTROL_STORAGE_STATUS_EVENT`);
+    assert.ok(src.includes("addEventListener('storage'"), `${name} must subscribe to window storage event`);
+  }
+  console.log('[26/26] UI anti-false-success & event subscription checks OK');
+
+  console.log('=== ALL 26 HATAF SHAHR & HARDENING PACKAGE 2 CHECKS PASSED ===');
 }
 
 run().catch((err) => {

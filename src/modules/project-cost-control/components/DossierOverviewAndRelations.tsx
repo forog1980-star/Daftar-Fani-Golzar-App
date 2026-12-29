@@ -321,17 +321,11 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
   };
 
   const financialCards = [
-    { label: 'اعتبار مصوب', source: 'بودجه پروژه', value: financial.approvedCredit },
-    { label: 'اعتبار تخصیص‌یافته', source: 'بودجه پروژه', value: financial.allocatedCredit },
-    { label: 'اعتبار اولیه موضوعات', source: 'دفتر موضوعات', value: financial.estimatedTopicsCredit },
-    { label: 'مبلغ تعهدشده', source: 'بودجه / قرارداد', value: financial.committedAmount },
-    { label: 'مبلغ اولیه دستورکارها', source: 'دستورکارهای یکتا', value: financial.workOrderInitialTotal ?? financial.workOrderActualCost },
-    { label: 'کارکرد واقعی ثبت‌شده', source: 'گزارش‌های اجرا', value: financial.executionRecordedTotal ?? 0 },
-    { label: 'کارکرد تأییدشده فنی', source: 'تأیید فنی گزارش اجرا', value: financial.executionApprovedTotal ?? 0 },
+    { label: 'اعتبار مصوب', source: 'بودجه مصوب پروژه', value: financial.approvedCredit },
+    { label: 'کارکرد ثبت‌شده', source: 'جمع دستورکارها', value: financial.executionRecordedTotal ?? 0 },
+    { label: 'جمع هزینه‌های واقعی اسناد', source: 'اسناد هزینه فعال', value: integratedWorkflow.totalExpenseDocsAmountRial },
     { label: 'صورت‌وضعیت ارائه‌شده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.submittedStatementsAmount },
-    { label: 'صورت‌وضعیت تأییدشده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.approvedStatementsAmount },
-    { label: 'مانده تعهدات', source: 'تعهد منهای تأییدشده', value: financial.remainingCommitmentAmount ?? 0 },
-    { label: 'مانده اعتبار قابل استفاده', source: 'دفتر کل مالی', value: financial.usableRemainingCredit, highlight: true },
+    { label: 'مانده نهایی پروژه / سود و زیان', source: 'مصوب − هزینه واقعی اسناد', value: integratedWorkflow.remainingProjectBudgetRial, highlight: true },
   ];
 
   const woStats = summary.workOrdersByStatus ?? {
@@ -414,22 +408,15 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6 text-xs tabular-nums">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs tabular-nums">
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
             <div className="text-[10.5px] text-[#64707D]">بودجه اولیه پروژه</div>
             <div className="mt-1 font-bold text-[#1F2933]">
               {formatRialFaSigned(integratedWorkflow.initialBudgetRial)}
             </div>
           </div>
-          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-            <div className="text-[10.5px] text-[#64707D]">تعهد اولیه دستورکارها</div>
-            <div className="mt-1 font-bold text-[#243B5A]">
-              {formatRialFaSigned(integratedWorkflow.initialWorkOrdersCommitmentRial)}
-            </div>
-            <div className="mt-0.5 text-[10px] text-[#788290]">مجزا از هزینه واقعی</div>
-          </div>
           <div className="rounded-lg border border-[#B6D1C2] bg-[#EEF6F1] p-2.5">
-            <div className="text-[10.5px] text-[#1E4D38]">هزینه تجمعی واقعی مراحل</div>
+            <div className="text-[10.5px] text-[#1E4D38]">هزینه تجمعی مراحل دستورکار</div>
             <div className="mt-1 font-bold text-[#1E4D38]">
               {formatRialFaSigned(integratedWorkflow.totalCumulativeApprovedCostRial)}
             </div>
@@ -444,6 +431,12 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                 : 'بدون مقدار'}
             </div>
           </div>
+          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
+            <div className="text-[10.5px] text-[#64707D]">هزینه واقعی اسناد (مؤثر بر بودجه)</div>
+            <div className="mt-1 font-bold text-[#7A520D]">
+              {formatRialFaSigned(integratedWorkflow.totalExpenseDocsAmountRial)}
+            </div>
+          </div>
           <div
             className={`rounded-lg border p-2.5 ${
               integratedWorkflow.remainingProjectBudgetRial < 0
@@ -451,7 +444,7 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                 : 'border-[#CAD6E6] bg-[#F4F7FB]'
             }`}
           >
-            <div className="text-[10.5px] text-[#526071]">مانده بودجه (مصوب − هزینه واقعی)</div>
+            <div className="text-[10.5px] text-[#526071]">مانده بودجه پروژه</div>
             <div
               className={`mt-1 font-bold ${
                 integratedWorkflow.remainingProjectBudgetRial < 0
@@ -461,25 +454,7 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             >
               {formatRialFaSigned(integratedWorkflow.remainingProjectBudgetRial)}
             </div>
-            <div className="mt-0.5 text-[10px] text-[#788290]">بدون دوباره‌کسر کارکرد</div>
-          </div>
-          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-            <div className="text-[10.5px] text-[#64707D]">هزینه واقعی اسناد (مؤثر بر بودجه)</div>
-            <div className="mt-1 font-bold text-[#7A520D]">
-              {formatRialFaSigned(integratedWorkflow.totalExpenseDocsAmountRial)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-[#E3DDD1] bg-[#FAF8F3] p-2.5">
-            <div className="text-[10.5px] text-[#64707D]">مانده تعهد دستورکارها</div>
-            <div className="mt-1 font-bold text-[#1F2933]">
-              {formatRialFaSigned(
-                Math.max(
-                  0,
-                  integratedWorkflow.initialWorkOrdersCommitmentRial -
-                    integratedWorkflow.totalCumulativeApprovedCostRial
-                )
-              )}
-            </div>
+            <div className="mt-0.5 text-[10px] text-[#788290]">مصوب − هزینه واقعی اسناد</div>
           </div>
         </div>
 
@@ -730,10 +705,10 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         </div>
       </div>
 
-      {/* 12 Separated Financial Indicators with Explicit Source Labels */}
+      {/* 5 Key Financial Indicators with Explicit Source Labels */}
       <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 shadow-xs space-y-3">
-        <h3 className="text-sm font-bold text-[#1F2933]">۱۲ شاخص تفکیک‌شده مالی پروژه</h3>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        <h3 className="text-sm font-bold text-[#1F2933]">خلاصه کلیدی مالی پروژه</h3>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
           {financialCards.map((card) => (
             <div
               key={card.label}

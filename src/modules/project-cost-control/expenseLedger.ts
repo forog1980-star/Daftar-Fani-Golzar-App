@@ -42,6 +42,15 @@ export interface CategoryExpenseTotal {
   docsCount: number;
 }
 
+export interface DeduplicatedExpenseMatchEntry {
+  droppedDocId: string;
+  droppedSource: UnifiedExpenseDocSource;
+  droppedSourceLabel: string;
+  matchedDocId: string;
+  matchedSourceLabel: string;
+  reason: string;
+}
+
 export interface ProjectExpenseTotalsSummary {
   totalActualExpenseRial: number;
   activeDocsCount: number;
@@ -53,6 +62,11 @@ export interface ProjectExpenseTotalsSummary {
   standaloneTotalRial: number;
   potentialDuplicatesCount: number;
   manualReviewDocsCount: number;
+  /** Number of duplicate/linked docs excluded from financial total (audit trail, never physically deleted) */
+  deduplicatedDocsCount: number;
+  deduplicatedMatches: DeduplicatedExpenseMatchEntry[];
+  /** Number of active non-canonical docs matching a voided canonical document */
+  voidedReferenceConflictCount: number;
   byCategory: CategoryExpenseTotal[];
   byWorkOrder: Record<string, { totalAmountRial: number; docsCount: number }>;
   byTopic: Record<string, { totalAmountRial: number; docsCount: number }>;
@@ -168,11 +182,16 @@ export function getProjectCostCategories(ledger?: Partial<ProjectCostControlLedg
  *
  * Guarantees zero data loss for legacy records and zero double-counting by ID.
  */
-export function getUnifiedProjectExpenseDocs(
+export function collectUnifiedProjectExpenseDocsWithAudit(
   ledger: ProjectCostControlLedger
-): UnifiedExpenseDocView[] {
+): {
+  docs: UnifiedExpenseDocView[];
+  deduplicatedMatches: DeduplicatedExpenseMatchEntry[];
+} {
   const seenIds = new Set<string>();
+  const seenMetaById = new Map<string, { sourceLabel: string }>();
   const out: UnifiedExpenseDocView[] = [];
+  const deduplicatedMatches: DeduplicatedExpenseMatchEntry[] = [];
   const woTopicById = new Map<string, string>();
   for (const wo of ledger.workOrders ?? []) {
     if (!wo || !wo.id) continue;
@@ -186,8 +205,20 @@ export function getUnifiedProjectExpenseDocs(
 
   // 1) Canonical records (highest precedence)
   for (const doc of ledger.expenseDocuments ?? []) {
-    if (!doc || !doc.id || doc.projectId !== ledger.projectId || seenIds.has(doc.id)) continue;
+    if (!doc || !doc.id || doc.projectId !== ledger.projectId) continue;
+    if (seenIds.has(doc.id)) {
+      deduplicatedMatches.push({
+        droppedDocId: doc.id,
+        droppedSource: 'canonical',
+        droppedSourceLabel: 'دفتر ثبت هزینه',
+        matchedDocId: doc.id,
+        matchedSourceLabel: seenMetaById.get(doc.id)?.sourceLabel || 'دفتر ثبت هزینه',
+        reason: 'شناسه یکسان در دفتر ثبت هزینه — برای جلوگیری از دوباره‌شماری یک‌بار لحاظ شد',
+      });
+      continue;
+    }
     seenIds.add(doc.id);
+    seenMetaById.set(doc.id, { sourceLabel: 'دفتر ثبت هزینه' });
     out.push({
       id: doc.id,
       projectId: doc.projectId,
@@ -215,9 +246,22 @@ export function getUnifiedProjectExpenseDocs(
   // 2) Legacy nested execution report expense docs
   for (const rep of ledger.executionReports ?? []) {
     if (!rep || rep.projectId !== ledger.projectId) continue;
+    const repLabel = `گزارش اجرا (${rep.reportNumber || rep.id})`;
     for (const ed of rep.expenseDocs ?? []) {
-      if (!ed || !ed.id || seenIds.has(ed.id)) continue;
+      if (!ed || !ed.id) continue;
+      if (seenIds.has(ed.id)) {
+        deduplicatedMatches.push({
+          droppedDocId: ed.id,
+          droppedSource: 'execution-report',
+          droppedSourceLabel: repLabel,
+          matchedDocId: ed.id,
+          matchedSourceLabel: seenMetaById.get(ed.id)?.sourceLabel || 'دفتر ثبت هزینه',
+          reason: 'شناسه یکسان با سند مرجع — از جمع مالی تکراری خارج و سابقه در منبع خود حفظ شد',
+        });
+        continue;
+      }
       seenIds.add(ed.id);
+      seenMetaById.set(ed.id, { sourceLabel: repLabel });
       const repTopic =
         Array.isArray(rep.linkedItemIds) && rep.linkedItemIds.length === 1
           ? rep.linkedItemIds[0]
@@ -255,9 +299,21 @@ export function getUnifiedProjectExpenseDocs(
   // 3) Legacy review dossier invoice/expense documents
   for (const dos of ledger.reviewDossiers ?? []) {
     if (!dos || dos.projectId !== ledger.projectId) continue;
+    const dosLabel = `پرونده رسیدگی (${dos.caseNumber || dos.id})`;
     for (const dd of dos.documents ?? []) {
-      if (!dd || !dd.id || seenIds.has(dd.id)) continue;
+      if (!dd || !dd.id) continue;
       if (dd.kind !== 'فاکتور' && dd.kind !== 'سند هزینه') continue;
+      if (seenIds.has(dd.id)) {
+        deduplicatedMatches.push({
+          droppedDocId: dd.id,
+          droppedSource: 'review-dossier',
+          droppedSourceLabel: dosLabel,
+          matchedDocId: dd.id,
+          matchedSourceLabel: seenMetaById.get(dd.id)?.sourceLabel || 'دفتر ثبت هزینه',
+          reason: 'شناسه یکسان با سند مرجع — از جمع مالی تکراری خارج و سابقه در پرونده رسیدگی حفظ شد',
+        });
+        continue;
+      }
       const amount = Math.max(0, safeNum(dd.amount));
       const ddDate = normalizeDateKey(dd.documentDate);
       let needsManualReview = false;
@@ -268,11 +324,20 @@ export function getUnifiedProjectExpenseDocs(
       if (dd.sourceRefType === 'execution-report' && dd.sourceRefId) {
         const refRep = execReportById.get(dd.sourceRefId);
         if (refRep) {
+          const refLabel = `گزارش اجرا (${refRep.reportNumber || refRep.id})`;
           const ddNum = normalizeDocNumberKey(dd.documentNumber);
           const sameWorkOrder =
             !dos.workOrderId || !refRep.workOrderId || dos.workOrderId === refRep.workOrderId;
           const exactIdMatch = (refRep.expenseDocs ?? []).find((ed) => ed && ed.id === dd.id);
           if (exactIdMatch) {
+            deduplicatedMatches.push({
+              droppedDocId: dd.id,
+              droppedSource: 'review-dossier',
+              droppedSourceLabel: dosLabel,
+              matchedDocId: exactIdMatch.id,
+              matchedSourceLabel: refLabel,
+              reason: 'تطبیق شناسه دقیق با سند هزینه گزارش اجرا مرجع — از جمع تکراری خارج و ردپا ثبت شد',
+            });
             continue;
           }
           const numAmtMatches = (refRep.expenseDocs ?? []).filter((ed) => {
@@ -287,6 +352,14 @@ export function getUnifiedProjectExpenseDocs(
               return sameWorkOrder && Boolean(ddDate) && Boolean(edDate) && ddDate === edDate;
             });
             if (strongMatch) {
+              deduplicatedMatches.push({
+                droppedDocId: dd.id,
+                droppedSource: 'review-dossier',
+                droppedSourceLabel: dosLabel,
+                matchedDocId: strongMatch.id,
+                matchedSourceLabel: refLabel,
+                reason: `تطبیق کامل شماره سند، مبلغ، تاریخ (${ddDate}) و دستورکار با سند گزارش اجرا مرجع — از جمع تکراری خارج و سابقه در پرونده رسیدگی حفظ شد`,
+              });
               continue;
             }
             const firstCand = numAmtMatches[0];
@@ -310,6 +383,7 @@ export function getUnifiedProjectExpenseDocs(
       }
 
       seenIds.add(dd.id);
+      seenMetaById.set(dd.id, { sourceLabel: dosLabel });
       const dossierTopic =
         (Array.isArray(dd.topicAllocations) && dd.topicAllocations.length === 1
           ? dd.topicAllocations[0]?.itemId
@@ -340,18 +414,40 @@ export function getUnifiedProjectExpenseDocs(
     }
   }
 
+  // Index VOIDED canonical documents so active copies with different IDs are flagged for manual review (Section E-4)
+  const voidedByFingerprint = new Map<string, UnifiedExpenseDocView>();
+  for (const doc of out) {
+    if (doc.source === 'canonical' && doc.status === 'باطل‌شده') {
+      const fp = buildExpenseFingerprint(doc);
+      if (fp && !voidedByFingerprint.has(fp)) {
+        voidedByFingerprint.set(fp, doc);
+      }
+    }
+  }
+
   // Non-destructive duplicate detection across DIFFERENT IDs:
-  // Never auto-merge or drop ambiguous entries; flag them clearly for manual review.
+  // Never auto-merge, auto-void, or drop ambiguous entries; flag them clearly for manual review.
   const firstByFingerprint = new Map<string, UnifiedExpenseDocView>();
   for (const doc of out) {
     if (doc.status !== 'فعال') continue;
     const fp = buildExpenseFingerprint(doc);
     if (!fp) continue;
+
+    const voidedRef = doc.source !== 'canonical' ? voidedByFingerprint.get(fp) : undefined;
+    if (voidedRef && voidedRef.id !== doc.id) {
+      doc.possibleDuplicateOfId = voidedRef.id;
+      doc.needsManualReview = true;
+      const voidMsg = `این سند فعال با سند باطل‌شده «${voidedRef.title}» (${voidedRef.sourceLabel}، شناسه: ${voidedRef.id}${voidedRef.voidReason ? `، دلیل ابطال: ${voidedRef.voidReason}` : ''}) تطبیق دارد — به‌صورت خودکار باطل یا حذف نشده و نیازمند بررسی دستی است`;
+      doc.manualReviewReason = doc.manualReviewReason
+        ? `${doc.manualReviewReason} | ${voidMsg}`
+        : voidMsg;
+    }
+
     const first = firstByFingerprint.get(fp);
     if (!first) {
       firstByFingerprint.set(fp, doc);
     } else if (first.id !== doc.id) {
-      doc.possibleDuplicateOfId = first.id;
+      if (!doc.possibleDuplicateOfId) doc.possibleDuplicateOfId = first.id;
       doc.needsManualReview = true;
       const dupMsg = `احتمال تکراری بودن با «${first.title}» (${first.sourceLabel} — شناسه متفاوت) — هر دو حفظ شده‌اند و نیازمند بررسی دستی هستند`;
       doc.manualReviewReason = doc.manualReviewReason
@@ -360,7 +456,14 @@ export function getUnifiedProjectExpenseDocs(
     }
   }
 
-  return out.sort((a, b) => (b.documentDate || '').localeCompare(a.documentDate || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  out.sort((a, b) => (b.documentDate || '').localeCompare(a.documentDate || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return { docs: out, deduplicatedMatches };
+}
+
+export function getUnifiedProjectExpenseDocs(
+  ledger: ProjectCostControlLedger
+): UnifiedExpenseDocView[] {
+  return collectUnifiedProjectExpenseDocsWithAudit(ledger).docs;
 }
 
 /**
@@ -370,7 +473,7 @@ export function getUnifiedProjectExpenseDocs(
 export function computeProjectExpenseTotals(
   ledger: ProjectCostControlLedger
 ): ProjectExpenseTotalsSummary {
-  const docs = getUnifiedProjectExpenseDocs(ledger);
+  const { docs, deduplicatedMatches } = collectUnifiedProjectExpenseDocsWithAudit(ledger);
   const categories = getProjectCostCategories(ledger);
   const categoryMap = new Map<string, CategoryExpenseTotal>();
   for (const cat of categories) {
@@ -389,10 +492,18 @@ export function computeProjectExpenseTotals(
   let standaloneTotalRial = 0;
   let potentialDuplicatesCount = 0;
   let manualReviewDocsCount = 0;
+  let voidedReferenceConflictCount = 0;
 
   for (const doc of docs) {
     if (doc.needsManualReview) manualReviewDocsCount++;
     if (doc.possibleDuplicateOfId) potentialDuplicatesCount++;
+    if (
+      doc.status === 'فعال' &&
+      doc.source !== 'canonical' &&
+      doc.manualReviewReason?.includes('باطل‌شده')
+    ) {
+      voidedReferenceConflictCount++;
+    }
     if (doc.status === 'باطل‌شده') {
       voidedDocsCount++;
       continue;
@@ -443,6 +554,9 @@ export function computeProjectExpenseTotals(
     standaloneTotalRial,
     potentialDuplicatesCount,
     manualReviewDocsCount,
+    deduplicatedDocsCount: deduplicatedMatches.length,
+    deduplicatedMatches,
+    voidedReferenceConflictCount,
     byCategory: Array.from(categoryMap.values()),
     byWorkOrder,
     byTopic,

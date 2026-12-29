@@ -1677,12 +1677,20 @@ export function buildGeneratedProjectStatementExportPayload(options: {
     { label: 'جمع کارکرد دوره فعلی (ریال)', value: formatRialFaSigned(statement.currentPeriodAmountRial) },
     { label: 'جمع تجمیعی تا این صورت‌وضعیت (ریال)', value: formatRialFaSigned(statement.cumulativeAmountRial) },
     { label: 'مانده بودجه پروژه (ریال)', value: formatRialFaSigned(statement.remainingBudgetRial) },
-    { label: 'اسناد هزینه و مدارک پیوست دوره', value: `${toPersianDigits(statement.documentRefs.length)} مدرک · جمع اسناد هزینه: ${formatRialFaSigned(statement.expenseDocsTotalRial)}` },
+    { label: 'جمع هزینه واقعی کل پروژه (یکتا و مؤثر بر بودجه)', value: formatRialFaSigned(statement.projectExpenseDocsTotalRial ?? statement.expenseDocsTotalRial) },
+    ...(typeof statement.standaloneProjectExpenseTotalRial === 'number' && statement.standaloneProjectExpenseTotalRial > 0
+      ? [{ label: 'اسناد هزینه مستقل سطح پروژه (خارج از ارجاعات این دوره)', value: formatRialFaSigned(statement.standaloneProjectExpenseTotalRial) }]
+      : []),
+    { label: 'اسناد هزینه و مدارک ارجاع‌شده در این صورت‌وضعیت (مرجع)', value: `${toPersianDigits(statement.documentRefs.length)} مدرک · جمع ارجاعات هزینه: ${formatRialFaSigned(statement.expenseDocsTotalRial)}` },
   ];
 
+  if (statement.expenseDocsAllocationNote) {
+    summaryRows.push({ label: 'توضیح تفکیک دامنه اسناد هزینه', value: statement.expenseDocsAllocationNote });
+  }
+
   const manualReviewWarningText =
-    (statement.manualReviewDocsCount ?? 0) > 0
-      ? `هشدار بررسی دستی: ${toPersianDigits(statement.manualReviewDocsCount ?? 0)} سند هزینه پروژه نیازمند بررسی دستی است${(statement.potentialDuplicatesCount ?? 0) > 0 ? ` (${toPersianDigits(statement.potentialDuplicatesCount ?? 0)} مورد احتمال تکراری بودن با شناسه متفاوت)` : ''}. هیچ سندی خودکار حذف یا از جمع هزینه‌ها خارج نشده است.`
+    (statement.manualReviewDocsCount ?? 0) > 0 || (statement.statementManualReviewDocsCount ?? 0) > 0
+      ? `هشدار بررسی دستی: ${toPersianDigits(statement.manualReviewDocsCount ?? 0)} سند در کل پروژه (${toPersianDigits(statement.statementManualReviewDocsCount ?? statement.manualReviewDocsCount ?? 0)} مورد در ارجاعات همین صورت‌وضعیت) نیازمند بررسی دستی است${(statement.potentialDuplicatesCount ?? 0) > 0 ? ` (${toPersianDigits(statement.potentialDuplicatesCount ?? 0)} مورد احتمال تکراری بودن با شناسه متفاوت در کل پروژه)` : ''}. هیچ سندی خودکار حذف یا از جمع هزینه‌ها خارج نشده است.`
       : '';
   if (manualReviewWarningText) {
     summaryRows.push({ label: 'وضعیت بررسی دستی اسناد هزینه', value: manualReviewWarningText });
@@ -1830,11 +1838,16 @@ export function buildGeneratedProjectStatementExcelWorkbook(
     ['مبلغ کارکرد این دوره (ریال)', statement.currentPeriodAmountRial],
     ['جمع تجمیعی تا این صورت‌وضعیت (ریال)', statement.cumulativeAmountRial],
     ['مانده بودجه پروژه (ریال)', statement.remainingBudgetRial],
-    ['جمع اسناد هزینه این دوره (ریال)', statement.expenseDocsTotalRial],
+    ['جمع هزینه واقعی کل پروژه (یکتا و مؤثر بر بودجه - ریال)', statement.projectExpenseDocsTotalRial ?? statement.expenseDocsTotalRial],
+    ['اسناد هزینه مستقل سطح پروژه (ریال)', statement.standaloneProjectExpenseTotalRial ?? 0],
+    ['جمع اسناد هزینه ارجاع‌شده در این صورت‌وضعیت (مرجع - غیرتجمیعی بین دوره‌ها - ریال)', statement.expenseDocsTotalRial],
+    ['اسناد سطح دستورکار بدون اتصال به مرحله خاص (تخصیص مشترک)', statement.ambiguousAllocationDocsCount ?? 0],
     ['تعداد مراحل تأیید فنی مشمول', statement.includedReportIds.length],
     ['تعداد مراحل غیرتأییدشده کنارگذاشته‌شده', statement.unapprovedReportsExcludedCount],
-    ['اسناد هزینه نیازمند بررسی دستی', statement.manualReviewDocsCount ?? 0],
-    ['موارد احتمال تکراری بودن با شناسه متفاوت', statement.potentialDuplicatesCount ?? 0],
+    ['اسناد هزینه نیازمند بررسی دستی (کل پروژه)', statement.manualReviewDocsCount ?? 0],
+    ['اسناد هزینه نیازمند بررسی دستی (این صورت‌وضعیت)', statement.statementManualReviewDocsCount ?? statement.manualReviewDocsCount ?? 0],
+    ['موارد احتمال تکراری بودن با شناسه متفاوت (کل پروژه)', statement.potentialDuplicatesCount ?? 0],
+    ['موارد احتمال تکراری بودن با شناسه متفاوت (این صورت‌وضعیت)', statement.statementPotentialDuplicatesCount ?? statement.potentialDuplicatesCount ?? 0],
   ];
   const wsSum = XLSX.utils.aoa_to_sheet(sumAoa);
   wsSum['!views'] = [{ rightToLeft: true }];

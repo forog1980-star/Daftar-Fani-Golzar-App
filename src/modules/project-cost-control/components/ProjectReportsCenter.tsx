@@ -61,6 +61,7 @@ import {
   ProjectCostControlLedger,
   ProjectRelation,
 } from '../types';
+import { computeProjectExpenseTotals } from '../expenseLedger';
 import { computeTechnicalOfficeProjectMetrics } from '../projectStatementsEngine';
 import { CostControlDonutChart } from './CostControlDonutChart';
 import { ProjectStatementsWorkspace } from './ProjectStatementsWorkspace';
@@ -229,6 +230,11 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   const techMetrics = useMemo(
     () => computeTechnicalOfficeProjectMetrics({ project, budget, ledger }),
     [project, budget, ledger]
+  );
+
+  const expenseAuditTotals = useMemo(
+    () => computeProjectExpenseTotals(ledger),
+    [ledger]
   );
 
   const woProgressMap = useMemo(() => {
@@ -1057,16 +1063,32 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   </p>
                 </div>
               )}
-              {(techMetrics.manualReviewDocsCount ?? 0) > 0 && (
+              {((techMetrics.manualReviewDocsCount ?? 0) > 0 ||
+                expenseAuditTotals.voidedReferenceConflictCount > 0 ||
+                expenseAuditTotals.deduplicatedDocsCount > 0) && (
                 <div className="flex items-start gap-2 rounded-lg border border-[#E6C7A8] bg-[#FDF6EE] p-3 text-xs text-[#7A4B16]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <p>
-                    هشدار بررسی دستی: {toPersianDigits(techMetrics.manualReviewDocsCount ?? 0)} سند هزینه نیازمند بررسی دستی است
-                    {(techMetrics.potentialDuplicatesCount ?? 0) > 0
-                      ? ` (${toPersianDigits(techMetrics.potentialDuplicatesCount ?? 0)} مورد احتمال تکراری بودن با شناسه متفاوت)`
-                      : ''}
-                    . هیچ سندی به‌صورت خودکار حذف یا از جمع هزینه‌ها خارج نشده است.
-                  </p>
+                  <div className="space-y-0.5">
+                    {(techMetrics.manualReviewDocsCount ?? 0) > 0 && (
+                      <p>
+                        هشدار بررسی دستی (کل پروژه): {toPersianDigits(techMetrics.manualReviewDocsCount ?? 0)} سند هزینه نیازمند بررسی دستی است
+                        {(techMetrics.potentialDuplicatesCount ?? 0) > 0
+                          ? ` (${toPersianDigits(techMetrics.potentialDuplicatesCount ?? 0)} مورد احتمال تکراری بودن با شناسه متفاوت)`
+                          : ''}
+                        . هیچ سندی به‌صورت خودکار حذف یا از جمع هزینه‌ها خارج نشده است.
+                      </p>
+                    )}
+                    {expenseAuditTotals.voidedReferenceConflictCount > 0 && (
+                      <p className="font-semibold text-[#8A2E2E]">
+                        تعارض سند باطل‌شده: {toPersianDigits(expenseAuditTotals.voidedReferenceConflictCount)} نسخه فعال در سوابق قدیمی با سند اصلی باطل‌شده تطبیق دارد و جهت بررسی دستی علامت‌گذاری شده است.
+                      </p>
+                    )}
+                    {expenseAuditTotals.deduplicatedDocsCount > 0 && (
+                      <p>
+                        ردپای حذف تکراری قطعی (Dedup): {toPersianDigits(expenseAuditTotals.deduplicatedDocsCount)} سند پیوندخورده/تکراری بدون حذف فیزیکی فقط از جمع مالی کنار گذاشته شده‌اند.
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
               {reviewLedgerSummary.totalRows > 0 && (

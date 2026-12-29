@@ -66,14 +66,20 @@ import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectImageUploader } from './ProjectImageUploader';
 import { ProjectPhotoGallerySection } from './ProjectPhotoGallerySection';
 import {
+  COST_CONTROL_FALLBACK_KEY,
+  COST_CONTROL_STORAGE_STATUS_EVENT,
+  COST_CONTROL_UPDATED_EVENT,
+  CostControlStorageStatus,
   createEmptyCostControlLedger,
   deleteProjectRelation,
   DossierRegisterId,
   formatNumberFaSigned,
   formatRialFaSigned,
+  getCostControlStorageStatus,
   getEffectiveWorkOrderStatus,
   loadProjectCostControlLedger,
   loadProjectRelations,
+  PROJECT_RELATIONS_FALLBACK_KEY,
   ProjectCostControlLedger,
   ProjectExpensesRegister,
   ProjectOverviewDashboard,
@@ -333,6 +339,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [jumpCreateReviewWoId, setJumpCreateReviewWoId] = useState<string | null>(null);
 
   const latestCostLedgerRevisionRef = useRef<number>(0);
+  const selfCostUpdateAtRef = useRef<number>(0);
+  const [costStorageStatus, setCostStorageStatus] = useState<CostControlStorageStatus>(() =>
+    getCostControlStorageStatus()
+  );
+  const [staleCostLedgerWarning, setStaleCostLedgerWarning] = useState(false);
+  const [costReloadTick, setCostReloadTick] = useState(0);
 
   useEffect(() => {
     latestCostLedgerRevisionRef.current = costLedger.revision ?? 0;
@@ -344,15 +356,57 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     void Promise.all([
       loadProjectCostControlLedger(projectId),
       loadProjectRelations(projectId),
-    ]).then(([loadedLedger, loadedRelations]) => {
-      if (!active) return;
-      latestCostLedgerRevisionRef.current = loadedLedger.revision ?? 0;
-      setCostLedger(loadedLedger);
-      setRelations(loadedRelations);
-      setCostLedgerLoaded(true);
-    });
+    ])
+      .then(([loadedLedger, loadedRelations]) => {
+        if (!active) return;
+        latestCostLedgerRevisionRef.current = loadedLedger.revision ?? 0;
+        setCostLedger(loadedLedger);
+        setRelations(loadedRelations);
+        setStaleCostLedgerWarning(false);
+        setCostStorageStatus(getCostControlStorageStatus());
+        setCostLedgerLoaded(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCostStorageStatus(getCostControlStorageStatus());
+        setExportFeedback({
+          kind: 'error',
+          message: err instanceof Error ? err.message : 'خطا در بارگذاری دفتر کنترل پروژه.',
+        });
+        setCostLedgerLoaded(true);
+      });
     return () => {
       active = false;
+    };
+  }, [projectId, costReloadTick]);
+
+  useEffect(() => {
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ projectId?: string }>).detail;
+      if (detail?.projectId && detail.projectId !== projectId) return;
+      if (Date.now() - selfCostUpdateAtRef.current < 300) return;
+      setStaleCostLedgerWarning(true);
+    };
+    const onStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<CostControlStorageStatus>).detail;
+      setCostStorageStatus(detail ?? getCostControlStorageStatus());
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (
+        !ev.key ||
+        ev.key === COST_CONTROL_FALLBACK_KEY ||
+        ev.key === PROJECT_RELATIONS_FALLBACK_KEY
+      ) {
+        setStaleCostLedgerWarning(true);
+      }
+    };
+    window.addEventListener(COST_CONTROL_UPDATED_EVENT, onUpdated);
+    window.addEventListener(COST_CONTROL_STORAGE_STATUS_EVENT, onStatus);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(COST_CONTROL_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(COST_CONTROL_STORAGE_STATUS_EVENT, onStatus);
+      window.removeEventListener('storage', onStorage);
     };
   }, [projectId]);
 
@@ -366,9 +420,21 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     if (!ok) {
       throw new ConfirmCancelledError();
     }
-    const saved = await saveProjectCostControlLedger(next, { expectedRevision: baseRevision });
-    latestCostLedgerRevisionRef.current = saved.revision ?? baseRevision + 1;
-    setCostLedger(saved);
+    try {
+      selfCostUpdateAtRef.current = Date.now();
+      const saved = await saveProjectCostControlLedger(next, { expectedRevision: baseRevision });
+      latestCostLedgerRevisionRef.current = saved.revision ?? baseRevision + 1;
+      setCostLedger(saved);
+      setStaleCostLedgerWarning(false);
+      setCostStorageStatus(getCostControlStorageStatus());
+    } catch (err) {
+      setCostStorageStatus(getCostControlStorageStatus());
+      setExportFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی دفتر کنترل پروژه.',
+      });
+      throw err;
+    }
   };
 
   const handleSaveRelation = async (rel: ProjectRelation) => {
@@ -378,9 +444,21 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       message: 'آیا ثبت ارتباط بین این دو پروژه را تأیید می‌کنید؟',
     });
     if (!ok) return;
-    await saveProjectRelation(rel);
-    const updated = await loadProjectRelations(projectId);
-    setRelations(updated);
+    try {
+      selfCostUpdateAtRef.current = Date.now();
+      await saveProjectRelation(rel, { expectedRevision: rel.revision });
+      const updated = await loadProjectRelations(projectId);
+      setRelations(updated);
+      setStaleCostLedgerWarning(false);
+      setCostStorageStatus(getCostControlStorageStatus());
+    } catch (err) {
+      setCostStorageStatus(getCostControlStorageStatus());
+      setExportFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'خطا در ثبت ارتباط پروژه.',
+      });
+      throw err;
+    }
   };
 
   const handleDeleteRelation = async (relId: string) => {
@@ -391,9 +469,22 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       danger: true,
     });
     if (!ok) return;
-    await deleteProjectRelation(relId);
-    const updated = await loadProjectRelations(projectId);
-    setRelations(updated);
+    const targetRel = relations.find((r) => r.id === relId);
+    try {
+      selfCostUpdateAtRef.current = Date.now();
+      await deleteProjectRelation(relId, { expectedRevision: targetRel?.revision });
+      const updated = await loadProjectRelations(projectId);
+      setRelations(updated);
+      setStaleCostLedgerWarning(false);
+      setCostStorageStatus(getCostControlStorageStatus());
+    } catch (err) {
+      setCostStorageStatus(getCostControlStorageStatus());
+      setExportFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'خطا در حذف ارتباط پروژه.',
+      });
+      throw err;
+    }
   };
 
   // Guard against parent activeTab echo overwriting internal registers (root-cause fix for 1st-click bug!)
@@ -2055,6 +2146,48 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             </div>
           );
         })()}
+
+        {costStorageStatus.mode !== 'indexeddb' && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-[#DFB8B8] bg-[#FBF1F1] px-3.5 py-2.5 text-xs text-[#8A2E2E]"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <span className="font-bold">
+                {costStorageStatus.mode === 'localstorage-fallback'
+                  ? 'هشدار: حالت ذخیره پشتیبان مرورگر (localStorage) — '
+                  : 'هشدار: خطای پایگاه داده کنترل پروژه — '}
+              </span>
+              <span>
+                {costStorageStatus.mode === 'localstorage-fallback'
+                  ? 'پایگاه داده IndexedDB در دسترس نیست؛ ایمنی هم‌زمانی بین تب‌های مرورگر تضمین نمی‌شود.'
+                  : costStorageStatus.lastError || 'خطا در برقراری ارتباط با IndexedDB.'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {staleCostLedgerWarning && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6D3A7] bg-[#FDF8EC] px-3.5 py-2.5 text-xs text-[#785616]"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                داده‌های کنترل پروژه در پنجره یا بخش دیگری به‌روزرسانی شده‌اند. برای جلوگیری از تداخل، بازخوانی کنید.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCostReloadTick((n) => n + 1)}
+              className="rounded-lg border border-[#C9A96E] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#785616] hover:bg-[#FAF0D7] cursor-pointer"
+            >
+              بارگذاری مجدد
+            </button>
+          </div>
+        )}
 
         {exportFeedback && (
           <div

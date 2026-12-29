@@ -10,6 +10,7 @@ import { generateId, toPersianDigits } from '../../utils/format';
 import {
   calculateExecutionReportAmount,
   calculateWorkOrderRowTotal,
+  compareUnitRatesExact,
   computeReviewDossierExpenseDocsTotal,
   getEffectiveWorkOrderItemIds,
   getEffectiveWorkOrderStageIds,
@@ -89,17 +90,19 @@ export function resolveTopicTitleById(params: {
  */
 export function computeWorkOrderRateVariance(
   workOrder: CostControlWorkOrder,
-  stageUnitCost: number
+  stageUnitCost: number,
+  quantity?: number
 ): ComputedWorkOrderRateVariance {
-  const initialUnitCost = safeNum(workOrder.unitCost);
-  const stageRate = safeNum(stageUnitCost);
-  const diffPerUnit = stageRate - initialUnitCost;
-  const hasVariance = Math.abs(diffPerUnit) >= 0.01;
+  const cmp = compareUnitRatesExact({
+    baseRate: workOrder.unitCost,
+    nextRate: stageUnitCost,
+    quantity,
+  });
   return {
-    initialUnitCost,
-    stageUnitCost: stageRate,
-    diffPerUnit,
-    hasVariance,
+    initialUnitCost: cmp.initialUnitCost,
+    stageUnitCost: cmp.stageUnitCost,
+    diffPerUnit: cmp.diffPerUnit,
+    hasVariance: cmp.hasVariance,
   };
 }
 
@@ -132,7 +135,7 @@ export function validateExecutionStageEntry(params: {
   const initialQty = safeNum(params.workOrder.quantity);
   const qty = safeNum(params.quantity);
   const unitCost = safeNum(params.unitCost);
-  const rateVariance = computeWorkOrderRateVariance(params.workOrder, unitCost);
+  const rateVariance = computeWorkOrderRateVariance(params.workOrder, unitCost, qty);
   const computedAmount = calculateExecutionReportAmount(qty, unitCost);
 
   const otherReports = (params.existingReports ?? []).filter(
@@ -350,11 +353,16 @@ export function computeIntegratedProjectWorkflowSummary(params: {
         r.workOrderInitialUnitCost !== undefined
           ? safeNum(r.workOrderInitialUnitCost)
           : initialUnitCost;
+      const rateCmp = compareUnitRatesExact({
+        baseRate,
+        nextRate: rate,
+        quantity: qty,
+      });
       const variance: ComputedWorkOrderRateVariance = {
-        initialUnitCost: baseRate,
-        stageUnitCost: rate,
-        diffPerUnit: rate - baseRate,
-        hasVariance: Math.abs(rate - baseRate) >= 0.01,
+        initialUnitCost: rateCmp.initialUnitCost,
+        stageUnitCost: rateCmp.stageUnitCost,
+        diffPerUnit: rateCmp.diffPerUnit,
+        hasVariance: rateCmp.hasVariance,
       };
       if (variance.hasVariance) hasRateVariance = true;
 

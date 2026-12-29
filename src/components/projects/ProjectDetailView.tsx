@@ -332,6 +332,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [jumpReviewDossierId, setJumpReviewDossierId] = useState<string | null>(null);
   const [jumpCreateReviewWoId, setJumpCreateReviewWoId] = useState<string | null>(null);
 
+  const latestCostLedgerRevisionRef = useRef<number>(0);
+
+  useEffect(() => {
+    latestCostLedgerRevisionRef.current = costLedger.revision ?? 0;
+  }, [costLedger.revision]);
+
   useEffect(() => {
     let active = true;
     setCostLedgerLoaded(false);
@@ -340,6 +346,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       loadProjectRelations(projectId),
     ]).then(([loadedLedger, loadedRelations]) => {
       if (!active) return;
+      latestCostLedgerRevisionRef.current = loadedLedger.revision ?? 0;
       setCostLedger(loadedLedger);
       setRelations(loadedRelations);
       setCostLedgerLoaded(true);
@@ -350,6 +357,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   }, [projectId]);
 
   const handleSaveCostLedger = async (next: ProjectCostControlLedger) => {
+    const baseRevision = latestCostLedgerRevisionRef.current;
     const ok = await requestGlobalConfirm({
       kind: 'update',
       title: 'تأیید ثبت تغییرات دفتر کنترل پروژه',
@@ -358,7 +366,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     if (!ok) {
       throw new ConfirmCancelledError();
     }
-    const saved = await saveProjectCostControlLedger(next);
+    const saved = await saveProjectCostControlLedger(next, { expectedRevision: baseRevision });
+    latestCostLedgerRevisionRef.current = saved.revision ?? baseRevision + 1;
     setCostLedger(saved);
   };
 

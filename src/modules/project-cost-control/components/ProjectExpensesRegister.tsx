@@ -92,7 +92,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'فعال' | 'باطل‌شده'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'فعال' | 'باطل‌شده' | 'REVIEW'>('ALL');
   const [linkFilter, setLinkFilter] = useState<'ALL' | 'standalone' | 'work-order' | 'topic'>('ALL');
 
   // Form fields
@@ -315,7 +315,8 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       .toLowerCase();
     return expenseTotals.docs.filter((doc) => {
       if (categoryFilter !== 'ALL' && doc.costCategory !== categoryFilter) return false;
-      if (statusFilter !== 'ALL' && doc.status !== statusFilter) return false;
+      if (statusFilter === 'REVIEW' && !doc.needsManualReview) return false;
+      if ((statusFilter === 'فعال' || statusFilter === 'باطل‌شده') && doc.status !== statusFilter) return false;
       if (linkFilter === 'standalone' && (doc.workOrderId || doc.itemId)) return false;
       if (linkFilter === 'work-order' && !doc.workOrderId) return false;
       if (linkFilter === 'topic' && !doc.itemId) return false;
@@ -892,12 +893,13 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
           </select>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'فعال' | 'باطل‌شده')}
+            onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'فعال' | 'باطل‌شده' | 'REVIEW')}
             className="h-8 rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-xs"
           >
             <option value="ALL">همه وضعیت‌ها</option>
             <option value="فعال">فعال</option>
             <option value="باطل‌شده">باطل‌شده</option>
+            <option value="REVIEW">نیازمند بررسی دستی</option>
           </select>
         </div>
       </div>
@@ -964,7 +966,12 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                       {doc.needsManualReview && doc.manualReviewReason && (
                         <div className="mt-1 inline-flex items-start gap-1 rounded border border-[#E6C7A8] bg-[#FDF6EE] px-2 py-0.5 text-[10px] text-[#7A4B16]">
                           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                          <span>{doc.manualReviewReason}</span>
+                          <span>
+                            {doc.manualReviewReason}
+                            {doc.possibleDuplicateOfId
+                              ? ` (مرجع مشابه: ${doc.possibleDuplicateOfId})`
+                              : ''}
+                          </span>
                         </div>
                       )}
                     </td>

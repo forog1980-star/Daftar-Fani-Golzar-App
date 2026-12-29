@@ -421,6 +421,8 @@ export interface ProjectCostControlLedger {
   customCostCategories?: string[];
   stageControls?: StageExtendedControl[];
   entityLinks?: ProjectControlEntityLink[];
+  /** Independent monotonic optimistic-concurrency counter (legacy records default to 0) */
+  revision?: number;
   updatedAt: string;
 }
 
@@ -1211,6 +1213,8 @@ export interface ProjectGeneratedStatement {
   cumulativeAmountRial: number;
   remainingBudgetRial: number;
   expenseDocsTotalRial: number;
+  manualReviewDocsCount?: number;
+  potentialDuplicatesCount?: number;
   missingFields: MissingStatementFieldDiagnostic[];
   supervisorApproval?: {
     approvedBy: string;
@@ -1258,6 +1262,8 @@ export interface TechnicalOfficeProjectMetrics {
   /** Reference only: approvedBudgetRial - actualApprovedWorkRial */
   remainingBudgetAfterApprovedWorkRial?: number;
   expenseDocsCount?: number;
+  manualReviewDocsCount?: number;
+  potentialDuplicatesCount?: number;
   generatedStatementsCount: number;
   activeGeneratedStatementsCount: number;
   draftOrReviewStatementsAmountRial: number;

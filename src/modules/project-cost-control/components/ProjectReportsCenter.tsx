@@ -1053,7 +1053,19 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 <div className="flex items-start gap-2 rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] p-3 text-xs text-[#8E2C2C]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <p>
-                    هشدار: جمع کارکرد تأییدشده فنی از سقف بودجه مصوب پروژه فراتر رفته است.
+                    هشدار: مجموع هزینه واقعی اسناد فعال از سقف بودجه مصوب پروژه فراتر رفته است.
+                  </p>
+                </div>
+              )}
+              {(techMetrics.manualReviewDocsCount ?? 0) > 0 && (
+                <div className="flex items-start gap-2 rounded-lg border border-[#E6C7A8] bg-[#FDF6EE] p-3 text-xs text-[#7A4B16]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <p>
+                    هشدار بررسی دستی: {toPersianDigits(techMetrics.manualReviewDocsCount ?? 0)} سند هزینه نیازمند بررسی دستی است
+                    {(techMetrics.potentialDuplicatesCount ?? 0) > 0
+                      ? ` (${toPersianDigits(techMetrics.potentialDuplicatesCount ?? 0)} مورد احتمال تکراری بودن با شناسه متفاوت)`
+                      : ''}
+                    . هیچ سندی به‌صورت خودکار حذف یا از جمع هزینه‌ها خارج نشده است.
                   </p>
                 </div>
               )}

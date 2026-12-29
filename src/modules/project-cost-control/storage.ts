@@ -89,6 +89,10 @@ function normalizeLedger(
         )
       )
     : [];
+  const revision =
+    typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 0
+      ? Math.floor(raw.revision)
+      : 0;
   return {
     id: projectId,
     projectId,
@@ -103,6 +107,7 @@ function normalizeLedger(
     projectStatements,
     expenseDocuments,
     customCostCategories: customCostCategories.length > 0 ? customCostCategories : undefined,
+    revision,
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
 }
@@ -198,6 +203,45 @@ export async function loadProjectCostControlLedger(
 
 const projectSaveQueues = new Map<string, Promise<unknown>>();
 
+export class CostControlConflictError extends Error {
+  readonly code = 'COST_CONTROL_CONFLICT';
+  readonly projectId: string;
+  readonly expectedRevision: number;
+  readonly actualRevision: number;
+
+  constructor(projectId: string, expectedRevision: number, actualRevision: number) {
+    super(
+      `تعارض در ذخیره‌سازی (نسخه قدیمی): اطلاعات این پروژه هم‌زمان تغییر کرده است (نسخه ارسالی: ${expectedRevision}، نسخه فعلی: ${actualRevision}). برای جلوگیری از حذف یا بازنویسی اطلاعات جدید، ذخیره متوقف شد؛ لطفاً صفحه را بازآوری کرده و مجدداً تلاش کنید.`
+    );
+    this.name = 'CostControlConflictError';
+    this.projectId = projectId;
+    this.expectedRevision = expectedRevision;
+    this.actualRevision = actualRevision;
+  }
+}
+
+export interface SaveCostControlLedgerOptions {
+  /** Explicit base revision read before editing; defaults to ledger.revision (or 0 for legacy/new) */
+  expectedRevision?: number;
+  /** Internal escape hatch strictly for explicit restore/replace flows */
+  allowOverwrite?: boolean;
+}
+
+function enqueueProjectTask<T>(projectId: string, task: () => Promise<T>): Promise<T> {
+  const prevTask = projectSaveQueues.get(projectId) ?? Promise.resolve();
+  const nextTask = prevTask.catch(() => undefined).then(task);
+  projectSaveQueues.set(projectId, nextTask);
+  return nextTask.finally(() => {
+    if (projectSaveQueues.get(projectId) === nextTask) {
+      projectSaveQueues.delete(projectId);
+    }
+  });
+}
+
+function readNormalizedRevision(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+}
+
 function validateSaveBoundaryExecutionReports(
   incoming: ProjectCostControlLedger,
   persisted: ProjectCostControlLedger
@@ -224,6 +268,14 @@ function validateSaveBoundaryExecutionReports(
     const wo = woById.get(rep.workOrderId);
     if (!wo) continue;
 
+    // Fallback text is STRICTLY allowed only when previous and new rates are identical.
+    // Any actual rate change without a real user-supplied reason MUST be rejected!
+    const sameRateAsPrev =
+      Boolean(prev) && Math.abs((prev?.unitCost ?? 0) - (rep.unitCost ?? 0)) < 0.01;
+    const effectiveRateVarianceReason =
+      String(rep.rateVarianceReason ?? '').trim() ||
+      (sameRateAsPrev ? 'اصلاح بدون تغییر نرخ' : undefined);
+
     const check = validateExecutionStageEntry({
       workOrder: wo,
       existingReports: incomingReports,
@@ -231,97 +283,128 @@ function validateSaveBoundaryExecutionReports(
       reportNumber: rep.reportNumber,
       quantity: rep.quantity,
       unitCost: rep.unitCost,
-      rateVarianceReason: rep.rateVarianceReason || (prev ? 'اصلاح بدون تغییر نرخ' : undefined),
+      rateVarianceReason: effectiveRateVarianceReason,
       status: rep.status,
     });
     if (!check.valid) {
-      throw new Error(check.error || 'اعتبارسنجی سقف یا شماره گزارش دستورکار در لحظه ذخیره ناموفق بود.');
+      throw new Error(
+        check.error || 'اعتبارسنجی سقف، دلیل تغییر نرخ یا شماره گزارش دستورکار در لحظه ذخیره ناموفق بود.'
+      );
     }
   }
 }
 
 export async function saveProjectCostControlLedger(
-  ledger: ProjectCostControlLedger
+  ledger: ProjectCostControlLedger,
+  options?: SaveCostControlLedgerOptions
 ): Promise<ProjectCostControlLedger> {
   const projectId = ledger.projectId;
   if (!projectId) {
     throw new Error('شناسه پروژه برای ذخیره دفتر کنترل مصرف و هزینه الزامی است.');
   }
 
-  const prevTask = projectSaveQueues.get(projectId) ?? Promise.resolve();
-  const nextTask = prevTask
-    .catch(() => undefined)
-    .then(async () => {
-      const prepared: ProjectCostControlLedger = normalizeLedger(
-        {
-          ...ledger,
-          id: projectId,
-          projectId,
-          schemaVersion: COST_CONTROL_SCHEMA_VERSION,
-          updatedAt: new Date().toISOString(),
-        },
-        projectId
-      );
+  return enqueueProjectTask(projectId, async () => {
+    const expectedRev =
+      options?.expectedRevision !== undefined
+        ? readNormalizedRevision(options.expectedRevision)
+        : readNormalizedRevision(ledger.revision);
 
-      // Authoritative save-boundary validation (protects against UI bypass & stale concurrent snapshots)
-      const persisted = await loadProjectCostControlLedger(projectId);
-      validateSaveBoundaryExecutionReports(prepared, persisted);
+    const basePrepared: ProjectCostControlLedger = normalizeLedger(
+      {
+        ...ledger,
+        id: projectId,
+        projectId,
+        schemaVersion: COST_CONTROL_SCHEMA_VERSION,
+        updatedAt: new Date().toISOString(),
+      },
+      projectId
+    );
 
+    const db = await getCostControlDB();
+    if (db) {
+      // Single atomic IndexedDB readwrite transaction: read -> check revision -> validate -> put
+      const tx = db.transaction('ledgers', 'readwrite');
       try {
-        const db = await getCostControlDB();
-        if (db) {
-          await db.put('ledgers', prepared);
-          try {
-            const map = readFallbackMap();
-            map[projectId] = prepared;
-            writeFallbackMap(map);
-          } catch {
-            // non-fatal fallback mirror error
-          }
-          notifyCostControlUpdated(projectId);
-          return prepared;
+        const rawPersisted = await tx.store.get(projectId);
+        const fallbackRaw = !rawPersisted ? readFallbackMap()[projectId] : undefined;
+        const persisted = normalizeLedger(rawPersisted ?? fallbackRaw, projectId);
+        const actualRev = readNormalizedRevision(persisted.revision);
+
+        if (!options?.allowOverwrite && expectedRev !== actualRev) {
+          throw new CostControlConflictError(projectId, expectedRev, actualRev);
         }
-      } catch {
-        // Fall through to localStorage
+
+        validateSaveBoundaryExecutionReports(basePrepared, persisted);
+
+        const nextPrepared: ProjectCostControlLedger = {
+          ...basePrepared,
+          revision: actualRev + 1,
+        };
+        await tx.store.put(nextPrepared);
+        await tx.done;
+
+        try {
+          const map = readFallbackMap();
+          map[projectId] = nextPrepared;
+          writeFallbackMap(map);
+        } catch {
+          // non-fatal fallback mirror error
+        }
+        notifyCostControlUpdated(projectId);
+        return nextPrepared;
+      } catch (err) {
+        try {
+          tx.abort();
+        } catch {
+          // transaction may already be finished/aborted
+        }
+        await tx.done.catch(() => undefined);
+        throw err;
       }
-
-      const map = readFallbackMap();
-      map[projectId] = prepared;
-      writeFallbackMap(map);
-      notifyCostControlUpdated(projectId);
-      return prepared;
-    });
-
-  projectSaveQueues.set(projectId, nextTask);
-  try {
-    return await nextTask;
-  } finally {
-    if (projectSaveQueues.get(projectId) === nextTask) {
-      projectSaveQueues.delete(projectId);
     }
-  }
+
+    // Synchronous read -> check -> validate -> write on localStorage fallback
+    const map = readFallbackMap();
+    const persisted = normalizeLedger(map[projectId], projectId);
+    const actualRev = readNormalizedRevision(persisted.revision);
+    if (!options?.allowOverwrite && expectedRev !== actualRev) {
+      throw new CostControlConflictError(projectId, expectedRev, actualRev);
+    }
+    validateSaveBoundaryExecutionReports(basePrepared, persisted);
+
+    const nextPrepared: ProjectCostControlLedger = {
+      ...basePrepared,
+      revision: actualRev + 1,
+    };
+    map[projectId] = nextPrepared;
+    writeFallbackMap(map);
+    notifyCostControlUpdated(projectId);
+    return nextPrepared;
+  });
 }
 
 export async function deleteProjectCostControlLedger(projectId: string): Promise<void> {
   if (!projectId) return;
-  try {
-    const db = await getCostControlDB();
-    if (db) {
-      await db.delete('ledgers', projectId);
+  await enqueueProjectTask(projectId, async () => {
+    try {
+      const db = await getCostControlDB();
+      if (db) {
+        await db.delete('ledgers', projectId);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
-  try {
-    const map = readFallbackMap();
-    if (projectId in map) {
-      delete map[projectId];
-      writeFallbackMap(map);
+    try {
+      const map = readFallbackMap();
+      if (projectId in map) {
+        delete map[projectId];
+        writeFallbackMap(map);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
-  notifyCostControlUpdated(projectId);
+    notifyCostControlUpdated(projectId);
+  });
 }
 
 export async function exportAllCostControlLedgers(): Promise<ProjectCostControlLedger[]> {
@@ -391,21 +474,25 @@ export async function importAllCostControlLedgers(
 
   if (mode === 'replace') {
     const fallbackMap: Record<string, ProjectCostControlLedger> = {};
-    for (const ledger of validIncoming) {
-      fallbackMap[ledger.projectId] = ledger;
-    }
-    try {
-      const db = await getCostControlDB();
-      if (db) {
-        const tx = db.transaction('ledgers', 'readwrite');
-        await tx.store.clear();
-        for (const ledger of validIncoming) {
-          await tx.store.put(ledger);
-        }
-        await tx.done;
+    const preparedList = validIncoming.map((ledger) => {
+      const normalized = normalizeLedger(
+        {
+          ...ledger,
+          revision: Math.max(1, readNormalizedRevision(ledger.revision)),
+        },
+        ledger.projectId
+      );
+      fallbackMap[normalized.projectId] = normalized;
+      return normalized;
+    });
+    const db = await getCostControlDB();
+    if (db) {
+      const tx = db.transaction('ledgers', 'readwrite');
+      await tx.store.clear();
+      for (const ledger of preparedList) {
+        await tx.store.put(ledger);
       }
-    } catch {
-      // fallbackMap already populated above
+      await tx.done;
     }
     try {
       writeFallbackMap(fallbackMap);
@@ -413,100 +500,146 @@ export async function importAllCostControlLedgers(
       // non-fatal
     }
     notifyCostControlUpdated();
-    return validIncoming.length;
+    return preparedList.length;
   }
 
   let affected = 0;
   for (const inc of validIncoming) {
-    const existing = await loadProjectCostControlLedger(inc.projectId);
-    const itemMap = new Map(existing.items.map((i) => [i.id, i]));
-    for (const item of inc.items) {
-      const prev = itemMap.get(item.id);
-      if (!prev || (item.updatedAt || '') > (prev.updatedAt || '')) {
-        itemMap.set(item.id, item);
+    await enqueueProjectTask(inc.projectId, async () => {
+      const mergeWithExisting = (existing: ProjectCostControlLedger): ProjectCostControlLedger => {
+        const itemMap = new Map(existing.items.map((i) => [i.id, i]));
+        for (const item of inc.items) {
+          const prev = itemMap.get(item.id);
+          if (!prev || (item.updatedAt || '') > (prev.updatedAt || '')) {
+            itemMap.set(item.id, item);
+          }
+        }
+        const woMap = new Map(existing.workOrders.map((w) => [w.id, w]));
+        for (const wo of inc.workOrders) {
+          const prev = woMap.get(wo.id);
+          if (!prev || (wo.updatedAt || '') > (prev.updatedAt || '')) {
+            woMap.set(wo.id, wo);
+          }
+        }
+        const reportMap = new Map((existing.executionReports ?? []).map((r) => [r.id, r]));
+        for (const rep of inc.executionReports ?? []) {
+          const prev = reportMap.get(rep.id);
+          if (!prev || (rep.updatedAt || '') > (prev.updatedAt || '')) {
+            reportMap.set(rep.id, rep);
+          }
+        }
+        const dossierMap = new Map((existing.reviewDossiers ?? []).map((d) => [d.id, d]));
+        for (const dos of inc.reviewDossiers ?? []) {
+          const prev = dossierMap.get(dos.id);
+          if (!prev || (dos.updatedAt || '') > (prev.updatedAt || '')) {
+            dossierMap.set(dos.id, dos);
+          }
+        }
+        const stageMap = new Map((existing.stageControls ?? []).map((s) => [s.stageId, s]));
+        for (const sc of inc.stageControls ?? []) {
+          const prev = stageMap.get(sc.stageId);
+          if (!prev || (sc.updatedAt || '') > (prev.updatedAt || '')) {
+            stageMap.set(sc.stageId, sc);
+          }
+        }
+        const linkMap = new Map((existing.entityLinks ?? []).map((l) => [l.id, l]));
+        for (const lnk of inc.entityLinks ?? []) {
+          const prev = linkMap.get(lnk.id);
+          if (!prev || (lnk.updatedAt || '') > (prev.updatedAt || '')) {
+            linkMap.set(lnk.id, lnk);
+          }
+        }
+        const supMap = new Map((existing.supervisorApprovals ?? []).map((s) => [s.id, s]));
+        for (const sup of inc.supervisorApprovals ?? []) {
+          const prev = supMap.get(sup.id);
+          if (!prev || (sup.approvedAt || '') > (prev.approvedAt || '')) {
+            supMap.set(sup.id, sup);
+          }
+        }
+        const stmtMap = new Map((existing.projectStatements ?? []).map((s) => [s.id, s]));
+        for (const stmt of inc.projectStatements ?? []) {
+          const prev = stmtMap.get(stmt.id);
+          if (!prev || (stmt.updatedAt || '') > (prev.updatedAt || '')) {
+            stmtMap.set(stmt.id, stmt);
+          }
+        }
+        const expMap = new Map((existing.expenseDocuments ?? []).map((e) => [e.id, e]));
+        for (const exp of inc.expenseDocuments ?? []) {
+          const prev = expMap.get(exp.id);
+          if (!prev || (exp.updatedAt || '') > (prev.updatedAt || '')) {
+            expMap.set(exp.id, exp);
+          }
+        }
+        const mergedCategories = Array.from(
+          new Set(
+            [
+              ...(existing.customCostCategories ?? []),
+              ...(inc.customCostCategories ?? []),
+            ]
+              .map((c) => String(c ?? '').trim())
+              .filter(Boolean)
+          )
+        );
+        return normalizeLedger(
+          {
+            id: inc.projectId,
+            projectId: inc.projectId,
+            schemaVersion: COST_CONTROL_SCHEMA_VERSION,
+            items: Array.from(itemMap.values()),
+            workOrders: Array.from(woMap.values()),
+            executionReports: Array.from(reportMap.values()),
+            reviewDossiers: Array.from(dossierMap.values()),
+            stageControls: Array.from(stageMap.values()),
+            entityLinks: Array.from(linkMap.values()),
+            supervisorApprovals: Array.from(supMap.values()),
+            projectStatements: Array.from(stmtMap.values()),
+            expenseDocuments: Array.from(expMap.values()),
+            customCostCategories: mergedCategories.length > 0 ? mergedCategories : undefined,
+            revision: readNormalizedRevision(existing.revision) + 1,
+            updatedAt:
+              inc.updatedAt > existing.updatedAt ? inc.updatedAt : new Date().toISOString(),
+          },
+          inc.projectId
+        );
+      };
+
+      const db = await getCostControlDB();
+      if (db) {
+        const tx = db.transaction('ledgers', 'readwrite');
+        try {
+          const rawExisting = await tx.store.get(inc.projectId);
+          const fallbackRaw = !rawExisting ? readFallbackMap()[inc.projectId] : undefined;
+          const existing = normalizeLedger(rawExisting ?? fallbackRaw, inc.projectId);
+          const merged = mergeWithExisting(existing);
+          await tx.store.put(merged);
+          await tx.done;
+          try {
+            const map = readFallbackMap();
+            map[inc.projectId] = merged;
+            writeFallbackMap(map);
+          } catch {
+            // non-fatal
+          }
+          notifyCostControlUpdated(inc.projectId);
+        } catch (err) {
+          try {
+            tx.abort();
+          } catch {
+            // ignore
+          }
+          await tx.done.catch(() => undefined);
+          throw err;
+        }
+      } else {
+        const map = readFallbackMap();
+        const existing = normalizeLedger(map[inc.projectId], inc.projectId);
+        const merged = mergeWithExisting(existing);
+        map[inc.projectId] = merged;
+        writeFallbackMap(map);
+        notifyCostControlUpdated(inc.projectId);
       }
-    }
-    const woMap = new Map(existing.workOrders.map((w) => [w.id, w]));
-    for (const wo of inc.workOrders) {
-      const prev = woMap.get(wo.id);
-      if (!prev || (wo.updatedAt || '') > (prev.updatedAt || '')) {
-        woMap.set(wo.id, wo);
-      }
-    }
-    const reportMap = new Map((existing.executionReports ?? []).map((r) => [r.id, r]));
-    for (const rep of inc.executionReports ?? []) {
-      const prev = reportMap.get(rep.id);
-      if (!prev || (rep.updatedAt || '') > (prev.updatedAt || '')) {
-        reportMap.set(rep.id, rep);
-      }
-    }
-    const dossierMap = new Map((existing.reviewDossiers ?? []).map((d) => [d.id, d]));
-    for (const dos of inc.reviewDossiers ?? []) {
-      const prev = dossierMap.get(dos.id);
-      if (!prev || (dos.updatedAt || '') > (prev.updatedAt || '')) {
-        dossierMap.set(dos.id, dos);
-      }
-    }
-    const stageMap = new Map((existing.stageControls ?? []).map((s) => [s.stageId, s]));
-    for (const sc of inc.stageControls ?? []) {
-      const prev = stageMap.get(sc.stageId);
-      if (!prev || (sc.updatedAt || '') > (prev.updatedAt || '')) {
-        stageMap.set(sc.stageId, sc);
-      }
-    }
-    const linkMap = new Map((existing.entityLinks ?? []).map((l) => [l.id, l]));
-    for (const lnk of inc.entityLinks ?? []) {
-      const prev = linkMap.get(lnk.id);
-      if (!prev || (lnk.updatedAt || '') > (prev.updatedAt || '')) {
-        linkMap.set(lnk.id, lnk);
-      }
-    }
-    const supMap = new Map((existing.supervisorApprovals ?? []).map((s) => [s.id, s]));
-    for (const sup of inc.supervisorApprovals ?? []) {
-      const prev = supMap.get(sup.id);
-      if (!prev || (sup.approvedAt || '') > (prev.approvedAt || '')) {
-        supMap.set(sup.id, sup);
-      }
-    }
-    const stmtMap = new Map((existing.projectStatements ?? []).map((s) => [s.id, s]));
-    for (const stmt of inc.projectStatements ?? []) {
-      const prev = stmtMap.get(stmt.id);
-      if (!prev || (stmt.updatedAt || '') > (prev.updatedAt || '')) {
-        stmtMap.set(stmt.id, stmt);
-      }
-    }
-    const expMap = new Map((existing.expenseDocuments ?? []).map((e) => [e.id, e]));
-    for (const exp of inc.expenseDocuments ?? []) {
-      const prev = expMap.get(exp.id);
-      if (!prev || (exp.updatedAt || '') > (prev.updatedAt || '')) {
-        expMap.set(exp.id, exp);
-      }
-    }
-    const mergedCategories = Array.from(
-      new Set([
-        ...(existing.customCostCategories ?? []),
-        ...(inc.customCostCategories ?? []),
-      ].map((c) => String(c ?? '').trim()).filter(Boolean))
-    );
-    const merged: ProjectCostControlLedger = {
-      id: inc.projectId,
-      projectId: inc.projectId,
-      schemaVersion: COST_CONTROL_SCHEMA_VERSION,
-      items: Array.from(itemMap.values()),
-      workOrders: Array.from(woMap.values()),
-      executionReports: Array.from(reportMap.values()),
-      reviewDossiers: Array.from(dossierMap.values()),
-      stageControls: Array.from(stageMap.values()),
-      entityLinks: Array.from(linkMap.values()),
-      supervisorApprovals: Array.from(supMap.values()),
-      projectStatements: Array.from(stmtMap.values()),
-      expenseDocuments: Array.from(expMap.values()),
-      customCostCategories: mergedCategories.length > 0 ? mergedCategories : undefined,
-      updatedAt:
-        inc.updatedAt > existing.updatedAt ? inc.updatedAt : new Date().toISOString(),
-    };
-    await saveProjectCostControlLedger(merged);
-    affected++;
+      affected++;
+    });
   }
   return affected;
 }

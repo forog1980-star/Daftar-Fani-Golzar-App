@@ -232,20 +232,32 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
 
   const persistLedger = useCallback(
     async (next: ProjectCostControlLedger, notifyChild = true) => {
+      const baseRevision = ledger.revision ?? 0;
       const ok = await requestGlobalConfirm({
         kind: 'update',
         title: 'تأیید ثبت تغییرات کنترل پروژه',
         message: `آیا ذخیره این تغییرات در دفتر کنترل پروژه «${project.title}» را تأیید می‌کنید؟`,
       });
       if (!ok) return ledger;
-      const saved = await saveProjectCostControlLedger({
-        ...next,
-        id: project.id,
-        projectId: project.id,
-      });
-      setLedger(saved);
-      if (notifyChild) setChildRefreshKey((k) => k + 1);
-      return saved;
+      try {
+        const saved = await saveProjectCostControlLedger(
+          {
+            ...next,
+            id: project.id,
+            projectId: project.id,
+          },
+          { expectedRevision: baseRevision }
+        );
+        setLedger(saved);
+        if (notifyChild) setChildRefreshKey((k) => k + 1);
+        return saved;
+      } catch (err) {
+        setFeedback({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'خطا در ذخیره‌سازی دفتر کنترل پروژه.',
+        });
+        throw err;
+      }
     },
     [project.id, project.title, ledger]
   );

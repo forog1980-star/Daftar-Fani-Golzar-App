@@ -2,19 +2,26 @@ import assert from 'node:assert/strict';
 import 'fake-indexeddb/auto';
 import { Project, ProjectBudget } from '../src/types';
 import {
+  CostControlConflictError,
   DEFAULT_COST_EXPENSE_CATEGORIES,
+  buildExpenseFingerprint,
+  buildGeneratedProjectStatementExcelWorkbook,
+  buildGeneratedProjectStatementExportPayload,
   buildGeneratedStatementDraft,
   computeIntegratedProjectWorkflowSummary,
   computeProjectBudgetSummary,
   computeProjectExpenseTotals,
   computeTechnicalOfficeProjectMetrics,
   createEmptyCostControlLedger,
+  deleteProjectCostControlLedger,
   exportAllCostControlLedgers,
   getAvailableExecutionReportsForStatement,
   getProjectCostCategories,
   getUnifiedProjectExpenseDocs,
   importAllCostControlLedgers,
   loadProjectCostControlLedger,
+  normalizeDocNumberKey,
+  resetCostControlStorageHandle,
   saveProjectCostControlLedger,
   upsertExpenseDocument,
   validateExecutionStageEntry,
@@ -544,7 +551,7 @@ async function run() {
       updatedAt: '2026-05-01T08:00:00.000Z',
     },
   ];
-  await saveProjectCostControlLedger(boundaryLedger);
+  boundaryLedger = await saveProjectCostControlLedger(boundaryLedger);
 
   const bRep1 = {
     id: 'b-r1',
@@ -561,7 +568,7 @@ async function run() {
     createdAt: '2026-05-02T08:00:00.000Z',
     updatedAt: '2026-05-02T08:00:00.000Z',
   };
-  await saveProjectCostControlLedger({ ...boundaryLedger, executionReports: [bRep1] });
+  boundaryLedger = await saveProjectCostControlLedger({ ...boundaryLedger, executionReports: [bRep1] });
 
   // Bypass UI: attempt saving 151 (total 201 > 200) directly at storage layer -> MUST reject!
   await assert.rejects(
@@ -589,7 +596,7 @@ async function run() {
     /قبلاً/
   );
 
-  // Concurrent Promise.all: one valid (50+100=150) and one invalid overrun (50+151=201)
+  // Concurrent Promise.all with SAME revision: first valid succeeds, second (overrun OR stale rev) rejects!
   const concurrentResults = await Promise.allSettled([
     saveProjectCostControlLedger({
       ...boundaryLedger,
@@ -624,9 +631,9 @@ async function run() {
   });
   assert.ok(overMetrics.remainingBudgetRial < 0, 'Over-budget remaining MUST be negative');
   assert.equal(overMetrics.remainingBudgetRial, -16_000_000_000);
-  console.log('[11/12] Save-boundary ceiling/duplicate/concurrency guard + over-budget negative balance OK (-16B)');
+  console.log('[11/18] Save-boundary ceiling/duplicate/concurrency guard + over-budget negative balance OK (-16B)');
 
-  // [12/12] Stage reordering preserves all stage data, IDs, order reindexing & scheduleHistory
+  // [12/18] Stage reordering preserves all stage data, IDs, order reindexing & scheduleHistory
   const initialStages = [
     { id: 'st-1', key: 'k1', title: 'مرحله اول', order: 1, enabled: true, status: 'انجام‌شده' as const, notes: 'یادداشت مهم ۱' },
     { id: 'st-2', key: 'k2', title: 'مرحله دوم', order: 2, enabled: true, status: 'در حال انجام' as const, notes: 'یادداشت مهم ۲' },
@@ -651,9 +658,347 @@ async function run() {
   assert.equal(reindexed[2].id, 'st-2');
   assert.equal(reindexed[2].order, 3);
   assert.equal(nextHistory.length, 2, 'Prior scheduleHistory must be preserved alongside new reorder entry');
-  console.log('[12/12] Stage reordering preserves IDs, notes, enabled/status & scheduleHistory OK');
+  console.log('[12/18] Stage reordering preserves IDs, notes, enabled/status & scheduleHistory OK');
 
-  console.log('=== ALL 12 HATAF SHAHR & FINAL REVIEW CHECKS PASSED ===');
+  // [13/18] Same documentNumber + amount with DIFFERENT date MUST NOT be auto-dropped (both direct & sourceRefType)
+  const diffDateProj = createEmptyCostControlLedger('proj-diff-date');
+  diffDateProj.workOrders = [{ ...boundaryLedger.workOrders[0], id: 'wo-dd', projectId: 'proj-diff-date' }];
+  diffDateProj.executionReports = [
+    {
+      id: 'rep-dd-1',
+      projectId: 'proj-diff-date',
+      workOrderId: 'wo-dd',
+      reportNumber: 'ER-DD1',
+      reportDate: '2026-04-10',
+      quantity: 1,
+      unit: 'عدد',
+      unitCost: 1000,
+      computedAmount: 1000,
+      description: 'گزارش',
+      status: 'تأیید فنی',
+      expenseDocs: [
+        {
+          id: 'ed-dd-apr',
+          kind: 'فاکتور',
+          title: 'خرید سیمان فروشنده الف',
+          documentNumber: '1405-12',
+          documentDate: '2026-04-10',
+          amount: 50_000_000,
+          isFieldExecutionReport: false,
+          addedAt: '2026-04-10T08:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-04-10T08:00:00.000Z',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+    },
+  ];
+  diffDateProj.reviewDossiers = [
+    {
+      id: 'dos-dd-1',
+      caseNumber: 'RD-DD-1',
+      projectId: 'proj-diff-date',
+      projectTitle: 'تست تاریخ متفاوت',
+      workOrderId: 'wo-dd',
+      workOrderNumber: 'WO-DD',
+      contractorName: 'پیمانکار',
+      responsibleName: 'مسئول',
+      createdDate: '2026-05-18',
+      periodLabel: 'اردیبهشت',
+      description: '',
+      currentStage: 1,
+      status: 'در حال رسیدگی',
+      documents: [
+        {
+          id: 'dd-doc-may',
+          kind: 'فاکتور',
+          title: 'خرید ماسه فروشنده ب',
+          documentNumber: '1405-12',
+          documentDate: '2026-05-18',
+          amount: 50_000_000,
+          sourceRefType: 'execution-report',
+          sourceRefId: 'rep-dd-1', // Same docNum & amount, DIFFERENT date!
+          addedAt: '2026-05-18T08:00:00.000Z',
+        },
+      ],
+      linkedStageIds: [],
+      linkedItemIds: [],
+      linkedDocumentIds: [],
+      linkedStatementIds: [],
+      linkedExecutionReportIds: ['rep-dd-1'],
+      technical: {
+        reportedQuantity: 0, unit: 'عدد', reviewedQuantity: 0, acceptedQuantity: 0, rejectedQuantity: 0,
+        unitRate: 0, computedReportedAmount: 0, computedReviewedAmount: 0, computedAcceptedAmount: 0, technicalOpinion: '',
+      },
+      financial: {
+        expenseDocsAmount: 50_000_000, reportedWorkAmount: 0, reviewedWorkAmount: 0, submittedStatementAmount: 0,
+        approvedStatementAmount: 0, confirmedPaidAmount: 0, technicalOfficeApproval: 'ثبت‌نشده',
+        supervisorApproval: 'ثبت‌نشده', financeApproval: 'ثبت‌نشده', paymentOrderStatus: 'صادرنشده',
+      },
+      finalCheck: {
+        documentsComplete: false, quantitiesAndAmountsReconciled: false, discrepanciesResolved: false,
+        discrepancyNotes: '', finalTechnicalNote: '', financialReferralStatus: 'ارجاع‌نشده',
+      },
+      history: [],
+      revision: 1,
+      createdAt: '2026-05-18T08:00:00.000Z',
+      updatedAt: '2026-05-18T08:00:00.000Z',
+    },
+  ];
+  const diffDateTotals = computeProjectExpenseTotals(diffDateProj);
+  assert.equal(diffDateTotals.activeDocsCount, 2, 'Different-date doc with sourceRefType MUST NOT be silently dropped');
+  assert.equal(diffDateTotals.totalActualExpenseRial, 100_000_000);
+  const mayDoc = diffDateTotals.docs.find((d) => d.id === 'dd-doc-may');
+  assert.equal(mayDoc?.needsManualReview, true, 'Different-date ambiguous doc MUST be flagged for manual review');
+  assert.equal(mayDoc?.possibleDuplicateOfId, undefined, 'Different dates must NOT produce duplicate fingerprint match');
+  console.log('[13/18] Same number+amount with different date preserved & flagged (no auto-drop) OK');
+
+  // [14/18] Separator boundary preservation: 12-3 vs 1-23 MUST NOT collide
+  assert.equal(normalizeDocNumberKey('12-3'), '12-3');
+  assert.equal(normalizeDocNumberKey('1-23'), '1-23');
+  assert.notEqual(normalizeDocNumberKey('12-3'), normalizeDocNumberKey('1-23'));
+  assert.equal(normalizeDocNumberKey('INV 900'), normalizeDocNumberKey('inv_۹۰۰'));
+  const fpA = buildExpenseFingerprint({ documentNumber: '12-3', amount: 5_000_000, documentDate: '2026-05-01' });
+  const fpB = buildExpenseFingerprint({ documentNumber: '1-23', amount: 5_000_000, documentDate: '2026-05-01' });
+  assert.notEqual(fpA, fpB, 'Fingerprints for 12-3 and 1-23 MUST differ');
+  let sepLedger = createEmptyCostControlLedger('proj-sep-check');
+  sepLedger = upsertExpenseDocument(sepLedger, {
+    id: 'sep-1', title: 'سند اول', costCategory: 'مصالح', documentNumber: '12-3', documentDate: '2026-05-01', amount: 5_000_000,
+  }).ledger;
+  sepLedger = upsertExpenseDocument(sepLedger, {
+    id: 'sep-2', title: 'سند دوم', costCategory: 'مصالح', documentNumber: '1-23', documentDate: '2026-05-01', amount: 5_000_000,
+  }).ledger;
+  const sepTotals = computeProjectExpenseTotals(sepLedger);
+  assert.equal(sepTotals.potentialDuplicatesCount, 0, '12-3 and 1-23 MUST NOT be flagged as duplicates');
+  assert.equal(sepTotals.activeDocsCount, 2);
+  console.log('[14/18] Separator boundary check (12-3 vs 1-23) OK');
+
+  // [15/18] Undated docs: NEVER substitute today's date, no definite duplicate match
+  assert.equal(
+    buildExpenseFingerprint({ documentNumber: '555', amount: 1_000_000, documentDate: '' }),
+    null,
+    'Undated doc fingerprint MUST be null'
+  );
+  const undatedLedger = createEmptyCostControlLedger('proj-undated');
+  undatedLedger.expenseDocuments = [
+    {
+      id: 'und-1', projectId: 'proj-undated', title: 'فاکتور بدون تاریخ ۱', costCategory: 'مصالح',
+      documentNumber: '555', documentDate: '', amount: 1_000_000, status: 'فعال',
+      createdAt: '2026-05-01T08:00:00Z', updatedAt: '2026-05-01T08:00:00Z',
+    },
+    {
+      id: 'und-2', projectId: 'proj-undated', title: 'فاکتور بدون تاریخ ۲', costCategory: 'مصالح',
+      documentNumber: '555', documentDate: '', amount: 1_000_000, status: 'فعال',
+      createdAt: '2026-05-02T08:00:00Z', updatedAt: '2026-05-02T08:00:00Z',
+    },
+  ];
+  const undatedTotals = computeProjectExpenseTotals(undatedLedger);
+  assert.equal(undatedTotals.potentialDuplicatesCount, 0, 'Undated docs MUST NOT produce definite duplicate match');
+  assert.equal(undatedTotals.docs[0].documentDate, '', 'Missing date MUST stay empty (not todayIsoDate)');
+  assert.equal(undatedTotals.activeDocsCount, 2);
+  console.log('[15/18] Undated documents preserved without todayIsoDate substitution OK');
+
+  // [16/18] Atomic numeric revision Lost Update prevention, legacy rev=0, two-handle conflict, delete/merge/replace/restore
+  const revProjId = 'proj-atomic-rev';
+  // Legacy record on disk with NO revision field -> loads as revision 0, saves as revision 1
+  const legacyNoRev = createEmptyCostControlLedger(revProjId);
+  delete (legacyNoRev as { revision?: number }).revision;
+  const revSaved1 = await saveProjectCostControlLedger(legacyNoRev);
+  assert.equal(revSaved1.revision, 1, 'First save from legacy rev=0 MUST become revision 1');
+
+  // Two stale snapshots read at revision 1
+  const snapA = upsertExpenseDocument(revSaved1, {
+    id: 'rev-exp-a', title: 'سند الف', costCategory: 'مصالح', documentDate: '2026-05-01', amount: 1_000_000,
+  }).ledger;
+  const snapB = upsertExpenseDocument(revSaved1, {
+    id: 'rev-exp-b', title: 'سند ب', costCategory: 'حمل‌ونقل', documentDate: '2026-05-02', amount: 2_000_000,
+  }).ledger;
+
+  // Concurrent save: A succeeds (rev 2), B MUST fail with CostControlConflictError (no Lost Update!)
+  const revRace = await Promise.allSettled([
+    saveProjectCostControlLedger(snapA, { expectedRevision: 1 }),
+    saveProjectCostControlLedger(snapB, { expectedRevision: 1 }),
+  ]);
+  assert.equal(revRace[0].status, 'fulfilled');
+  assert.equal(revRace[1].status, 'rejected');
+  assert.ok(
+    revRace[1].status === 'rejected' && revRace[1].reason instanceof CostControlConflictError,
+    'Stale concurrent save MUST throw CostControlConflictError'
+  );
+  const afterRace = await loadProjectCostControlLedger(revProjId);
+  assert.equal(afterRace.revision, 2);
+  assert.equal(afterRace.expenseDocuments?.length, 1);
+  assert.equal(afterRace.expenseDocuments?.[0].id, 'rev-exp-a', 'Snapshot A change MUST remain intact');
+
+  // Simulate separate tab / handle reset with stale revision 1 -> MUST reject
+  resetCostControlStorageHandle();
+  await assert.rejects(
+    () => saveProjectCostControlLedger(snapB, { expectedRevision: 1 }),
+    (err: unknown) => err instanceof CostControlConflictError && err.actualRevision === 2
+  );
+
+  // Merge import preserves both rev-exp-a and incoming rev-exp-b atomically and increments revision
+  const mergePayload = { ...revSaved1, expenseDocuments: snapB.expenseDocuments, updatedAt: '2026-06-01T00:00:00.000Z' };
+  await importAllCostControlLedgers([mergePayload], 'merge');
+  const afterMerge = await loadProjectCostControlLedger(revProjId);
+  assert.equal(afterMerge.revision, 3);
+  assert.equal(afterMerge.expenseDocuments?.length, 2, 'Merge MUST combine both docs cleanly');
+
+  // Delete single doc from latest revision works without conflict
+  const afterDocDel = await saveProjectCostControlLedger(
+    voidOrDeleteExpenseDocument(afterMerge, 'rev-exp-b', { mode: 'delete' }),
+    { expectedRevision: afterMerge.revision }
+  );
+  assert.equal(afterDocDel.revision, 4);
+  assert.equal(afterDocDel.expenseDocuments?.length, 1);
+
+  // Export -> Replace/Restore -> Delete whole ledger roundtrip
+  const backupSnapshot = await exportAllCostControlLedgers();
+  await deleteProjectCostControlLedger(revProjId);
+  const afterDeleteProj = await loadProjectCostControlLedger(revProjId);
+  assert.equal(afterDeleteProj.expenseDocuments?.length ?? 0, 0);
+  await importAllCostControlLedgers(backupSnapshot, 'replace');
+  const afterRestoreProj = await loadProjectCostControlLedger(revProjId);
+  assert.equal(afterRestoreProj.expenseDocuments?.length, 1);
+  assert.equal(afterRestoreProj.expenseDocuments?.[0].id, 'rev-exp-a');
+  assert.ok((afterRestoreProj.revision ?? 0) >= 1, 'Restored ledger MUST carry valid revision >= 1');
+  console.log('[16/18] Atomic revision Lost Update guard, legacy rev=0, handle-reset conflict, merge/delete/replace/restore OK');
+
+  // [17/18] Rate variance guard at save boundary: same rate allowed, changed rate WITHOUT reason rejected, WITH reason allowed
+  let rvLedger = await loadProjectCostControlLedger(boundaryProjId);
+  const origRep = rvLedger.executionReports![0];
+  // Same rate, empty reason -> ALLOWED
+  rvLedger = await saveProjectCostControlLedger({
+    ...rvLedger,
+    executionReports: rvLedger.executionReports!.map((r) =>
+      r.id === origRep.id ? { ...r, quantity: 60, computedAmount: 60 * r.unitCost, rateVarianceReason: undefined } : r
+    ),
+  });
+  assert.equal(rvLedger.executionReports!.find((r) => r.id === origRep.id)?.quantity, 60);
+  // Changed rate, empty reason -> MUST BE REJECTED!
+  await assert.rejects(
+    () =>
+      saveProjectCostControlLedger({
+        ...rvLedger,
+        executionReports: rvLedger.executionReports!.map((r) =>
+          r.id === origRep.id
+            ? { ...r, unitCost: origRep.unitCost + 250_000, computedAmount: 60 * (origRep.unitCost + 250_000), rateVarianceReason: '' }
+            : r
+        ),
+      }),
+    /دلیل اختلاف نرخ/
+  );
+  // Changed rate WITH real reason -> ALLOWED
+  rvLedger = await saveProjectCostControlLedger({
+    ...rvLedger,
+    executionReports: rvLedger.executionReports!.map((r) =>
+      r.id === origRep.id
+        ? {
+            ...r,
+            unitCost: origRep.unitCost + 250_000,
+            computedAmount: 60 * (origRep.unitCost + 250_000),
+            rateVarianceReason: 'تعدیل مصوب نرخ حمل در صورت‌جلسه',
+          }
+        : r
+    ),
+  });
+  assert.equal(
+    rvLedger.executionReports!.find((r) => r.id === origRep.id)?.unitCost,
+    origRep.unitCost + 250_000
+  );
+  console.log('[17/18] Save-boundary rate variance guard OK (same rate ok, changed without reason rejected, with reason ok)');
+
+  // [18/18] Statement & export integrity: zero double-count across canonical + executionReport, manual review warnings preserved
+  let stmtIntLedger = createEmptyCostControlLedger(PROJECT_ID);
+  stmtIntLedger.items = ledger.items;
+  stmtIntLedger.workOrders = ledger.workOrders;
+  stmtIntLedger.executionReports = [
+    {
+      id: 'st-int-rep-1',
+      projectId: PROJECT_ID,
+      workOrderId: WO_ID,
+      reportNumber: 'ST-INT-01',
+      reportDate: '2026-05-10',
+      quantity: 20,
+      unit: 'جلد',
+      unitCost: 150_000_000,
+      computedAmount: 3_000_000_000,
+      description: 'اجرای تست یکپارچگی صورت‌وضعیت',
+      status: 'تأیید فنی',
+      expenseDocs: [
+        {
+          id: 'shared-exp-id',
+          kind: 'فاکتور',
+          title: 'فاکتور مشترک با دفتر هزینه',
+          documentNumber: 'SH-100',
+          documentDate: '2026-05-10',
+          amount: 4_000_000_000,
+          isFieldExecutionReport: false,
+          addedAt: '2026-05-10T08:00:00Z',
+        },
+        {
+          id: 'dup-exp-different-id',
+          kind: 'فاکتور',
+          title: 'فاکتور مشکوک تکراری',
+          documentNumber: 'SH-100',
+          documentDate: '2026-05-10',
+          amount: 4_000_000_000,
+          isFieldExecutionReport: false,
+          addedAt: '2026-05-10T09:00:00Z',
+        },
+      ],
+      createdAt: '2026-05-10T08:00:00Z',
+      updatedAt: '2026-05-10T08:00:00Z',
+    },
+  ];
+  stmtIntLedger = upsertExpenseDocument(stmtIntLedger, {
+    id: 'shared-exp-id', // SAME id as nested rep.expenseDocs -> MUST count ONCE!
+    title: 'فاکتور مشترک با دفتر هزینه',
+    costCategory: 'مصالح',
+    documentNumber: 'SH-100',
+    documentDate: '2026-05-10',
+    amount: 4_000_000_000,
+    workOrderId: WO_ID,
+    sourceReportId: 'st-int-rep-1',
+  }).ledger;
+  const intExpTotals = computeProjectExpenseTotals(stmtIntLedger);
+  assert.equal(intExpTotals.activeDocsCount, 2, 'Shared ID counted once; ambiguous different-ID doc kept');
+  assert.equal(intExpTotals.totalActualExpenseRial, 8_000_000_000);
+  assert.equal(intExpTotals.manualReviewDocsCount, 1);
+  assert.equal(intExpTotals.potentialDuplicatesCount, 1);
+  const intMetrics = computeTechnicalOfficeProjectMetrics({ project, budget, ledger: stmtIntLedger });
+  assert.equal(intMetrics.expenseDocsTotalRial, intExpTotals.totalActualExpenseRial, 'Metrics must match canonical source');
+  assert.equal(intMetrics.remainingBudgetRial, budget.approvedCredit - intExpTotals.totalActualExpenseRial);
+  assert.equal(intMetrics.manualReviewDocsCount, 1);
+
+  const intDraft = buildGeneratedStatementDraft({
+    project,
+    budget,
+    ledger: stmtIntLedger,
+    includedReportIds: ['st-int-rep-1'],
+  });
+  assert.equal(intDraft.ok, true);
+  assert.equal(intDraft.statement!.expenseDocsTotalRial, 8_000_000_000, 'Statement must NOT double-count shared ID or drop flagged doc');
+  assert.equal(intDraft.statement!.manualReviewDocsCount, 1);
+  assert.equal(intDraft.statement!.potentialDuplicatesCount, 1);
+
+  const wordPayload = buildGeneratedProjectStatementExportPayload({
+    statement: intDraft.statement!,
+    letterhead: {
+      organizationName: 'دفتر فنی گلزار',
+      departmentName: 'واحد کنترل پروژه',
+      showDateAndNumber: true,
+      showSignaturesFooter: true,
+    },
+  });
+  assert.ok(wordPayload.notes?.includes('هشدار بررسی دستی'), 'Word/PDF export notes must carry manual review warning');
+  const xlsxWb = buildGeneratedProjectStatementExcelWorkbook(intDraft.statement!);
+  const sumSheetText = JSON.stringify(xlsxWb.Sheets[xlsxWb.SheetNames[0]]);
+  const auditSheetText = JSON.stringify(xlsxWb.Sheets[xlsxWb.SheetNames[3]]);
+  assert.ok(sumSheetText.includes('اسناد هزینه نیازمند بررسی دستی'), 'Excel summary must include manual review count');
+  assert.ok(auditSheetText.includes('هشدار بررسی دستی اسناد هزینه'), 'Excel audit sheet must include manual review warning');
+  console.log('[18/18] Statement & export integrity + zero double-count + warning propagation OK');
+
+  console.log('=== ALL 18 HATAF SHAHR & FINAL HARDENING CHECKS PASSED ===');
 }
 
 run().catch((err) => {

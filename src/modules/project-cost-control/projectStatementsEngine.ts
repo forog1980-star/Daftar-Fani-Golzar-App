@@ -187,6 +187,8 @@ export function computeTechnicalOfficeProjectMetrics(params: {
     pendingWorkRial,
     expenseDocsTotalRial,
     expenseDocsCount: unifiedExpenses.activeDocsCount,
+    manualReviewDocsCount: unifiedExpenses.manualReviewDocsCount,
+    potentialDuplicatesCount: unifiedExpenses.potentialDuplicatesCount,
     remainingBudgetRial: approvedBudgetRial - expenseDocsTotalRial,
     remainingBudgetAfterApprovedWorkRial: approvedBudgetRial - actualApprovedWorkRial,
     generatedStatementsCount: statements.length,
@@ -425,23 +427,6 @@ export function buildGeneratedStatementDraft(params: {
         stageReportNumber: rep.reportNumber,
       });
 
-      for (const ed of rep.expenseDocs ?? []) {
-        if (!ed || !ed.id || seenExpenseDocIds.has(ed.id)) continue;
-        seenExpenseDocIds.add(ed.id);
-        const edAmt = Math.max(0, safeNum(ed.amount));
-        expenseDocsTotalRial += edAmt;
-        documentRefs.push({
-          id: `doc_exp_${ed.id}`,
-          kind: 'سند هزینه',
-          title: `${ed.kind}: ${ed.title}`,
-          documentNumber: ed.documentNumber || 'ثبت‌نشده',
-          documentDate: ed.documentDate || rep.reportDate,
-          amountRial: edAmt,
-          workOrderNumber: woNumber,
-          stageReportNumber: rep.reportNumber,
-        });
-      }
-
       for (const attId of rep.linkedAttachmentIds ?? []) {
         if (!attId || seenAttachmentIds.has(attId)) continue;
         seenAttachmentIds.add(attId);
@@ -456,6 +441,48 @@ export function buildGeneratedStatementDraft(params: {
         });
       }
     }
+  }
+
+  // Reconcile statement expense docs strictly from the canonical unified expense ledger
+  // (merges canonical expenseDocuments, legacy executionReports.expenseDocs, and reviewDossiers.documents
+  // with zero double-counting by ID and zero silent drop of ambiguous/manual-review docs).
+  const unifiedForStmt = computeProjectExpenseTotals(ledger);
+  const woIdScopeSet = new Set(woIdsInScope);
+  const reportNumberById = new Map(
+    (ledger.executionReports ?? [])
+      .filter((r) => r && r.projectId === project.id)
+      .map((r) => [r.id, r.reportNumber])
+  );
+  for (const expDoc of unifiedForStmt.docs) {
+    if (expDoc.status !== 'فعال') continue;
+    if (seenExpenseDocIds.has(expDoc.id)) continue;
+    const belongsToSelectedReport = Boolean(
+      expDoc.sourceReportId && selectedIdSet.has(expDoc.sourceReportId)
+    );
+    const belongsToScopeWorkOrderWithoutOtherReport = Boolean(
+      expDoc.workOrderId &&
+        woIdScopeSet.has(expDoc.workOrderId) &&
+        (!expDoc.sourceReportId || selectedIdSet.has(expDoc.sourceReportId))
+    );
+    if (!belongsToSelectedReport && !belongsToScopeWorkOrderWithoutOtherReport) continue;
+    seenExpenseDocIds.add(expDoc.id);
+    const edAmt = Math.max(0, safeNum(expDoc.amount));
+    expenseDocsTotalRial += edAmt;
+    const woRef = expDoc.workOrderId ? woMap.get(expDoc.workOrderId) : undefined;
+    const woNum = woRef ? woRef.letterNumber || woRef.internalNumber || woRef.id : undefined;
+    const stageNum = expDoc.sourceReportId ? reportNumberById.get(expDoc.sourceReportId) : undefined;
+    documentRefs.push({
+      id: `doc_exp_${expDoc.id}`,
+      kind: 'سند هزینه',
+      title: expDoc.needsManualReview
+        ? `${expDoc.title} [نیازمند بررسی دستی]`
+        : expDoc.title,
+      documentNumber: expDoc.documentNumber || 'ثبت‌نشده',
+      documentDate: expDoc.documentDate || undefined,
+      amountRial: edAmt,
+      workOrderNumber: woNum,
+      stageReportNumber: stageNum,
+    });
   }
 
   collectedDates.sort();
@@ -544,6 +571,8 @@ export function buildGeneratedStatementDraft(params: {
     cumulativeAmountRial,
     remainingBudgetRial: metrics.remainingBudgetRial,
     expenseDocsTotalRial,
+    manualReviewDocsCount: unifiedForStmt.manualReviewDocsCount,
+    potentialDuplicatesCount: unifiedForStmt.potentialDuplicatesCount,
     missingFields,
     history: [
       {

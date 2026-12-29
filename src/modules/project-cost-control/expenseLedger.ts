@@ -1,4 +1,4 @@
-import { generateId, todayIsoDate } from '../../utils/format';
+import { generateId } from '../../utils/format';
 import {
   DEFAULT_COST_EXPENSE_CATEGORIES,
   ProjectCostControlLedger,
@@ -84,12 +84,13 @@ function normalizeCategory(raw?: string): string {
   return trimmed || FALLBACK_CATEGORY;
 }
 
-function normalizeDocNumberKey(raw?: string): string {
+export function normalizeDocNumberKey(raw?: string): string {
   return String(raw ?? '')
     .trim()
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[\s\-_/]+/g, '')
+    .replace(/[\s\-_/]+/g, '-')
+    .replace(/^-+|-+$/g, '')
     .toLowerCase();
 }
 
@@ -102,7 +103,11 @@ function normalizeTitleKey(raw?: string): string {
     .toLowerCase();
 }
 
-function buildExpenseFingerprint(doc: {
+function normalizeDateKey(raw?: string): string {
+  return String(raw ?? '').trim();
+}
+
+export function buildExpenseFingerprint(doc: {
   documentNumber?: string;
   title?: string;
   amount: number;
@@ -111,13 +116,15 @@ function buildExpenseFingerprint(doc: {
 }): string | null {
   const amt = Math.round(Math.max(0, safeNum(doc.amount)));
   if (amt <= 0) return null;
-  const dateKey = String(doc.documentDate ?? '').trim();
+  // Never substitute todayIsoDate() for a missing date or emit a definite duplicate key for undated docs.
+  const dateKey = normalizeDateKey(doc.documentDate);
+  if (!dateKey) return null;
   const numKey = normalizeDocNumberKey(doc.documentNumber);
   if (numKey) {
     return `docnum:${numKey}|${amt}|${dateKey}`;
   }
   const titleKey = normalizeTitleKey(doc.title);
-  if (!titleKey || !dateKey) return null;
+  if (!titleKey) return null;
   return `title:${titleKey}|${amt}|${dateKey}|${doc.workOrderId || ''}`;
 }
 
@@ -187,7 +194,7 @@ export function getUnifiedProjectExpenseDocs(
       title: doc.title || 'سند هزینه',
       costCategory: normalizeCategory(doc.costCategory),
       documentNumber: doc.documentNumber,
-      documentDate: doc.documentDate || todayIsoDate(),
+      documentDate: normalizeDateKey(doc.documentDate),
       amount: Math.max(0, safeNum(doc.amount)),
       description: doc.description,
       workOrderId: doc.workOrderId || undefined,
@@ -221,7 +228,7 @@ export function getUnifiedProjectExpenseDocs(
         title: ed.title || ed.kind || 'سند هزینه گزارش اجرا',
         costCategory: normalizeCategory(ed.costCategory),
         documentNumber: ed.documentNumber,
-        documentDate: ed.documentDate || rep.reportDate || todayIsoDate(),
+        documentDate: normalizeDateKey(ed.documentDate || rep.reportDate),
         amount: Math.max(0, safeNum(ed.amount)),
         description: ed.description,
         workOrderId: rep.workOrderId,
@@ -252,27 +259,50 @@ export function getUnifiedProjectExpenseDocs(
       if (!dd || !dd.id || seenIds.has(dd.id)) continue;
       if (dd.kind !== 'فاکتور' && dd.kind !== 'سند هزینه') continue;
       const amount = Math.max(0, safeNum(dd.amount));
+      const ddDate = normalizeDateKey(dd.documentDate);
       let needsManualReview = false;
       let manualReviewReason: string | undefined;
 
-      // Never blindly skip on sourceRefType === 'execution-report'!
-      // Only skip if the referenced execution report actually exists AND holds the same expense doc.
+      // Never blindly skip on sourceRefType === 'execution-report' OR solely on documentNumber + amount!
+      // Skip only when exact ID matches OR when number + amount + date + workOrder all match cleanly.
       if (dd.sourceRefType === 'execution-report' && dd.sourceRefId) {
         const refRep = execReportById.get(dd.sourceRefId);
         if (refRep) {
           const ddNum = normalizeDocNumberKey(dd.documentNumber);
-          const matchingNested = (refRep.expenseDocs ?? []).find((ed) => {
+          const sameWorkOrder =
+            !dos.workOrderId || !refRep.workOrderId || dos.workOrderId === refRep.workOrderId;
+          const exactIdMatch = (refRep.expenseDocs ?? []).find((ed) => ed && ed.id === dd.id);
+          if (exactIdMatch) {
+            continue;
+          }
+          const numAmtMatches = (refRep.expenseDocs ?? []).filter((ed) => {
             if (!ed || !ed.id) return false;
-            if (ed.id === dd.id) return true;
             const sameAmt = Math.round(Math.max(0, safeNum(ed.amount))) === Math.round(amount);
             const edNum = normalizeDocNumberKey(ed.documentNumber);
             return sameAmt && Boolean(ddNum) && ddNum === edNum;
           });
-          if (matchingNested) {
-            continue;
+          if (numAmtMatches.length > 0) {
+            const strongMatch = numAmtMatches.find((ed) => {
+              const edDate = normalizeDateKey(ed.documentDate || refRep.reportDate);
+              return sameWorkOrder && Boolean(ddDate) && Boolean(edDate) && ddDate === edDate;
+            });
+            if (strongMatch) {
+              continue;
+            }
+            const firstCand = numAmtMatches[0];
+            const firstCandDate = normalizeDateKey(firstCand.documentDate || refRep.reportDate);
+            needsManualReview = true;
+            if (!sameWorkOrder) {
+              manualReviewReason = `ارجاع به گزارش اجرا (${refRep.reportNumber || refRep.id}) دارد اما دستورکار سند با گزارش اجرا متفاوت است — حذف خودکار انجام نشد و نیازمند بررسی دستی است`;
+            } else if (!ddDate || !firstCandDate) {
+              manualReviewReason = `شماره و مبلغ با سند هزینه گزارش اجرا (${refRep.reportNumber || refRep.id}) یکسان است اما تاریخ یکی از اسناد ناقص است — تطبیق قطعی انجام نشد و نیازمند بررسی دستی است`;
+            } else {
+              manualReviewReason = `شماره و مبلغ با سند هزینه گزارش اجرا (${refRep.reportNumber || refRep.id}) یکسان است اما تاریخ‌ها متفاوت است (${ddDate} ≠ ${firstCandDate}) — حذف خودکار انجام نشد و نیازمند بررسی دستی است`;
+            }
+          } else {
+            needsManualReview = true;
+            manualReviewReason = `ارجاع به گزارش اجرا (${refRep.reportNumber || refRep.id}) دارد اما سند هزینه متناظری در آن گزارش یافت نشد — نیازمند بررسی دستی`;
           }
-          needsManualReview = true;
-          manualReviewReason = `ارجاع به گزارش اجرا (${refRep.reportNumber || refRep.id}) دارد اما سند هزینه متناظری در آن گزارش یافت نشد — نیازمند بررسی دستی`;
         } else {
           needsManualReview = true;
           manualReviewReason = `ارجاع به گزارش اجرا (${dd.sourceRefId}) در سوابق پروژه یافت نشد — حذف خودکار انجام نشد و نیازمند بررسی دستی است`;
@@ -291,7 +321,7 @@ export function getUnifiedProjectExpenseDocs(
         title: dd.title || dd.kind || 'فاکتور پرونده رسیدگی',
         costCategory: normalizeCategory(dd.costCategory),
         documentNumber: dd.documentNumber,
-        documentDate: dd.documentDate || todayIsoDate(),
+        documentDate: ddDate,
         amount,
         description: dd.description,
         workOrderId: dos.workOrderId || undefined,

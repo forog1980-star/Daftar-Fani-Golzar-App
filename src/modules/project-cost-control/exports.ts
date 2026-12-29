@@ -1680,6 +1680,14 @@ export function buildGeneratedProjectStatementExportPayload(options: {
     { label: 'اسناد هزینه و مدارک پیوست دوره', value: `${toPersianDigits(statement.documentRefs.length)} مدرک · جمع اسناد هزینه: ${formatRialFaSigned(statement.expenseDocsTotalRial)}` },
   ];
 
+  const manualReviewWarningText =
+    (statement.manualReviewDocsCount ?? 0) > 0
+      ? `هشدار بررسی دستی: ${toPersianDigits(statement.manualReviewDocsCount ?? 0)} سند هزینه پروژه نیازمند بررسی دستی است${(statement.potentialDuplicatesCount ?? 0) > 0 ? ` (${toPersianDigits(statement.potentialDuplicatesCount ?? 0)} مورد احتمال تکراری بودن با شناسه متفاوت)` : ''}. هیچ سندی خودکار حذف یا از جمع هزینه‌ها خارج نشده است.`
+      : '';
+  if (manualReviewWarningText) {
+    summaryRows.push({ label: 'وضعیت بررسی دستی اسناد هزینه', value: manualReviewWarningText });
+  }
+
   if (statement.issuanceMetadata) {
     summaryRows.push({
       label: 'مشخصات صدور رسمی',
@@ -1789,7 +1797,7 @@ export function buildGeneratedProjectStatementExportPayload(options: {
     summaryRows,
     headers,
     rows,
-    notes: `${docRefsSummary} | توجه: صدور یا ارسال صورت‌وضعیت تجمیع رسمی اطلاعات دفتر فنی است و مجدداً هزینه یا کارکرد پروژه را افزایش نمی‌دهد.`,
+    notes: `${docRefsSummary}${manualReviewWarningText ? ` | ${manualReviewWarningText}` : ''} | توجه: صدور یا ارسال صورت‌وضعیت تجمیع رسمی اطلاعات دفتر فنی است و مجدداً هزینه یا کارکرد پروژه را افزایش نمی‌دهد.`,
     signatures,
   };
 }
@@ -1825,6 +1833,8 @@ export function buildGeneratedProjectStatementExcelWorkbook(
     ['جمع اسناد هزینه این دوره (ریال)', statement.expenseDocsTotalRial],
     ['تعداد مراحل تأیید فنی مشمول', statement.includedReportIds.length],
     ['تعداد مراحل غیرتأییدشده کنارگذاشته‌شده', statement.unapprovedReportsExcludedCount],
+    ['اسناد هزینه نیازمند بررسی دستی', statement.manualReviewDocsCount ?? 0],
+    ['موارد احتمال تکراری بودن با شناسه متفاوت', statement.potentialDuplicatesCount ?? 0],
   ];
   const wsSum = XLSX.utils.aoa_to_sheet(sumAoa);
   wsSum['!views'] = [{ rightToLeft: true }];
@@ -1934,6 +1944,16 @@ export function buildGeneratedProjectStatementExcelWorkbook(
     ['نواقص اطلاعاتی و سابقه تغییرات صورت‌وضعیت'],
     ['نوع ردیف', 'زمان / فیلد', 'اقدام‌کننده / برچسب', 'جزئیات'],
     ...statement.missingFields.map((m) => ['کمبود اطلاعات پرونده', m.label, 'ثبت‌نشده', m.message]),
+    ...((statement.manualReviewDocsCount ?? 0) > 0
+      ? [
+          [
+            'هشدار بررسی دستی اسناد هزینه',
+            'اسناد هزینه',
+            `${statement.manualReviewDocsCount ?? 0} مورد`,
+            `${statement.potentialDuplicatesCount ?? 0} مورد احتمال تکراری بودن با شناسه متفاوت دارد؛ هیچ سندی به‌صورت خودکار حذف یا از جمع هزینه‌ها خارج نشده است.`,
+          ],
+        ]
+      : []),
     ...statement.history.map((h) => [
       'رویداد تاریخچه',
       h.timestamp ? formatJalaliDate(h.timestamp.slice(0, 10)) : '—',

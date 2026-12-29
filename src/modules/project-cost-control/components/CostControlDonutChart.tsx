@@ -16,6 +16,10 @@ interface CostControlDonutChartProps {
   formulaNote?: string;
   breakdownTitle?: string;
   breakdownContent?: React.ReactNode;
+  consumedLabel?: string;
+  remainingLabel?: string;
+  centerLabel?: string;
+  warningBadgeText?: string;
 }
 
 export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
@@ -31,6 +35,10 @@ export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
   formulaNote,
   breakdownTitle = 'مشاهده جزئیات و مأخذ محاسبه',
   breakdownContent,
+  consumedLabel = 'مصرف‌شده',
+  remainingLabel = 'باقی‌مانده',
+  centerLabel,
+  warningBadgeText,
 }) => {
   const [expanded, setExpanded] = useState(false);
 
@@ -44,8 +52,8 @@ export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
 
   const chartData = hasBaseline
     ? [
-        { name: 'مصرف‌شده', value: Math.max(0, consumed), color: consumedColor },
-        { name: 'باقی‌مانده', value: Math.max(0, remaining), color: remainingColor },
+        { name: consumedLabel, value: Math.max(0, consumed), color: consumedColor },
+        { name: remainingLabel, value: Math.max(0, remaining), color: remainingColor },
       ].filter((d) => d.value > 0)
     : [];
 
@@ -58,12 +66,20 @@ export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
       <div className="space-y-0.5">
         <div className="flex items-start justify-between gap-2">
           <h4 className="text-xs font-bold text-[#1D3250]">{title}</h4>
-          {isOverrun && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-[#DFB8B8] bg-[#FBF1F1] px-1.5 py-0.5 text-[10px] font-semibold text-[#9E3B3B] shrink-0">
-              <AlertTriangle className="h-3 w-3" />
-              عبور از ۱۰۰٪
-            </span>
-          )}
+          <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+            {warningBadgeText && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#E6D3A7] bg-[#FDF8EC] px-1.5 py-0.5 text-[10px] font-semibold text-[#7A520D]">
+                <AlertTriangle className="h-3 w-3" />
+                {warningBadgeText}
+              </span>
+            )}
+            {isOverrun && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#DFB8B8] bg-[#FBF1F1] px-1.5 py-0.5 text-[10px] font-semibold text-[#9E3B3B]">
+                <AlertTriangle className="h-3 w-3" />
+                عبور از ۱۰۰٪
+              </span>
+            )}
+          </div>
         </div>
         {subtitle && <p className="text-[11px] text-[#788290]">{subtitle}</p>}
       </div>
@@ -111,7 +127,7 @@ export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
 
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-4">
             <span className="text-[10.5px] text-[#5B6573]">
-              {unit === 'rial' ? 'درصد مصرف مالی' : 'درصد مصرف تعدادی'}
+              {centerLabel ?? (unit === 'rial' ? 'درصد مصرف مالی' : 'درصد مصرف تعدادی')}
             </span>
             <span
               className={`mt-0.5 tabular-nums font-bold ${
@@ -132,7 +148,7 @@ export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
                 className="h-2.5 w-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: consumedColor }}
               />
-              <span>مصرف‌شده</span>
+              <span>{consumedLabel}</span>
             </div>
             <div className="font-bold text-[#1D3250]">{formatVal(consumed)}</div>
             <div className="text-[10.5px] text-[#788290]">{formatPercentFa(consumedPercent)}</div>
@@ -144,7 +160,7 @@ export const CostControlDonutChart: React.FC<CostControlDonutChartProps> = ({
                 className="h-2.5 w-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: remainingColor }}
               />
-              <span>باقی‌مانده</span>
+              <span>{remainingLabel}</span>
             </div>
             <div className={`font-bold ${remaining < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
               {formatVal(remaining)}

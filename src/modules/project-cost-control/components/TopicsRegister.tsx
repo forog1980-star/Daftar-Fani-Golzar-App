@@ -56,6 +56,7 @@ import {
   getTrackingModeLabel,
 } from '../calculations';
 import { computeProjectExpenseTotals } from '../expenseLedger';
+import { computeTopicActualConsumptionSummary } from '../integratedWorkflow';
 import { exportCostControlReport } from '../exports';
 import {
   COMMON_MEASUREMENT_UNITS,
@@ -342,19 +343,33 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
         linkedStatementIds: [],
       }
     : null;
-  const actualConsumedCost = selectedExecution?.approvedAmount ?? 0;
-  const actualRemainingCost = (selectedMetric?.initialTotalCost ?? 0) - actualConsumedCost;
+  const topicActualSummary = useMemo(
+    () => computeTopicActualConsumptionSummary(project.id, ledger),
+    [project.id, ledger]
+  );
+  const selectedTopicActual = selectedMetric
+    ? topicActualSummary.byTopicId[selectedMetric.item.id] ?? null
+    : null;
+  const actualConsumedCost =
+    selectedTopicActual?.effectiveConsumedAmountRial ?? selectedExecution?.approvedAmount ?? 0;
+  const actualRemainingCost =
+    selectedTopicActual?.remainingAmountAfterEffectiveRial ??
+    ((selectedMetric?.initialTotalCost ?? 0) - actualConsumedCost);
   const actualCostConsumedPercent =
-    (selectedMetric?.initialTotalCost ?? 0) > 0
+    selectedTopicActual?.costConsumedPercent ??
+    ((selectedMetric?.initialTotalCost ?? 0) > 0
       ? (actualConsumedCost / (selectedMetric?.initialTotalCost ?? 1)) * 100
-      : null;
-  const actualConsumedQuantity = selectedExecution?.approvedQuantity ?? 0;
+      : null);
+  const actualConsumedQuantity =
+    selectedTopicActual?.approvedQuantity ?? selectedExecution?.approvedQuantity ?? 0;
   const actualRemainingQuantity =
-    (selectedMetric?.initialQuantity ?? 0) - actualConsumedQuantity;
+    selectedTopicActual?.remainingQuantity ??
+    ((selectedMetric?.initialQuantity ?? 0) - actualConsumedQuantity);
   const actualQtyConsumedPercent =
-    (selectedMetric?.initialQuantity ?? 0) > 0
+    selectedTopicActual?.qtyConsumedPercent ??
+    ((selectedMetric?.initialQuantity ?? 0) > 0
       ? (actualConsumedQuantity / (selectedMetric?.initialQuantity ?? 1)) * 100
-      : null;
+      : null);
 
   const noWoTopicsCount = useMemo(
     () => summary.activeMetrics.filter((m) => m.workOrders.length === 0).length,
@@ -1330,7 +1345,7 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                     </div>
                   </div>
                   <p className="text-[10.5px] text-[#64707D]">
-                    یادداشت: برآورد موضوع یک شاخص کنترلی است و بودجه موازی پروژه محسوب نمی‌شود. مبنای مانده بودجه پروژه فقط «بودجه مصوب − مجموع هزینه واقعی اسناد ثبت‌شده» است.
+                    یادداشت: برآورد موضوع یک شاخص کنترلی است و بودجه موازی پروژه محسوب نمی‌شود. مبنای مانده بودجه پروژه «بودجه مصوب − مصرف مؤثر (بدون دوباره‌شماری کارکرد تأییدشده و اسناد هزینه فعال)» است.
                   </p>
                 </div>
               );
@@ -1398,6 +1413,18 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                   title="نمودار کارکرد واقعی و مانده اعتبار"
                   unit="rial"
                   size="sm"
+                  consumedLabel={
+                    (selectedTopicActual?.expenseDocsAmountRial ?? 0) > 0
+                      ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                      : 'کارکرد تأییدشده (مصرف واقعی)'
+                  }
+                  remainingLabel="مانده اعتبار موضوع"
+                  centerLabel="درصد مصرف واقعی"
+                  warningBadgeText={
+                    selectedTopicActual?.needsOverlapReview
+                      ? 'نیازمند بررسی هم‌پوشانی'
+                      : undefined
+                  }
                   initialTotal={selectedMetric.initialTotalCost}
                   consumed={actualConsumedCost}
                   remaining={actualRemainingCost}
@@ -1414,6 +1441,9 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                       title={`نمودار کارکرد تأییدشده مقداری (${selectedMetric.unitLabel})`}
                       unit="qty"
                       size="sm"
+                      consumedLabel="کارکرد تأییدشده"
+                      remainingLabel="مانده موضوع"
+                      centerLabel="درصد کارکرد تأییدشده"
                       initialTotal={selectedMetric.initialQuantity}
                       consumed={actualConsumedQuantity}
                       remaining={actualRemainingQuantity}

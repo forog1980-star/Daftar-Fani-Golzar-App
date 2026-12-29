@@ -60,6 +60,7 @@ import {
 } from '../types';
 import {
   computeIntegratedProjectWorkflowSummary,
+  computeTopicActualConsumptionSummary,
   SUPERVISOR_PENDING_WARNING,
 } from '../integratedWorkflow';
 import { CostControlDonutChart } from './CostControlDonutChart';
@@ -161,6 +162,11 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         ledger.executionReports ?? []
       ),
     [project.id, ledger.items, ledger.workOrders, ledger.executionReports]
+  );
+
+  const topicActual = useMemo(
+    () => computeTopicActualConsumptionSummary(project.id, ledger),
+    [project.id, ledger]
   );
 
   const reviewLedgerSummary = useMemo(
@@ -721,28 +727,34 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
 
           <div className="rounded-lg border border-[#E3DDD1] bg-[#FBF9F5] p-3">
             <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-              <span>درصد مصرف مالی موضوعات</span>
+              <span>درصد مصرف واقعی مالی موضوعات</span>
               <span
                 className={`tabular-nums ${
-                  summary.costConsumedPercent !== null && summary.costConsumedPercent > 100
+                  topicActual.costConsumedPercent !== null && topicActual.costConsumedPercent > 100
                     ? 'text-[#9E3B3B]'
                     : 'text-[#1D3250]'
                 }`}
               >
-                {formatPercentFa(summary.costConsumedPercent)}
+                {formatPercentFa(topicActual.costConsumedPercent)}
               </span>
             </div>
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E8E2D7]">
               <div
                 className={`h-full rounded-full ${
-                  summary.costConsumedPercent !== null && summary.costConsumedPercent > 100
+                  topicActual.costConsumedPercent !== null && topicActual.costConsumedPercent > 100
                     ? 'bg-[#9E3B3B]'
                     : 'bg-[#3B6291]'
                 }`}
                 style={{
-                  width: `${Math.max(0, Math.min(100, summary.costConsumedPercent ?? 0))}%`,
+                  width: `${Math.max(0, Math.min(100, topicActual.costConsumedPercent ?? 0))}%`,
                 }}
               />
+            </div>
+            <div className="mt-1.5 flex flex-wrap justify-between gap-1 text-[10px] text-[#64707D] tabular-nums">
+              <span>تعهد دستورکارها: {formatRialFaSigned(topicActual.totalCommittedCost)}</span>
+              {topicActual.anyNeedsOverlapReview && (
+                <span className="font-semibold text-[#7A520D]">نیازمند بررسی هم‌پوشانی</span>
+              )}
             </div>
           </div>
         </div>
@@ -791,108 +803,177 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
       {/* Charts + Insights */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <CostControlDonutChart
-          title="مصرف و مانده اعتبار موضوعات (ریال)"
-          subtitle={`${toPersianDigits(summary.activeMetrics.length)} موضوع فعال`}
+          title="مصرف واقعی و مانده اعتبار موضوعات (ریال)"
+          subtitle={`${toPersianDigits(topicActual.topics.length)} موضوع فعال · مبنا: کارکرد تأییدشده یکتا + هزینه‌های مستقل`}
           unit="rial"
-          initialTotal={summary.totalInitialCost}
-          consumed={summary.totalConsumedCost}
-          remaining={summary.totalRemainingCost}
-          consumedPercent={summary.costConsumedPercent}
-          remainingPercent={summary.costRemainingPercent}
-          formulaNote={`مأخذ: اعتبار اولیه (${formatRialFaSigned(summary.totalInitialCost)}) − مصرف دستورکارهای متصل (${formatRialFaSigned(summary.totalConsumedCost)}) = مانده (${formatRialFaSigned(summary.totalRemainingCost)})`}
-          breakdownTitle={`جزئیات موضوعات و دستورکارها (${toPersianDigits(summary.activeMetrics.length)})`}
+          consumedLabel={
+            topicActual.totalExpenseDocsAmountRial > 0
+              ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+              : 'کارکرد تأییدشده (مصرف واقعی)'
+          }
+          remainingLabel="مانده اعتبار موضوعات"
+          centerLabel="درصد مصرف واقعی"
+          warningBadgeText={
+            topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+          }
+          initialTotal={topicActual.totalInitialCost}
+          consumed={topicActual.totalEffectiveConsumedAmountRial}
+          remaining={topicActual.totalRemainingAfterEffectiveRial}
+          consumedPercent={topicActual.costConsumedPercent}
+          remainingPercent={topicActual.costRemainingPercent}
+          formulaNote={
+            topicActual.totalExpenseDocsAmountRial === 0
+              ? `مأخذ: اعتبار اولیه (${formatRialFaSigned(topicActual.totalInitialCost)}) − کارکرد تأییدشده (${formatRialFaSigned(topicActual.totalApprovedAmount)}) = مانده (${formatRialFaSigned(topicActual.totalRemainingAfterEffectiveRial)}) | تعهد دستورکارها (مستقل): ${formatRialFaSigned(topicActual.totalCommittedCost)} | اسناد هزینه واقعی: ${formatRialFaSigned(0)}`
+              : `مأخذ: اعتبار اولیه (${formatRialFaSigned(topicActual.totalInitialCost)}) − مصرف مؤثر (${formatRialFaSigned(topicActual.totalEffectiveConsumedAmountRial)}) = مانده (${formatRialFaSigned(topicActual.totalRemainingAfterEffectiveRial)}) | کارکرد تأییدشده: ${formatRialFaSigned(topicActual.totalApprovedAmount)} | اسناد هزینه واقعی: ${formatRialFaSigned(topicActual.totalExpenseDocsAmountRial)} | تعهد دستورکارها: ${formatRialFaSigned(topicActual.totalCommittedCost)}${topicActual.anyNeedsOverlapReview ? ' — هم‌پوشانی اسناد دستورکار نیازمند بررسی دستی است' : ''}`
+          }
+          breakdownTitle={`جزئیات موضوعات، تعهد و کارکرد واقعی (${toPersianDigits(topicActual.topics.length)})`}
           breakdownContent={
-            summary.activeMetrics.length === 0 ? (
+            topicActual.topics.length === 0 ? (
               <p className="text-[#64707D]">موضوع فعالی ثبت نشده است.</p>
             ) : (
               <div className="space-y-2 tabular-nums">
-                {summary.activeMetrics.map((m) => (
-                  <div
-                    key={m.item.id}
-                    className="rounded-md border border-[#E6E1D6] bg-white p-2 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2 font-bold text-[#1D3250]">
-                      <span className="truncate">{m.item.title}</span>
-                      <span>{formatPercentFa(m.costConsumedPercent)}</span>
-                    </div>
-                    <div className="flex flex-wrap justify-between gap-1 text-[10px] text-[#64707D]">
-                      <span>اعتبار اولیه: {formatRialFaSigned(m.initialTotalCost)}</span>
-                      <span>مصرف: {formatRialFaSigned(m.consumedTotalCost)}</span>
-                      <span className={m.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}>
-                        مانده: {formatRialFaSigned(m.remainingTotalCost)}
-                      </span>
-                    </div>
-                    {m.workOrders.length > 0 && (
-                      <div className="border-t border-dashed border-[#ECE7DC] pt-1 space-y-0.5 text-[10px] text-[#526071]">
-                        {m.workOrders.map((wo) => (
-                          <div key={wo.id} className="flex items-center justify-between gap-2">
-                            <span className="truncate">
-                              دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}
-                              {getEffectiveWorkOrderStatus(wo) === 'لغوشده' ? ' (لغوشده)' : ''}
-                            </span>
-                            <span>{formatRialFaSigned(wo.totalCost)}</span>
-                          </div>
-                        ))}
+                {topicActual.topics.map((t) => {
+                  const m = summary.activeMetrics.find((x) => x.item.id === t.itemId);
+                  return (
+                    <div
+                      key={t.itemId}
+                      className="rounded-md border border-[#E6E1D6] bg-white p-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-bold text-[#1D3250]">
+                        <span className="truncate">{t.title}</span>
+                        <span>{formatPercentFa(t.costConsumedPercent)}</span>
                       </div>
-                    )}
-                  </div>
-                ))}
+                      <div className="grid grid-cols-1 gap-0.5 text-[10px] text-[#526071] sm:grid-cols-2">
+                        <span>اعتبار اولیه موضوع: {formatRialFaSigned(t.initialTotalCost)}</span>
+                        <span>مبلغ تعهد دستورکارها: {formatRialFaSigned(t.committedTotalCost)}</span>
+                        <span className="text-[#1E4D38]">
+                          کارکرد تأییدشده: {formatRialFaSigned(t.approvedAmount)}
+                        </span>
+                        <span className="text-[#7A4B16]">
+                          اسناد هزینه واقعی: {formatRialFaSigned(t.expenseDocsAmountRial)}
+                          {t.expenseDocsCount > 0 ? ` (${toPersianDigits(t.expenseDocsCount)} سند)` : ''}
+                        </span>
+                        <span className="font-semibold text-[#1D3250]">
+                          مصرف مؤثر: {formatRialFaSigned(t.effectiveConsumedAmountRial)}
+                        </span>
+                        <span
+                          className={
+                            t.remainingAmountAfterEffectiveRial < 0
+                              ? 'font-semibold text-[#9E3B3B]'
+                              : 'font-semibold text-[#1E4D38]'
+                          }
+                        >
+                          مانده موضوع: {formatRialFaSigned(t.remainingAmountAfterEffectiveRial)}
+                        </span>
+                      </div>
+                      {t.initialVsCommittedCostDiff !== 0 && (
+                        <div className="text-[9.5px] text-[#64707D]">
+                          {t.initialVsCommittedCostDiff > 0
+                            ? `اختلاف اعتبار اولیه و تعهد دستورکارها: ${formatRialFaSigned(t.initialVsCommittedCostDiff)} هنوز دستورکاری برایش صادر نشده است.`
+                            : `تعهد دستورکارها ${formatRialFaSigned(Math.abs(t.initialVsCommittedCostDiff))} بیش از اعتبار اولیه موضوع است.`}
+                        </div>
+                      )}
+                      {t.needsOverlapReview && t.overlapReviewReason && (
+                        <div className="rounded border border-[#E6D3A7] bg-[#FDF8EC] px-2 py-1 text-[9.5px] text-[#7A520D]">
+                          نیازمند بررسی هم‌پوشانی: {t.overlapReviewReason}
+                        </div>
+                      )}
+                      {m && m.workOrders.length > 0 && (
+                        <div className="border-t border-dashed border-[#ECE7DC] pt-1 space-y-0.5 text-[10px] text-[#526071]">
+                          {m.workOrders.map((wo) => (
+                            <div key={wo.id} className="flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                تعهد دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}
+                                {getEffectiveWorkOrderStatus(wo) === 'لغوشده' ? ' (لغوشده)' : ''}
+                              </span>
+                              <span>{formatRialFaSigned(wo.totalCost)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )
           }
         />
 
-        {summary.isSingleQuantityUnit && summary.unitSummaries[0] ? (
+        {topicActual.isSingleQuantityUnit && topicActual.unitSummaries[0] ? (
           <CostControlDonutChart
-            title={`وضعیت مقداری موضوعات (${summary.unitSummaries[0].unit})`}
-            subtitle={`جمع ${toPersianDigits(summary.unitSummaries[0].itemsCount)} موضوع هم‌واحد`}
+            title={`وضعیت مقداری موضوعات (${topicActual.unitSummaries[0].unit})`}
+            subtitle={`جمع ${toPersianDigits(topicActual.unitSummaries[0].itemsCount)} موضوع هم‌واحد · مبنا: کارکرد تأییدشده فنی یکتا`}
             unit="qty"
-            initialTotal={summary.unitSummaries[0].initialQuantity}
-            consumed={summary.unitSummaries[0].consumedQuantity}
-            remaining={summary.unitSummaries[0].remainingQuantity}
-            consumedPercent={summary.qtyConsumedPercent}
-            remainingPercent={summary.qtyRemainingPercent}
-            formulaNote={`مأخذ: مقدار اولیه (${formatNumberFaSigned(summary.unitSummaries[0].initialQuantity, 2)}) − مصرف دستورکارها (${formatNumberFaSigned(summary.unitSummaries[0].consumedQuantity, 2)}) = مانده (${formatNumberFaSigned(summary.unitSummaries[0].remainingQuantity, 2)} ${summary.unitSummaries[0].unit})`}
-            breakdownTitle="تفکیک موضوعات و دستورکارها (بدون ادغام)"
+            consumedLabel="کارکرد تأییدشده (مصرف واقعی)"
+            remainingLabel="مانده پس از کارکرد تأییدشده"
+            centerLabel="درصد کارکرد تأییدشده"
+            initialTotal={topicActual.unitSummaries[0].initialQuantity}
+            consumed={topicActual.unitSummaries[0].approvedQuantity}
+            remaining={topicActual.unitSummaries[0].remainingQuantity}
+            consumedPercent={topicActual.unitSummaries[0].consumedPercent}
+            remainingPercent={topicActual.unitSummaries[0].remainingPercent}
+            formulaNote={`مأخذ: مقدار اولیه (${formatNumberFaSigned(topicActual.unitSummaries[0].initialQuantity, 2)}) − کارکرد تأییدشده (${formatNumberFaSigned(topicActual.unitSummaries[0].approvedQuantity, 2)}) = مانده (${formatNumberFaSigned(topicActual.unitSummaries[0].remainingQuantity, 2)} ${topicActual.unitSummaries[0].unit}) | تعهد دستورکارها (مستقل): ${formatNumberFaSigned(topicActual.unitSummaries[0].committedQuantity, 2)} ${topicActual.unitSummaries[0].unit}${topicActual.unitSummaries[0].initialVsCommittedQtyDiff !== 0 ? ` | اختلاف مقدار اولیه با تعهد: ${formatNumberFaSigned(topicActual.unitSummaries[0].initialVsCommittedQtyDiff, 2)} ${topicActual.unitSummaries[0].unit}` : ''}`}
+            breakdownTitle="تفکیک موضوعات و دستورکارها (مقدار اولیه، تعهد و کارکرد واقعی)"
             breakdownContent={
               <div className="space-y-2 tabular-nums">
-                {summary.activeMetrics
-                  .filter((m) => m.trackingMode === 'quantity')
-                  .map((m) => (
-                    <div
-                      key={m.item.id}
-                      className="rounded-md border border-[#E6E1D6] bg-white p-2 space-y-1"
-                    >
-                      <div className="font-bold text-[#1D3250]">{m.item.title}</div>
-                      <div className="flex flex-wrap justify-between gap-1 text-[10px] text-[#64707D]">
-                        <span>مقدار اولیه: {formatNumberFaSigned(m.initialQuantity, 2)} {m.unitLabel}</span>
-                        <span>مصرف: {formatNumberFaSigned(m.consumedQuantity, 2)}</span>
-                        <span className={m.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}>
-                          مانده: {formatNumberFaSigned(m.remainingQuantity, 2)}
-                        </span>
-                      </div>
-                      {m.workOrders.length > 0 && (
-                        <div className="border-t border-dashed border-[#ECE7DC] pt-1 space-y-0.5 text-[10px] text-[#526071]">
-                          {m.workOrders.map((wo) => {
-                            const prog = computeWorkOrderApprovedProgress(
-                              wo,
-                              ledger.executionReports ?? []
-                            );
-                            return (
-                              <div key={wo.id} className="flex flex-wrap items-center justify-between gap-1">
-                                <span>
-                                  دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}
-                                </span>
-                                <span>
-                                  اولیه: {formatNumberFaSigned(wo.quantity, 2)} · قابل قبول: {formatNumberFaSigned(prog.approvedQuantity, 2)} · مانده: {formatNumberFaSigned(prog.remainingQuantity, 2)}
-                                </span>
-                              </div>
-                            );
-                          })}
+                {topicActual.topics
+                  .filter((t) => t.trackingMode === 'quantity')
+                  .map((t) => {
+                    const m = summary.activeMetrics.find((x) => x.item.id === t.itemId);
+                    return (
+                      <div
+                        key={t.itemId}
+                        className="rounded-md border border-[#E6E1D6] bg-white p-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-bold text-[#1D3250]">
+                          <span className="truncate">{t.title}</span>
+                          <span>{formatPercentFa(t.qtyConsumedPercent)}</span>
                         </div>
-                      )}
-                    </div>
-                  ))}
+                        <div className="grid grid-cols-1 gap-0.5 text-[10px] text-[#526071] sm:grid-cols-2">
+                          <span>مقدار اولیه موضوع: {formatNumberFaSigned(t.initialQuantity, 2)} {t.unitLabel}</span>
+                          <span>تعهد دستورکارها: {formatNumberFaSigned(t.committedQuantity, 2)} {t.unitLabel}</span>
+                          <span>مقدار ثبت‌شده: {formatNumberFaSigned(t.recordedQuantity, 2)} {t.unitLabel}</span>
+                          <span className="text-[#1E4D38] font-semibold">
+                            کارکرد تأییدشده: {formatNumberFaSigned(t.approvedQuantity, 2)} {t.unitLabel}
+                          </span>
+                          <span
+                            className={`sm:col-span-2 font-semibold ${
+                              t.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'
+                            }`}
+                          >
+                            مانده موضوع پس از کارکرد تأییدشده: {formatNumberFaSigned(t.remainingQuantity, 2)} {t.unitLabel}
+                          </span>
+                        </div>
+                        {t.initialVsCommittedQtyDiff !== 0 && (
+                          <div className="text-[9.5px] text-[#64707D]">
+                            {t.initialVsCommittedQtyDiff > 0
+                              ? `${formatNumberFaSigned(t.initialVsCommittedQtyDiff, 2)} ${t.unitLabel} از مقدار اولیه موضوع هنوز دستورکاری برایش صادر نشده است.`
+                              : `مجموع تعهد دستورکارها ${formatNumberFaSigned(Math.abs(t.initialVsCommittedQtyDiff), 2)} ${t.unitLabel} بیش از مقدار اولیه موضوع است.`}
+                          </div>
+                        )}
+                        {m && m.workOrders.length > 0 && (
+                          <div className="border-t border-dashed border-[#ECE7DC] pt-1 space-y-0.5 text-[10px] text-[#526071]">
+                            {m.workOrders.map((wo) => {
+                              const prog = computeWorkOrderApprovedProgress(
+                                wo,
+                                ledger.executionReports ?? []
+                              );
+                              return (
+                                <div key={wo.id} className="flex flex-wrap items-center justify-between gap-1">
+                                  <span>
+                                    دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}
+                                  </span>
+                                  <span>
+                                    تعهد: {formatNumberFaSigned(wo.quantity, 2)} · تأییدشده: {formatNumberFaSigned(prog.approvedQuantity, 2)} · مانده: {formatNumberFaSigned(prog.remainingQuantity, 2)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             }
           />
@@ -901,19 +982,19 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             <div className="text-xs font-bold text-[#1F2933]">
               وضعیت مقداری موضوعات (تفکیک واحدها)
             </div>
-            {summary.unitSummaries.length === 0 ? (
+            {topicActual.unitSummaries.length === 0 ? (
               <p className="text-xs text-[#64707D]">
                 موضوع مقدارمحور فعالی برای نمایش نمودار تعدادی وجود ندارد.
               </p>
             ) : (
               <>
                 <p className="text-[11px] text-[#64707D]">
-                  به‌دلیل تنوع واحدها، مقادیر ناهمگون با یکدیگر جمع نشده‌اند.
+                  به‌دلیل تنوع واحدها، مقادیر ناهمگون با یکدیگر جمع نشده‌اند. مبنای مصرف در هر واحد فقط کارکرد تأییدشده فنی یکتا است.
                 </p>
                 <div className="max-h-72 space-y-2 overflow-y-auto tabular-nums">
-                  {summary.unitSummaries.map((u) => {
-                    const unitTopics = summary.activeMetrics.filter(
-                      (m) => m.trackingMode === 'quantity' && m.unitLabel === u.unit
+                  {topicActual.unitSummaries.map((u) => {
+                    const unitTopics = topicActual.topics.filter(
+                      (t) => t.trackingMode === 'quantity' && t.unitLabel === u.unit
                     );
                     return (
                       <div key={u.unit} className="rounded-lg border border-[#E6E1D6] bg-[#FBF9F5] p-2.5 text-xs space-y-1.5">
@@ -925,37 +1006,49 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                             {formatPercentFa(u.consumedPercent)}
                           </span>
                         </div>
-                        <div className="flex flex-wrap justify-between gap-1 text-[10.5px] text-[#64707D]">
-                          <span>اولیه: {formatNumberFaSigned(u.initialQuantity, 2)}</span>
-                          <span>مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)}</span>
+                        <div className="grid grid-cols-2 gap-1 text-[10.5px] text-[#64707D]">
+                          <span>مقدار اولیه: {formatNumberFaSigned(u.initialQuantity, 2)}</span>
+                          <span>تعهد دستورکارها: {formatNumberFaSigned(u.committedQuantity, 2)}</span>
+                          <span className="text-[#1E4D38]">تأییدشده: {formatNumberFaSigned(u.approvedQuantity, 2)}</span>
                           <span>مانده: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
                         </div>
+                        {u.initialVsCommittedQtyDiff !== 0 && (
+                          <div className="text-[9.5px] text-[#64707D]">
+                            اختلاف مقدار اولیه و تعهد دستورکارها: {formatNumberFaSigned(u.initialVsCommittedQtyDiff, 2)} {u.unit}
+                          </div>
+                        )}
                         {unitTopics.length > 0 && (
                           <div className="space-y-1 border-t border-dashed border-[#DFD9CC] pt-1.5 text-[10px] text-[#526071]">
-                            {unitTopics.map((m) => (
-                              <div key={m.item.id} className="space-y-0.5">
-                                <div className="flex justify-between font-semibold text-[#1D3250]">
-                                  <span className="truncate">{m.item.title}</span>
-                                  <span>
-                                    {formatNumberFaSigned(m.consumedQuantity, 2)} / {formatNumberFaSigned(m.initialQuantity, 2)} {u.unit}
-                                  </span>
+                            {unitTopics.map((t) => {
+                              const m = summary.activeMetrics.find((x) => x.item.id === t.itemId);
+                              return (
+                                <div key={t.itemId} className="space-y-0.5">
+                                  <div className="flex justify-between font-semibold text-[#1D3250]">
+                                    <span className="truncate">{t.title}</span>
+                                    <span>
+                                      تأییدشده: {formatNumberFaSigned(t.approvedQuantity, 2)} / {formatNumberFaSigned(t.initialQuantity, 2)} {u.unit}
+                                    </span>
+                                  </div>
+                                  <div className="text-[9.5px] text-[#64707D]">
+                                    تعهد: {formatNumberFaSigned(t.committedQuantity, 2)} · ثبت‌شده: {formatNumberFaSigned(t.recordedQuantity, 2)} · مانده موضوع: {formatNumberFaSigned(t.remainingQuantity, 2)} {u.unit}
+                                  </div>
+                                  {m?.workOrders.map((wo) => {
+                                    const prog = computeWorkOrderApprovedProgress(
+                                      wo,
+                                      ledger.executionReports ?? []
+                                    );
+                                    return (
+                                      <div key={wo.id} className="flex flex-wrap justify-between gap-1 pr-2 text-[#64707D]">
+                                        <span>دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}</span>
+                                        <span>
+                                          تعهد: {formatNumberFaSigned(wo.quantity, 2)} · تأییدشده: {formatNumberFaSigned(prog.approvedQuantity, 2)} · مانده: {formatNumberFaSigned(prog.remainingQuantity, 2)}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
-                                {m.workOrders.map((wo) => {
-                                  const prog = computeWorkOrderApprovedProgress(
-                                    wo,
-                                    ledger.executionReports ?? []
-                                  );
-                                  return (
-                                    <div key={wo.id} className="flex flex-wrap justify-between gap-1 pr-2 text-[#64707D]">
-                                      <span>دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}</span>
-                                      <span>
-                                        قابل قبول: {formatNumberFaSigned(prog.approvedQuantity, 2)} · مانده: {formatNumberFaSigned(prog.remainingQuantity, 2)}
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>

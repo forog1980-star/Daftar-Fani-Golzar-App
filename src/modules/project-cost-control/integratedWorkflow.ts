@@ -11,12 +11,19 @@ import {
   calculateExecutionReportAmount,
   calculateWorkOrderRowTotal,
   compareUnitRatesExact,
+  computeProjectCostControlSummary,
+  computeProjectExecutionSummary,
   computeReviewDossierExpenseDocsTotal,
+  computeWorkOrderAllocationForTopic,
   getEffectiveWorkOrderItemIds,
   getEffectiveWorkOrderStageIds,
   getEffectiveWorkOrderStatus,
 } from './calculations';
-import { computeProjectExpenseTotals, ProjectExpenseTotalsSummary } from './expenseLedger';
+import {
+  computeProjectExpenseTotals,
+  getUnifiedProjectExpenseDocs,
+  ProjectExpenseTotalsSummary,
+} from './expenseLedger';
 import {
   ComputedIntegratedProjectWorkflowSummary,
   ComputedIntegratedWorkOrderStage,
@@ -1100,3 +1107,362 @@ export function syncExecutionReportsToReviewDossier(params: {
   };
 }
 
+export interface TopicActualConsumptionItem {
+  itemId: string;
+  title: string;
+  trackingMode: CostControlItem['trackingMode'];
+  unitLabel: string;
+  initialQuantity: number;
+  committedQuantity: number;
+  recordedQuantity: number;
+  approvedQuantity: number;
+  remainingQuantity: number;
+  initialVsCommittedQtyDiff: number;
+  qtyConsumedPercent: number | null;
+  qtyRemainingPercent: number | null;
+  initialTotalCost: number;
+  committedTotalCost: number;
+  recordedAmount: number;
+  approvedAmount: number;
+  expenseDocsAmountRial: number;
+  expenseDocsCount: number;
+  standaloneExpenseDocsRial: number;
+  unambiguousExpenseOnlyWoRial: number;
+  ambiguousWoExpensesRial: number;
+  needsOverlapReview: boolean;
+  overlapReviewReason?: string;
+  /**
+   * Unambiguous effective consumed amount for this topic:
+   * - When no expense docs exist: equals `approvedAmount`.
+   * - When standalone topic-only expenses or expense-only WO docs exist: adds them separately.
+   * - When BOTH approved work AND WO-linked expense docs exist on the same WO (without an overlap
+   *   classification field), we NEVER blindly guess with `max()` — we count `approvedAmount`
+   *   plus unambiguous independent expenses and flag `needsOverlapReview = true` so the user
+   *   sees the exact ambiguity transparently.
+   */
+  effectiveConsumedAmountRial: number;
+  remainingAmountAfterApprovedRial: number;
+  remainingAmountAfterEffectiveRial: number;
+  costConsumedPercent: number | null;
+  costRemainingPercent: number | null;
+  initialVsCommittedCostDiff: number;
+  activeWorkOrdersCount: number;
+}
+
+export interface TopicActualUnitSummary {
+  unit: string;
+  itemsCount: number;
+  initialQuantity: number;
+  committedQuantity: number;
+  recordedQuantity: number;
+  approvedQuantity: number;
+  remainingQuantity: number;
+  initialVsCommittedQtyDiff: number;
+  consumedPercent: number | null;
+  remainingPercent: number | null;
+}
+
+export interface TopicActualConsumptionSummary {
+  projectId: string;
+  topics: TopicActualConsumptionItem[];
+  byTopicId: Record<string, TopicActualConsumptionItem>;
+  unitSummaries: TopicActualUnitSummary[];
+  isSingleQuantityUnit: boolean;
+  hasHeterogeneousUnits: boolean;
+  totalInitialCost: number;
+  totalCommittedCost: number;
+  totalRecordedAmount: number;
+  totalApprovedAmount: number;
+  totalExpenseDocsAmountRial: number;
+  totalEffectiveConsumedAmountRial: number;
+  totalRemainingAfterApprovedRial: number;
+  totalRemainingAfterEffectiveRial: number;
+  costConsumedPercent: number | null;
+  costRemainingPercent: number | null;
+  anyNeedsOverlapReview: boolean;
+  ambiguousTopicsCount: number;
+}
+
+function safeTopicPercent(part: number, whole: number): number | null {
+  if (!(whole > 0)) return null;
+  const raw = (part * 100) / whole;
+  return Number.isFinite(raw) ? Math.round(raw * 1e6) / 1e6 : null;
+}
+
+/**
+ * Single authoritative source of truth for Topic quantity & financial consumption
+ * used by Dashboard donut charts, Topics Register, and reconciliation tests.
+ *
+ * Strictly separates:
+ * 1. Topic initial baseline (`initialQuantity`, `initialTotalCost`)
+ * 2. Active work order commitments (`committedQuantity`, `committedTotalCost`)
+ * 3. Unique technically approved execution work (`approvedQuantity`, `approvedAmount`)
+ * 4. Active actual expense documents (`expenseDocsAmountRial`)
+ *
+ * Guarantees:
+ * - Zero double-counting of duplicate report IDs or duplicate work order IDs.
+ * - Multi-topic work orders allocate quantities & amounts using `computeWorkOrderAllocationForTopic`.
+ * - Heterogeneous units are strictly grouped separately and NEVER summed together.
+ * - Never fabricates fake expense documents from approved work.
+ * - Never silently hides ambiguous overlap between approved work and WO-linked expense docs.
+ */
+export function computeTopicActualConsumptionSummary(
+  projectId: string,
+  ledger: ProjectCostControlLedger
+): TopicActualConsumptionSummary {
+  const safeLedger: ProjectCostControlLedger = {
+    ...ledger,
+    projectId,
+  };
+  const costSummary = computeProjectCostControlSummary(
+    projectId,
+    safeLedger.items ?? [],
+    safeLedger.workOrders ?? []
+  );
+  const execSummary = computeProjectExecutionSummary(
+    projectId,
+    safeLedger.items ?? [],
+    safeLedger.workOrders ?? [],
+    safeLedger.executionReports ?? []
+  );
+  const expenseTotals = computeProjectExpenseTotals(safeLedger);
+  const unifiedDocs = getUnifiedProjectExpenseDocs(safeLedger);
+
+  const validItemIds = new Set(
+    (safeLedger.items ?? []).filter((i) => i && i.projectId === projectId).map((i) => i.id)
+  );
+  const activeWorkOrdersById = new Map<string, CostControlWorkOrder>();
+  for (const wo of safeLedger.workOrders ?? []) {
+    if (!wo || !wo.id || wo.projectId !== projectId) continue;
+    if (getEffectiveWorkOrderStatus(wo) === 'لغوشده') continue;
+    if (!activeWorkOrdersById.has(wo.id)) activeWorkOrdersById.set(wo.id, wo);
+  }
+
+  // Separate standalone topic-only active expense docs (no workOrderId -> guaranteed independent)
+  const standaloneExpenseByTopic = new Map<string, number>();
+  const standaloneCountByTopic = new Map<string, number>();
+  const canceledWoExpenseByTopic = new Map<string, number>();
+  const canceledWoCountByTopic = new Map<string, number>();
+  const woLinkedActiveExpenseByWo = new Map<string, { amount: number; count: number }>();
+
+  for (const doc of unifiedDocs) {
+    if (!doc || doc.status !== 'فعال' || doc.projectId !== projectId) continue;
+    const amt = Math.max(0, safeNum(doc.amount));
+    if (amt <= 0) continue;
+
+    if (doc.workOrderId && activeWorkOrdersById.has(doc.workOrderId)) {
+      const prev = woLinkedActiveExpenseByWo.get(doc.workOrderId) ?? { amount: 0, count: 0 };
+      prev.amount += amt;
+      prev.count += 1;
+      woLinkedActiveExpenseByWo.set(doc.workOrderId, prev);
+    } else if (doc.itemId && validItemIds.has(doc.itemId)) {
+      if (doc.workOrderId && !activeWorkOrdersById.has(doc.workOrderId)) {
+        canceledWoExpenseByTopic.set(
+          doc.itemId,
+          (canceledWoExpenseByTopic.get(doc.itemId) ?? 0) + amt
+        );
+        canceledWoCountByTopic.set(
+          doc.itemId,
+          (canceledWoCountByTopic.get(doc.itemId) ?? 0) + 1
+        );
+      } else {
+        standaloneExpenseByTopic.set(
+          doc.itemId,
+          (standaloneExpenseByTopic.get(doc.itemId) ?? 0) + amt
+        );
+        standaloneCountByTopic.set(
+          doc.itemId,
+          (standaloneCountByTopic.get(doc.itemId) ?? 0) + 1
+        );
+      }
+    }
+  }
+
+  // Aggregate per-topic execution & commitment metrics ONLY over active (non-archived) topics
+  const topics: TopicActualConsumptionItem[] = [];
+  const byTopicId: Record<string, TopicActualConsumptionItem> = {};
+
+  for (const m of costSummary.activeMetrics) {
+    const tid = m.item.id;
+    const tExec = execSummary.byTopic[tid] ?? {
+      recordedAmount: 0,
+      approvedAmount: 0,
+      recordedQuantity: 0,
+      approvedQuantity: 0,
+      linkedStatementIds: [],
+    };
+
+    const standaloneExpenseDocsRial =
+      (standaloneExpenseByTopic.get(tid) ?? 0) + (canceledWoExpenseByTopic.get(tid) ?? 0);
+    let expenseDocsCount =
+      (standaloneCountByTopic.get(tid) ?? 0) + (canceledWoCountByTopic.get(tid) ?? 0);
+    let woAllocatedExpenseRial = 0;
+    let unambiguousExpenseOnlyWoRial = 0;
+    let ambiguousWoExpensesRial = 0;
+    let needsOverlapReview = false;
+    let activeWorkOrdersCount = 0;
+
+    // Inspect each unique active WO allocated to this topic for overlap transparency
+    for (const wo of activeWorkOrdersById.values()) {
+      const linkedItems = getEffectiveWorkOrderItemIds(wo).filter((id) => validItemIds.has(id));
+      if (!linkedItems.includes(tid)) continue;
+      activeWorkOrdersCount += 1;
+
+      const alloc = computeWorkOrderAllocationForTopic(wo, tid, validItemIds);
+      const woInitialAmt = calculateWorkOrderRowTotal(wo.quantity, wo.unitCost);
+      const ratio =
+        woInitialAmt > 0 ? alloc.allocatedCost / woInitialAmt : alloc.sharePercent / 100;
+      const woExec = execSummary.byWorkOrder[wo.id];
+      const woApprovedForTopic = (woExec?.approvedAmount ?? 0) * ratio;
+      const woExpInfo = woLinkedActiveExpenseByWo.get(wo.id);
+      const woExpForTopic = (woExpInfo?.amount ?? 0) * ratio;
+
+      if (woExpInfo && woExpInfo.amount > 0) {
+        woAllocatedExpenseRial += woExpForTopic;
+        expenseDocsCount += woExpInfo.count;
+        if (woApprovedForTopic > 0) {
+          // Both approved work and linked expense docs exist without explicit overlap classification
+          needsOverlapReview = true;
+          ambiguousWoExpensesRial += woExpForTopic;
+        } else {
+          // Pure expense-only WO: zero overlap with approved work
+          unambiguousExpenseOnlyWoRial += woExpForTopic;
+        }
+      }
+    }
+
+    // Also include fallback count if expenseTotals.byTopic has an entry not covered above
+    const expenseDocsAmountRial = standaloneExpenseDocsRial + woAllocatedExpenseRial;
+    const rawTotalTopicDocsEntry = expenseTotals.byTopic[tid];
+    const finalDocsCount =
+      expenseDocsCount > 0 ? expenseDocsCount : rawTotalTopicDocsEntry?.docsCount ?? 0;
+
+    const approvedAmount = Math.max(0, safeNum(tExec.approvedAmount));
+    const recordedAmount = Math.max(0, safeNum(tExec.recordedAmount));
+    const approvedQuantity = safeNum(tExec.approvedQuantity);
+    const recordedQuantity = safeNum(tExec.recordedQuantity);
+
+    const effectiveConsumedAmountRial =
+      approvedAmount + standaloneExpenseDocsRial + unambiguousExpenseOnlyWoRial;
+    const remainingQuantity = m.initialQuantity - approvedQuantity;
+    const remainingAmountAfterApprovedRial = m.initialTotalCost - approvedAmount;
+    const remainingAmountAfterEffectiveRial = m.initialTotalCost - effectiveConsumedAmountRial;
+    const isQtyTracked = m.trackingMode === 'quantity';
+
+    const overlapReviewReason = needsOverlapReview
+      ? 'در یکی از دستورکارهای این موضوع هم کارکرد تأییدشده و هم سند هزینه متصل ثبت شده است؛ به دلیل نبود برچسب هم‌پوشانی/استقلال، مصرف مبنا بر کارکرد تأییدشده + هزینه‌های مستقل است و هم‌پوشانی اسناد دستورکار نیازمند بررسی دستی است.'
+      : undefined;
+
+    const itemResult: TopicActualConsumptionItem = {
+      itemId: tid,
+      title: m.item.title,
+      trackingMode: m.trackingMode,
+      unitLabel: m.unitLabel,
+      initialQuantity: m.initialQuantity,
+      committedQuantity: m.consumedQuantity,
+      recordedQuantity,
+      approvedQuantity,
+      remainingQuantity,
+      initialVsCommittedQtyDiff: m.initialQuantity - m.consumedQuantity,
+      qtyConsumedPercent: isQtyTracked ? safeTopicPercent(approvedQuantity, m.initialQuantity) : null,
+      qtyRemainingPercent: isQtyTracked
+        ? safeTopicPercent(remainingQuantity, m.initialQuantity)
+        : null,
+      initialTotalCost: m.initialTotalCost,
+      committedTotalCost: m.consumedTotalCost,
+      recordedAmount,
+      approvedAmount,
+      expenseDocsAmountRial,
+      expenseDocsCount: finalDocsCount,
+      standaloneExpenseDocsRial,
+      unambiguousExpenseOnlyWoRial,
+      ambiguousWoExpensesRial,
+      needsOverlapReview,
+      overlapReviewReason,
+      effectiveConsumedAmountRial,
+      remainingAmountAfterApprovedRial,
+      remainingAmountAfterEffectiveRial,
+      costConsumedPercent: safeTopicPercent(effectiveConsumedAmountRial, m.initialTotalCost),
+      costRemainingPercent: safeTopicPercent(remainingAmountAfterEffectiveRial, m.initialTotalCost),
+      initialVsCommittedCostDiff: m.initialTotalCost - m.consumedTotalCost,
+      activeWorkOrdersCount,
+    };
+
+    topics.push(itemResult);
+    byTopicId[tid] = itemResult;
+  }
+
+  // Strictly group quantities by unit so heterogeneous units are NEVER combined
+  const unitMap = new Map<
+    string,
+    { itemsCount: number; init: number; committed: number; recorded: number; approved: number; rem: number }
+  >();
+  for (const t of topics) {
+    if (t.trackingMode !== 'quantity') continue;
+    const key = t.unitLabel || 'عدد';
+    const prev = unitMap.get(key) ?? {
+      itemsCount: 0,
+      init: 0,
+      committed: 0,
+      recorded: 0,
+      approved: 0,
+      rem: 0,
+    };
+    prev.itemsCount += 1;
+    prev.init += t.initialQuantity;
+    prev.committed += t.committedQuantity;
+    prev.recorded += t.recordedQuantity;
+    prev.approved += t.approvedQuantity;
+    prev.rem += t.remainingQuantity;
+    unitMap.set(key, prev);
+  }
+
+  const unitSummaries: TopicActualUnitSummary[] = Array.from(unitMap.entries()).map(
+    ([unit, v]) => ({
+      unit,
+      itemsCount: v.itemsCount,
+      initialQuantity: v.init,
+      committedQuantity: v.committed,
+      recordedQuantity: v.recorded,
+      approvedQuantity: v.approved,
+      remainingQuantity: v.rem,
+      initialVsCommittedQtyDiff: v.init - v.committed,
+      consumedPercent: safeTopicPercent(v.approved, v.init),
+      remainingPercent: safeTopicPercent(v.rem, v.init),
+    })
+  );
+
+  const totalInitialCost = topics.reduce((s, t) => s + t.initialTotalCost, 0);
+  const totalCommittedCost = topics.reduce((s, t) => s + t.committedTotalCost, 0);
+  const totalRecordedAmount = topics.reduce((s, t) => s + t.recordedAmount, 0);
+  const totalApprovedAmount = topics.reduce((s, t) => s + t.approvedAmount, 0);
+  const totalExpenseDocsAmountRial = topics.reduce((s, t) => s + t.expenseDocsAmountRial, 0);
+  const totalEffectiveConsumedAmountRial = topics.reduce(
+    (s, t) => s + t.effectiveConsumedAmountRial,
+    0
+  );
+  const totalRemainingAfterApprovedRial = totalInitialCost - totalApprovedAmount;
+  const totalRemainingAfterEffectiveRial = totalInitialCost - totalEffectiveConsumedAmountRial;
+  const ambiguousTopicsCount = topics.filter((t) => t.needsOverlapReview).length;
+
+  return {
+    projectId,
+    topics,
+    byTopicId,
+    unitSummaries,
+    isSingleQuantityUnit: unitSummaries.length === 1,
+    hasHeterogeneousUnits: unitSummaries.length > 1,
+    totalInitialCost,
+    totalCommittedCost,
+    totalRecordedAmount,
+    totalApprovedAmount,
+    totalExpenseDocsAmountRial,
+    totalEffectiveConsumedAmountRial,
+    totalRemainingAfterApprovedRial,
+    totalRemainingAfterEffectiveRial,
+    costConsumedPercent: safeTopicPercent(totalEffectiveConsumedAmountRial, totalInitialCost),
+    costRemainingPercent: safeTopicPercent(totalRemainingAfterEffectiveRial, totalInitialCost),
+    anyNeedsOverlapReview: ambiguousTopicsCount > 0,
+    ambiguousTopicsCount,
+  };
+}

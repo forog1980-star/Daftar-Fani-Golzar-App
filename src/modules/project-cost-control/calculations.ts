@@ -1005,8 +1005,16 @@ export function computeWorkOrderExecutionSummary(
 ): ComputedWorkOrderExecutionSummary {
   const initialQuantity = safeFiniteNumber(wo.quantity);
   const initialAmount = calculateWorkOrderRowTotal(wo.quantity, wo.unitCost);
+  const seenReportIds = new Set<string>();
   const reports = allReports
-    .filter((r) => r && r.workOrderId === wo.id && r.projectId === wo.projectId)
+    .filter((r) => {
+      if (!r || r.workOrderId !== wo.id || r.projectId !== wo.projectId) return false;
+      if (r.id) {
+        if (seenReportIds.has(r.id)) return false;
+        seenReportIds.add(r.id);
+      }
+      return true;
+    })
     .slice()
     .sort((a, b) => {
       const d = (b.reportDate || '').localeCompare(a.reportDate || '');
@@ -1090,8 +1098,24 @@ export function computeProjectExecutionSummary(
   const validItemIds = new Set(
     items.filter((i) => i.projectId === projectId).map((i) => i.id)
   );
-  const projectWos = workOrders.filter((w) => w.projectId === projectId);
-  const projectReports = executionReports.filter((r) => r.projectId === projectId);
+  const seenWoIds = new Set<string>();
+  const projectWos = workOrders.filter((w) => {
+    if (!w || w.projectId !== projectId) return false;
+    if (w.id) {
+      if (seenWoIds.has(w.id)) return false;
+      seenWoIds.add(w.id);
+    }
+    return true;
+  });
+  const seenProjectReportIds = new Set<string>();
+  const projectReports = executionReports.filter((r) => {
+    if (!r || r.projectId !== projectId) return false;
+    if (r.id) {
+      if (seenProjectReportIds.has(r.id)) return false;
+      seenProjectReportIds.add(r.id);
+    }
+    return true;
+  });
 
   const byWorkOrder: Record<string, ComputedWorkOrderExecutionSummary> = {};
   const byTopic: ComputedProjectExecutionSummary['byTopic'] = {};
@@ -2224,9 +2248,15 @@ export function computeWorkOrderApprovedProgress(
 ): WorkOrderApprovedProgress {
   const initialQuantity = safeFiniteNumber(wo.quantity);
   const unit = String(wo.unit || '').trim();
-  const reports = executionReports.filter(
-    (r) => r && r.workOrderId === wo.id && r.projectId === wo.projectId
-  );
+  const seenReportIds = new Set<string>();
+  const reports = executionReports.filter((r) => {
+    if (!r || r.workOrderId !== wo.id || r.projectId !== wo.projectId) return false;
+    if (r.id) {
+      if (seenReportIds.has(r.id)) return false;
+      seenReportIds.add(r.id);
+    }
+    return true;
+  });
 
   let approvedQuantity = 0;
   let pendingQuantity = 0;

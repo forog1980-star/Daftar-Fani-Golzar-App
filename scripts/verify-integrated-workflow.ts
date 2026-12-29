@@ -180,7 +180,10 @@ test('1. نمونه کامل ۵۰ + ۵۰ + ۱۰۰ کتیبه با بودجه ۶�
   assert.equal(s1.workOrders[0].approvedQuantity, 50);
   assert.equal(s1.workOrders[0].remainingQuantity, 150);
   assert.equal(s1.totalCumulativeApprovedCostRial, 7_500_000_000);
-  assert.equal(s1.remainingProjectBudgetRial, 600_000_000_000 - s1.totalExpenseDocsAmountRial);
+  assert.equal(s1.totalExpenseDocsAmountRial, 0);
+  assert.equal(s1.hasMissingFinancialDocsForAcceptedWork, true);
+  assert.equal(s1.remainingProjectBudgetRial, 592_500_000_000);
+  assert.equal(s1.remainingBudgetAfterExpensesRial, 600_000_000_000);
   assert.equal(s1.remainingBudgetAfterApprovedWorkRial, 592_500_000_000);
   assert.equal(s1.initialWorkOrdersCommitmentRial, 30_000_000_000);
 
@@ -191,7 +194,7 @@ test('1. نمونه کامل ۵۰ + ۵۰ + ۱۰۰ کتیبه با بودجه ۶�
   assert.equal(s2.workOrders[0].approvedQuantity, 100);
   assert.equal(s2.workOrders[0].remainingQuantity, 100);
   assert.equal(s2.totalCumulativeApprovedCostRial, 15_000_000_000);
-  assert.equal(s2.remainingProjectBudgetRial, 600_000_000_000 - s2.totalExpenseDocsAmountRial);
+  assert.equal(s2.remainingProjectBudgetRial, 585_000_000_000);
   assert.equal(s2.remainingBudgetAfterApprovedWorkRial, 585_000_000_000);
 
   // Stage 3: +100 qty (cum 200, remaining 0)
@@ -201,7 +204,7 @@ test('1. نمونه کامل ۵۰ + ۵۰ + ۱۰۰ کتیبه با بودجه ۶�
   assert.equal(s3.workOrders[0].approvedQuantity, 200);
   assert.equal(s3.workOrders[0].remainingQuantity, 0);
   assert.equal(s3.totalCumulativeApprovedCostRial, 30_000_000_000);
-  assert.equal(s3.remainingProjectBudgetRial, 600_000_000_000 - s3.totalExpenseDocsAmountRial);
+  assert.equal(s3.remainingProjectBudgetRial, 570_000_000_000);
   assert.equal(s3.remainingBudgetAfterApprovedWorkRial, 570_000_000_000);
   assert.equal(s3.workOrders[0].initialUnitCost, 150_000_000);
 });

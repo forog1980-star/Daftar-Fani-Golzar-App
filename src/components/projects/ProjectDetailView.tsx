@@ -1739,10 +1739,16 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     }, true);
   };
 
-  const popRegisterReturn = () => {
-    const prevSnap = registerReturnStack[registerReturnStack.length - 1];
+  const popRegisterReturn = (targetIndex?: number) => {
+    const idx =
+      targetIndex !== undefined &&
+      targetIndex >= 0 &&
+      targetIndex < registerReturnStack.length
+        ? targetIndex
+        : registerReturnStack.length - 1;
+    const prevSnap = registerReturnStack[idx];
     if (!prevSnap) return false;
-    setRegisterReturnStack((prev) => prev.slice(0, -1));
+    setRegisterReturnStack((prev) => prev.slice(0, idx));
     setManageGroup(prevSnap.manageGroup);
     setManageSubViewOpen(prevSnap.manageSubViewOpen);
     setActiveRegister(prevSnap.activeRegister);
@@ -2302,7 +2308,18 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                             <span aria-hidden="true">←</span>
                             <button
                               type="button"
-                              onClick={handleManageBack}
+                              onClick={() => {
+                                if (activeRegisterDirty) {
+                                  const saveFn = getActiveRegisterSaveFn();
+                                  setPendingNavSaveFn(saveFn ? () => saveFn : null);
+                                  setPendingNavAction(() => () => {
+                                    clearActiveRegisterDirty();
+                                    popRegisterReturn(idx);
+                                  });
+                                  return;
+                                }
+                                popRegisterReturn(idx);
+                              }}
                               className="font-medium text-[#243B5A] hover:underline cursor-pointer"
                             >
                               {meta?.label || snap.activeRegister}
@@ -2712,11 +2729,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
                 onOpenWorkOrderDetail={(woId) => {
                   setJumpWoId(woId);
-                  handleSelectRegister('work-orders');
+                  handleSelectRegister('work-orders', undefined, {
+                    pushReturnFromWorkOrders: true,
+                  });
                 }}
                 onOpenTopicDetail={(topicId) => {
                   setJumpTopicId(topicId);
-                  handleSelectRegister('topics');
+                  handleSelectRegister('topics', undefined, {
+                    pushReturnFromWorkOrders: true,
+                  });
                 }}
                 onDirtyChange={setExpensesDirty}
                 saveHandlerRef={expensesSaveHandlerRef}
@@ -2741,7 +2762,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 onSaveLedger={handleSaveCostLedger}
                 onOpenWorkOrderDetail={(woId) => {
                   setJumpWoId(woId);
-                  handleSelectRegister('work-orders');
+                  handleSelectRegister('work-orders', undefined, {
+                    pushReturnFromWorkOrders: true,
+                  });
                 }}
                 onDirtyChange={setReviewDirty}
                 saveHandlerRef={reviewSaveHandlerRef}

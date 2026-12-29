@@ -248,13 +248,16 @@ async function run() {
     updatedAt: '2026-04-20T08:00:00.000Z',
   });
 
-  // Execution work is 30B, actual expenses still 0 -> remaining budget MUST stay 600B!
+  // Execution work is 30B, actual expenses still 0 -> accepted work MUST immediately reduce remaining credit to 570B!
   const mAfterExec = computeTechnicalOfficeProjectMetrics({ project, budget, ledger });
   assert.equal(mAfterExec.actualApprovedWorkRial, 30_000_000_000);
   assert.equal(mAfterExec.expenseDocsTotalRial, 0);
-  assert.equal(mAfterExec.remainingBudgetRial, 600_000_000_000);
+  assert.equal(mAfterExec.effectiveConsumedCreditRial, 30_000_000_000);
+  assert.equal(mAfterExec.hasMissingFinancialDocsForAcceptedWork, true);
+  assert.equal(mAfterExec.remainingBudgetRial, 570_000_000_000);
+  assert.equal(mAfterExec.remainingBudgetAfterExpensesRial, 600_000_000_000);
   assert.equal(mAfterExec.remainingBudgetAfterApprovedWorkRial, 570_000_000_000);
-  console.log('[2/8] Staged execution guard OK: 50 -> reject 151 -> reject dup ER-01 -> 50 -> 100 (work=30B, budget still 600B)');
+  console.log('[2/8] Staged execution guard OK: 50 -> reject 151 -> reject dup ER-01 -> 50 -> 100 (work=30B, remaining=570B, no fake expense doc)');
 
   // [3] Register 3 actual expense documents across categories & link scopes
   const defaults = getProjectCostCategories(ledger);
@@ -307,9 +310,12 @@ async function run() {
   assert.equal(expTotals.byWorkOrder[WO_ID].totalAmountRial, 12_000_000_000);
   assert.equal(expTotals.byTopic[TOPIC_ID].totalAmountRial, 15_000_000_000); // 12B (from WO) + 3B (direct topic)
 
+  // Effective consumption = max(30B work, 12B WO-linked doc) + 3B topic doc + 5B standalone doc = 38B -> remaining = 562B (NOT 550B!)
   const mExp = computeTechnicalOfficeProjectMetrics({ project, budget, ledger });
   assert.equal(mExp.expenseDocsTotalRial, 20_000_000_000);
-  assert.equal(mExp.remainingBudgetRial, 580_000_000_000);
+  assert.equal(mExp.effectiveConsumedCreditRial, 38_000_000_000);
+  assert.equal(mExp.remainingBudgetRial, 562_000_000_000);
+  assert.equal(mExp.remainingBudgetAfterExpensesRial, 580_000_000_000);
   assert.equal(mExp.actualApprovedWorkRial, 30_000_000_000, 'Expenses must NOT mutate approved work');
 
   const wf = computeIntegratedProjectWorkflowSummary({
@@ -321,9 +327,11 @@ async function run() {
     projectEvents: [],
   });
   assert.equal(wf.totalExpenseDocsAmountRial, 20_000_000_000);
-  assert.equal(wf.remainingProjectBudgetRial, 580_000_000_000);
+  assert.equal(wf.effectiveConsumedCreditRial, 38_000_000_000);
+  assert.equal(wf.remainingProjectBudgetRial, 562_000_000_000);
+  assert.equal(wf.remainingBudgetAfterExpensesRial, 580_000_000_000);
   assert.equal(wf.workOrders[0].approvedQuantity, 200, 'Expenses must NOT change execution quantity');
-  console.log('[3/8] 3 Expense docs OK: total=20B, remaining=580B (zero double deduction, zero qty change)');
+  console.log('[3/8] 3 Expense docs OK: total=20B, effective=38B, remaining=562B (zero double deduction of linked 12B doc, zero qty change)');
 
   // [4] Deduplication check: legacy doc with same ID MUST NOT double count
   ledger.executionReports[0].expenseDocs = [
@@ -640,9 +648,11 @@ async function run() {
     budget,
     ledger: overBudgetLedger,
   });
+  // Over-budget check: WO-01 effective=max(30B work, 13B linked)=30B + 3B topic + 600B standalone = 633B -> remaining = -33B (expense-only ref = -16B)
   assert.ok(overMetrics.remainingBudgetRial < 0, 'Over-budget remaining MUST be negative');
-  assert.equal(overMetrics.remainingBudgetRial, -16_000_000_000);
-  console.log('[11/18] Save-boundary ceiling/duplicate/concurrency guard + over-budget negative balance OK (-16B)');
+  assert.equal(overMetrics.remainingBudgetRial, -33_000_000_000);
+  assert.equal(overMetrics.remainingBudgetAfterExpensesRial, -16_000_000_000);
+  console.log('[11/18] Save-boundary ceiling/duplicate/concurrency guard + over-budget negative balance OK (-33B effective / -16B expense-only)');
 
   // [12/18] Stage reordering preserves all stage data, IDs, order reindexing & scheduleHistory
   const initialStages = [

@@ -16,7 +16,7 @@ import {
   getEffectiveWorkOrderStageIds,
   getEffectiveWorkOrderStatus,
 } from './calculations';
-import { computeProjectExpenseTotals } from './expenseLedger';
+import { computeProjectExpenseTotals, ProjectExpenseTotalsSummary } from './expenseLedger';
 import {
   ComputedIntegratedProjectWorkflowSummary,
   ComputedIntegratedWorkOrderStage,
@@ -489,7 +489,16 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     });
   }
 
-  const remainingProjectBudgetRial = initialBudgetRial - totalExpenseDocsAmountRial;
+  const effectiveConsumption = computeEffectiveProjectConsumption({
+    projectId: project.id,
+    workOrders: projectWos,
+    executionReports: uniqueReports,
+    unifiedExpenses,
+  });
+
+  const remainingProjectBudgetRial =
+    initialBudgetRial - effectiveConsumption.effectiveConsumedCreditRial;
+  const remainingBudgetAfterExpensesRial = initialBudgetRial - totalExpenseDocsAmountRial;
   const remainingBudgetAfterApprovedWorkRial =
     initialBudgetRial - totalCumulativeApprovedCostRial;
 
@@ -514,7 +523,13 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     totalCumulativeApprovedCostRial,
     totalPendingStageCostRial,
     totalExpenseDocsAmountRial,
+    unlinkedApprovedWorkRial: effectiveConsumption.unlinkedApprovedWorkRial,
+    standaloneExpenseDocsRial: effectiveConsumption.unlinkedExpensesRial,
+    effectiveConsumedCreditRial: effectiveConsumption.effectiveConsumedCreditRial,
+    hasMissingFinancialDocsForAcceptedWork:
+      effectiveConsumption.hasMissingFinancialDocsForAcceptedWork,
     remainingProjectBudgetRial,
+    remainingBudgetAfterExpensesRial,
     remainingBudgetAfterApprovedWorkRial,
     submittedStatementsAmountRial: safeNum(finLedger.submittedGrossTotal),
     approvedStatementsAmountRial: safeNum(finLedger.approvedPayableTotal),
@@ -525,6 +540,120 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     latestSupervisorApproval,
     canIssueFinalStatement,
     supervisorWarningMessage: canIssueFinalStatement ? null : SUPERVISOR_PENDING_WARNING,
+  };
+}
+
+export interface EffectiveProjectConsumptionBreakdown {
+  totalApprovedWorkRial: number;
+  totalActiveExpensesRial: number;
+  activeWoLinkedExpensesRial: number;
+  unlinkedExpensesRial: number;
+  unlinkedApprovedWorkRial: number;
+  effectiveConsumedCreditRial: number;
+  hasMissingFinancialDocsForAcceptedWork: boolean;
+  byWorkOrder: Record<
+    string,
+    {
+      approvedWorkRial: number;
+      linkedExpensesRial: number;
+      uncoveredApprovedWorkRial: number;
+      effectiveConsumedRial: number;
+    }
+  >;
+}
+
+/**
+ * Single authoritative formula for effective project credit consumption (zero double-count):
+ *
+ *   For every active (non-canceled) work order w:
+ *     effective(w) = max(approvedWork(w), linkedExpenseDocs(w))
+ *
+ *   Plus every active expense doc NOT linked to an active work order
+ *   (project-level standalone docs, topic-only docs, or docs pointing to canceled WOs):
+ *     unlinkedExpenses = totalActiveExpenses - sum(linkedExpenseDocs(w))
+ *
+ *   effectiveConsumedCreditRial = sum(effective(w)) + unlinkedExpenses
+ *                               = totalActiveExpenses + sum(max(0, approvedWork(w) - linkedExpenseDocs(w)))
+ *
+ * Properties:
+ * - Accepted work ('تأیید فنی') IMMEDIATELY reduces remaining credit even when no expense doc exists.
+ * - Never fabricates fake expense documents from accepted work.
+ * - Never double-deducts a linked expense doc on top of accepted work for the same work order.
+ * - Standalone / topic-only / unlinked expenses always deduct separately.
+ * - Statements and supervisor approvals never add a second deduction.
+ */
+export function computeEffectiveProjectConsumption(params: {
+  projectId: string;
+  workOrders: CostControlWorkOrder[];
+  executionReports: WorkOrderExecutionReport[];
+  unifiedExpenses: ProjectExpenseTotalsSummary;
+}): EffectiveProjectConsumptionBreakdown {
+  const activeWorkOrders = (params.workOrders ?? []).filter(
+    (wo) =>
+      wo &&
+      wo.projectId === params.projectId &&
+      getEffectiveWorkOrderStatus(wo) !== 'لغوشده'
+  );
+  const activeWoIds = new Set(activeWorkOrders.map((wo) => wo.id));
+
+  // Deduplicate execution reports by ID (same guard as workflow/metrics engines)
+  const approvedWorkByWo = new Map<string, number>();
+  const seenReportIds = new Set<string>();
+  let totalApprovedWorkRial = 0;
+
+  for (const r of params.executionReports ?? []) {
+    if (!r || !r.id || r.projectId !== params.projectId || seenReportIds.has(r.id)) continue;
+    seenReportIds.add(r.id);
+    if (r.status !== 'تأیید فنی') continue;
+    if (!activeWoIds.has(r.workOrderId)) continue;
+    const amt = calculateExecutionReportAmount(r.quantity, r.unitCost);
+    totalApprovedWorkRial += amt;
+    approvedWorkByWo.set(r.workOrderId, (approvedWorkByWo.get(r.workOrderId) ?? 0) + amt);
+  }
+
+  let activeWoLinkedExpensesRial = 0;
+  let unlinkedApprovedWorkRial = 0;
+  let sumEffectiveWoRial = 0;
+  const byWorkOrder: EffectiveProjectConsumptionBreakdown['byWorkOrder'] = {};
+
+  for (const wo of activeWorkOrders) {
+    const approvedWorkRial = Math.max(0, safeNum(approvedWorkByWo.get(wo.id) ?? 0));
+    const linkedExpensesRial = Math.max(
+      0,
+      safeNum(params.unifiedExpenses.byWorkOrder[wo.id]?.totalAmountRial ?? 0)
+    );
+    const uncoveredApprovedWorkRial = Math.max(0, approvedWorkRial - linkedExpensesRial);
+    const effectiveConsumedRial = Math.max(approvedWorkRial, linkedExpensesRial);
+
+    activeWoLinkedExpensesRial += linkedExpensesRial;
+    unlinkedApprovedWorkRial += uncoveredApprovedWorkRial;
+    sumEffectiveWoRial += effectiveConsumedRial;
+
+    byWorkOrder[wo.id] = {
+      approvedWorkRial,
+      linkedExpensesRial,
+      uncoveredApprovedWorkRial,
+      effectiveConsumedRial,
+    };
+  }
+
+  const totalActiveExpensesRial = Math.max(
+    0,
+    safeNum(params.unifiedExpenses.totalActualExpenseRial)
+  );
+  const unlinkedExpensesRial = Math.max(0, totalActiveExpensesRial - activeWoLinkedExpensesRial);
+  const effectiveConsumedCreditRial = sumEffectiveWoRial + unlinkedExpensesRial;
+
+  return {
+    totalApprovedWorkRial,
+    totalActiveExpensesRial,
+    activeWoLinkedExpensesRial,
+    unlinkedExpensesRial,
+    unlinkedApprovedWorkRial,
+    effectiveConsumedCreditRial,
+    hasMissingFinancialDocsForAcceptedWork:
+      totalApprovedWorkRial > 0 && totalActiveExpensesRial === 0,
+    byWorkOrder,
   };
 }
 

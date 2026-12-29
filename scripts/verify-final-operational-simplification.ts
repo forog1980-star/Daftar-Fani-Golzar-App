@@ -227,7 +227,8 @@ async function main() {
     assert.equal(metricsBeforeStmt.approvedBudgetRial, 100_000_000_000);
     assert.equal(metricsBeforeStmt.workOrderCommitmentRial, 20_000_000_000);
     assert.equal(metricsBeforeStmt.actualApprovedWorkRial, 8_000_000_000);
-    assert.equal(metricsBeforeStmt.remainingBudgetRial, 100_000_000_000 - metricsBeforeStmt.expenseDocsTotalRial);
+    assert.equal(metricsBeforeStmt.remainingBudgetRial, 92_000_000_000);
+    assert.equal(metricsBeforeStmt.remainingBudgetAfterExpensesRial, 100_000_000_000 - metricsBeforeStmt.expenseDocsTotalRial);
     assert.equal(metricsBeforeStmt.remainingBudgetAfterApprovedWorkRial, 92_000_000_000);
 
     // Draft statement from rep1 + rep2 -> NO double counting
@@ -309,7 +310,8 @@ async function main() {
       ledger: reloaded,
     });
     assert.equal(metricsAfterSent.actualApprovedWorkRial, 8_000_000_000);
-    assert.equal(metricsAfterSent.remainingBudgetRial, 100_000_000_000 - metricsAfterSent.expenseDocsTotalRial);
+    assert.equal(metricsAfterSent.remainingBudgetRial, 92_000_000_000);
+    assert.equal(metricsAfterSent.remainingBudgetAfterExpensesRial, 100_000_000_000 - metricsAfterSent.expenseDocsTotalRial);
     assert.equal(metricsAfterSent.remainingBudgetAfterApprovedWorkRial, 92_000_000_000);
     assert.equal(metricsAfterSent.issuedOrSentStatementsAmountRial, 8_000_000_000);
   });
@@ -341,7 +343,8 @@ async function main() {
     };
     const m = computeTechnicalOfficeProjectMetrics({ project, budget, ledger: afterDeleteRep2 });
     assert.equal(m.actualApprovedWorkRial, 5_000_000_000);
-    assert.equal(m.remainingBudgetRial, 100_000_000_000 - m.expenseDocsTotalRial);
+    assert.equal(m.remainingBudgetRial, 95_000_000_000);
+    assert.equal(m.remainingBudgetAfterExpensesRial, 100_000_000_000 - m.expenseDocsTotalRial);
     assert.equal(m.remainingBudgetAfterApprovedWorkRial, 95_000_000_000);
   });
 
@@ -487,7 +490,8 @@ async function main() {
     });
     assert.equal(m.actualApprovedWorkRial, 5_000_000_000);
     assert.equal(m.expenseDocsTotalRial, 2_200_000_000);
-    assert.equal(m.remainingBudgetRial, 97_800_000_000);
+    assert.equal(m.remainingBudgetRial, 95_000_000_000);
+    assert.equal(m.remainingBudgetAfterExpensesRial, 97_800_000_000);
     assert.equal(m.remainingBudgetAfterApprovedWorkRial, 95_000_000_000);
   });
 
@@ -540,7 +544,8 @@ async function main() {
 
     const m = computeTechnicalOfficeProjectMetrics({ project, budget, ledger: g2.nextLedger });
     assert.equal(m.actualApprovedWorkRial, 8_000_000_000);
-    assert.equal(m.remainingBudgetRial, 100_000_000_000 - m.expenseDocsTotalRial);
+    assert.equal(m.remainingBudgetRial, 92_000_000_000);
+    assert.equal(m.remainingBudgetAfterExpensesRial, 100_000_000_000 - m.expenseDocsTotalRial);
     assert.equal(m.remainingBudgetAfterApprovedWorkRial, 92_000_000_000);
   });
 
@@ -640,7 +645,8 @@ async function main() {
       },
     });
     assert.equal(m.actualApprovedWorkRial, 5_000_000_000);
-    assert.equal(m.remainingBudgetRial, 100_000_000_000 - m.expenseDocsTotalRial);
+    assert.equal(m.remainingBudgetRial, 95_000_000_000);
+    assert.equal(m.remainingBudgetAfterExpensesRial, 100_000_000_000 - m.expenseDocsTotalRial);
     assert.equal(m.remainingBudgetAfterApprovedWorkRial, 95_000_000_000);
   });
 

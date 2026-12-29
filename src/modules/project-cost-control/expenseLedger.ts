@@ -78,8 +78,16 @@ export interface ProjectBudgetSummary {
   totalActualExpenseRial: number;
   totalApprovedWorkRial: number;
   totalCommitmentRial: number;
-  /** Primary rule: بودجه مصوب − مجموع هزینه واقعی ثبت‌شده (بدون دوباره‌کسر کارکرد) */
+  /** Authoritative effective consumed credit (zero double-count); defaults to totalActualExpenseRial when omitted */
+  effectiveConsumedCreditRial?: number;
+  /** Accepted work not yet covered by linked work-order expense documents */
+  unlinkedApprovedWorkRial?: number;
+  /** True when accepted work > 0 and no actual expense documents are recorded */
+  hasMissingFinancialDocsForAcceptedWork?: boolean;
+  /** Primary rule: بودجه مصوب − مصرف مؤثر (بدون دوباره‌شماری کارکرد و اسناد هزینه) */
   remainingBudgetRial: number;
+  /** Reference figure: بودجه مصوب − مجموع اسناد هزینه فعال */
+  remainingBudgetAfterExpensesRial?: number;
   /** Reference figure: بودجه مصوب − کارکرد تأییدشده */
   remainingBudgetAfterApprovedWorkRial: number;
   /** Reference figure: بودجه مصوب − تعهد دستورکارها */
@@ -567,25 +575,46 @@ export function computeProjectExpenseTotals(
 /**
  * Computes separated project budget summary.
  * Rule:
- *   remainingBudgetRial = approvedBudgetRial - totalActualExpenseRial
- * Strictly avoids double-deducting BOTH execution work AND actual expense docs.
+ *   When `effectiveConsumedCreditRial` is provided (from `computeEffectiveProjectConsumption`):
+ *     remainingBudgetRial = approvedBudgetRial - effectiveConsumedCreditRial
+ *   Otherwise (backward-compatible aggregate-only mode):
+ *     remainingBudgetRial = approvedBudgetRial - totalActualExpenseRial
+ * Strictly avoids double-deducting BOTH execution work AND linked actual expense docs.
  */
 export function computeProjectBudgetSummary(params: {
   approvedBudgetRial: number;
   totalActualExpenseRial: number;
   totalApprovedWorkRial: number;
   totalCommitmentRial: number;
+  effectiveConsumedCreditRial?: number;
+  unlinkedApprovedWorkRial?: number;
 }): ProjectBudgetSummary {
   const approvedBudgetRial = safeNum(params.approvedBudgetRial);
   const totalActualExpenseRial = Math.max(0, safeNum(params.totalActualExpenseRial));
   const totalApprovedWorkRial = Math.max(0, safeNum(params.totalApprovedWorkRial));
   const totalCommitmentRial = Math.max(0, safeNum(params.totalCommitmentRial));
+  const hasExplicitEffective =
+    params.effectiveConsumedCreditRial !== undefined &&
+    Number.isFinite(params.effectiveConsumedCreditRial);
+  const effectiveConsumedCreditRial = hasExplicitEffective
+    ? Math.max(0, safeNum(params.effectiveConsumedCreditRial))
+    : totalActualExpenseRial;
+  const unlinkedApprovedWorkRial =
+    params.unlinkedApprovedWorkRial !== undefined &&
+    Number.isFinite(params.unlinkedApprovedWorkRial)
+      ? Math.max(0, safeNum(params.unlinkedApprovedWorkRial))
+      : 0;
   return {
     approvedBudgetRial,
     totalActualExpenseRial,
     totalApprovedWorkRial,
     totalCommitmentRial,
-    remainingBudgetRial: approvedBudgetRial - totalActualExpenseRial,
+    effectiveConsumedCreditRial,
+    unlinkedApprovedWorkRial,
+    hasMissingFinancialDocsForAcceptedWork:
+      totalApprovedWorkRial > 0 && totalActualExpenseRial === 0,
+    remainingBudgetRial: approvedBudgetRial - effectiveConsumedCreditRial,
+    remainingBudgetAfterExpensesRial: approvedBudgetRial - totalActualExpenseRial,
     remainingBudgetAfterApprovedWorkRial: approvedBudgetRial - totalApprovedWorkRial,
     remainingBudgetAfterCommitmentRial: approvedBudgetRial - totalCommitmentRial,
   };

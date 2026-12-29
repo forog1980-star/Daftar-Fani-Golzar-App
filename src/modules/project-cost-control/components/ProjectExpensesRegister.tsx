@@ -38,6 +38,7 @@ import {
   voidOrDeleteExpenseDocument,
   UnifiedExpenseDocView,
 } from '../expenseLedger';
+import { computeEffectiveProjectConsumption } from '../integratedWorkflow';
 import { ProjectCostControlLedger } from '../types';
 
 export interface ProjectExpensesRegisterProps {
@@ -137,13 +138,21 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
     const totalApprovedWorkRial = (ledger.executionReports ?? [])
       .filter((r) => r && r.projectId === project.id && r.status === 'تأیید فنی')
       .reduce((sum, r) => sum + calculateExecutionReportAmount(r.quantity, r.unitCost), 0);
+    const effective = computeEffectiveProjectConsumption({
+      projectId: project.id,
+      workOrders: ledger.workOrders,
+      executionReports: ledger.executionReports ?? [],
+      unifiedExpenses: expenseTotals,
+    });
     return computeProjectBudgetSummary({
       approvedBudgetRial: Number(budget?.approvedCredit) || 0,
       totalActualExpenseRial: expenseTotals.totalActualExpenseRial,
       totalApprovedWorkRial,
       totalCommitmentRial,
+      effectiveConsumedCreditRial: effective.effectiveConsumedCreditRial,
+      unlinkedApprovedWorkRial: effective.unlinkedApprovedWorkRial,
     });
-  }, [budget?.approvedCredit, expenseTotals.totalActualExpenseRial, ledger.executionReports, ledger.workOrders, project.id]);
+  }, [budget?.approvedCredit, expenseTotals, ledger.executionReports, ledger.workOrders, project.id]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -418,7 +427,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
           <div>
             <div className="font-bold">هشدار اضافه‌هزینه پروژه</div>
             <div className="mt-0.5 tabular-nums">
-              مجموع هزینه واقعی اسناد فعال ({formatRialFaSigned(budgetSummary.totalActualExpenseRial)}) به میزان{' '}
+              مصرف مؤثر پروژه ({formatRialFaSigned(budgetSummary.effectiveConsumedCreditRial ?? budgetSummary.totalActualExpenseRial)}) به میزان{' '}
               <strong>{formatRialFaSigned(Math.abs(budgetSummary.remainingBudgetRial))}</strong> از بودجه مصوب پروژه فراتر رفته است.
             </div>
           </div>
@@ -490,7 +499,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               budgetSummary.remainingBudgetRial < 0 ? 'text-[#8A2E2E]' : 'text-[#1E4D38]'
             }`}
           >
-            مانده بودجه پروژه (مصوب − هزینه واقعی)
+            مانده بودجه پروژه (مصوب − مصرف مؤثر)
           </div>
           <div
             className={`mt-1 text-sm font-bold ${
@@ -502,7 +511,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
           <div className="text-[10px] text-[#526071]">
             {budgetSummary.remainingBudgetRial < 0
               ? 'اضافه‌هزینه نسبت به بودجه مصوب'
-              : 'بدون دوباره‌کسر کارکرد اجرایی'}
+              : 'بدون دوباره‌شماری کارکرد و اسناد مرتبط'}
           </div>
         </div>
         <div className="rounded-xl border border-[#E2DDD0] bg-white p-3">

@@ -234,6 +234,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   const executionReports = ledger.executionReports ?? [];
 
   const [subTab, setSubTab] = useState<RegisterSubTab>('cases');
+  const [returnSubTab, setReturnSubTab] = useState<RegisterSubTab>('cases');
   const [viewMode, setViewMode] = useState<CaseViewMode>('list');
   const [activeDossierId, setActiveDossierId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -348,6 +349,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
     if (initialOpenDossierId) {
       const found = dossiers.find((d) => d.id === initialOpenDossierId);
       if (found) {
+        setReturnSubTab('cases');
         setSubTab('cases');
         setActiveDossierId(found.id);
         setDraft(structuredClone(found));
@@ -397,7 +399,11 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
     setViewMode('create');
   };
 
-  const openDossierWorkspace = (d: WorkOrderReviewDossier) => {
+  const openDossierWorkspace = (
+    d: WorkOrderReviewDossier,
+    originSubTab: RegisterSubTab = 'cases'
+  ) => {
+    setReturnSubTab(originSubTab);
     setActiveDossierId(d.id);
     setDraft(structuredClone(d));
     setDUnit(d.technical.unit || 'عدد');
@@ -1162,7 +1168,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <button
               type="button"
               onClick={() => {
-                if (subTab !== 'cases') setSubTab('cases');
+                if (subTab === 'cases' && viewMode === 'list') return;
+                requestGuardedBack(() => {
+                  setSubTab('cases');
+                  setViewMode('list');
+                  setReturnSubTab('cases');
+                });
               }}
               className={`rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
                 subTab === 'cases'
@@ -1176,7 +1187,10 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
               type="button"
               onClick={() => {
                 if (subTab === 'ledger') return;
-                requestGuardedBack(() => setSubTab('ledger'));
+                requestGuardedBack(() => {
+                  setSubTab('ledger');
+                  setViewMode('list');
+                });
               }}
               className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
                 subTab === 'ledger'
@@ -1326,7 +1340,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => openDossierWorkspace(d)}
+                            onClick={() => openDossierWorkspace(d, 'cases')}
                             className="rounded border border-[#243B5A] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#243B5A] hover:bg-[#EEF3F9] cursor-pointer"
                           >
                             {d.status === 'نهایی‌شده' || d.status === 'بسته‌شده'
@@ -1492,11 +1506,18 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => requestGuardedBack(() => setViewMode('list'))}
+                onClick={() =>
+                  requestGuardedBack(() => {
+                    setViewMode('list');
+                    setSubTab(returnSubTab);
+                  })
+                }
                 className="inline-flex items-center gap-1 rounded-lg border border-[#CAD6E6] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1D3250] hover:bg-[#E5EBF2] cursor-pointer"
               >
                 <ArrowRight className="h-3.5 w-3.5" />
-                بازگشت به فهرست پرونده‌ها
+                {returnSubTab === 'ledger'
+                  ? 'بازگشت به دفتر کل'
+                  : 'بازگشت به فهرست پرونده‌ها'}
               </button>
               <span className="text-sm font-bold text-[#1D3250] tabular-nums">
                 {toPersianDigits(draft.caseNumber)}
@@ -2826,10 +2847,16 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-6 text-xs">
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5 text-xs">
             <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
-              <div className="text-[10.5px] text-[#64707D]">مبلغ اسناد هزینه</div>
+              <div className="text-[10.5px] text-[#64707D]">مبلغ اسناد هزینه معتبر</div>
               <RialTomanDisplay amount={ledgerSummary.totalExpenseDocsAmount} />
+              {ledgerSummary.totalAcceptedWorkAmount > 0 &&
+                ledgerSummary.totalExpenseDocsAmount === 0 && (
+                  <div className="mt-0.5 text-[10px] font-semibold text-[#7A520D]">
+                    سند مالی ثبت نشده
+                  </div>
+                )}
             </div>
             <div className="rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
               <div className="text-[10.5px] text-[#64707D]">کارکرد بررسی‌شده</div>
@@ -2871,10 +2898,11 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                     <th className="px-2.5 py-2.5 font-semibold">دوره</th>
                     <th className="px-2.5 py-2.5 font-semibold">کارکرد بررسی/تأیید</th>
                     <th className="px-2.5 py-2.5 font-semibold">کارکرد قابل‌قبول</th>
-                    <th className="px-2.5 py-2.5 font-semibold">اسناد هزینه</th>
+                    <th className="px-2.5 py-2.5 font-semibold">اسناد هزینه معتبر</th>
                     <th className="px-2.5 py-2.5 font-semibold">صورت‌وضعیت ارائه‌شده</th>
                     <th className="px-2.5 py-2.5 font-semibold">صورت‌وضعیت تأییدشده</th>
                     <th className="px-2.5 py-2.5 font-semibold">تاریخ نهایی‌سازی</th>
+                    <th className="px-2.5 py-2.5 font-semibold">وضعیت پرونده</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECE7DC] bg-white">
@@ -2885,7 +2913,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                           type="button"
                           onClick={() => {
                             const found = dossiers.find((d) => d.id === row.dossierId);
-                            if (found) openDossierWorkspace(found);
+                            if (found) openDossierWorkspace(found, 'ledger');
                           }}
                           className="inline-flex items-center gap-1 underline hover:text-[#243B5A] cursor-pointer"
                         >
@@ -2915,6 +2943,11 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                       </td>
                       <td className="px-2.5 py-2">
                         <RialTomanDisplay amount={row.expenseDocsAmount} />
+                        {row.acceptedWorkAmount > 0 && row.expenseDocsAmount === 0 && (
+                          <div className="mt-0.5 text-[10px] font-semibold text-[#7A520D]">
+                            سند مالی ثبت نشده
+                          </div>
+                        )}
                       </td>
                       <td className="px-2.5 py-2">
                         <RialTomanDisplay amount={row.submittedStatementAmount} />
@@ -2927,6 +2960,15 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                       </td>
                       <td className="px-2.5 py-2 tabular-nums">
                         {formatJalaliDate(row.finalizedDate)}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-semibold ${statusBadgeClass(
+                            row.status
+                          )}`}
+                        >
+                          {row.status}
+                        </span>
                       </td>
                     </tr>
                   ))}
@@ -2949,6 +2991,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                     </td>
                     <td className="px-2.5 py-2.5">
                       <RialTomanDisplay amount={ledgerSummary.totalExpenseDocsAmount} />
+                      {ledgerSummary.totalAcceptedWorkAmount > 0 &&
+                        ledgerSummary.totalExpenseDocsAmount === 0 && (
+                          <div className="mt-0.5 text-[10px] font-semibold text-[#7A520D]">
+                            سند مالی ثبت نشده
+                          </div>
+                        )}
                     </td>
                     <td className="px-2.5 py-2.5">
                       <RialTomanDisplay amount={ledgerSummary.totalSubmittedStatementAmount} />
@@ -2959,6 +3007,7 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
                         className="font-bold text-[#1E4D38]"
                       />
                     </td>
+                    <td className="px-2.5 py-2.5">—</td>
                     <td className="px-2.5 py-2.5">—</td>
                   </tr>
                 </tfoot>

@@ -1082,8 +1082,18 @@ export interface ComputedIntegratedProjectWorkflowSummary {
   totalPendingStageCostRial: number;
   /** Deduplicated sum of active actual expense docs across canonical ledger, stages & review dossiers */
   totalExpenseDocsAmountRial: number;
-  /** Formula: initialBudgetRial - totalExpenseDocsAmountRial (never double-deducts work + expenses) */
+  /** Portion of accepted ('تأیید فنی') work NOT covered by linked expense docs on the same work order */
+  unlinkedApprovedWorkRial?: number;
+  /** Active expense docs not linked to any active work order (project-level / topic-only / canceled WO) */
+  standaloneExpenseDocsRial?: number;
+  /** Authoritative effective consumed credit (zero double-count): sum(max(approvedWork, linkedWoExpenses)) + unlinkedExpenses */
+  effectiveConsumedCreditRial?: number;
+  /** True when accepted technical work > 0 while zero active expense documents are registered */
+  hasMissingFinancialDocsForAcceptedWork?: boolean;
+  /** Formula: initialBudgetRial - effectiveConsumedCreditRial (immediate accepted-work impact, zero double-deduction) */
   remainingProjectBudgetRial: number;
+  /** Reference only: initialBudgetRial - totalExpenseDocsAmountRial */
+  remainingBudgetAfterExpensesRial?: number;
   /** Reference only: initialBudgetRial - totalCumulativeApprovedCostRial */
   remainingBudgetAfterApprovedWorkRial?: number;
   /** Authoritative figures straight from locked `calculateProjectFinancialLedger` */
@@ -1272,8 +1282,18 @@ export interface TechnicalOfficeProjectMetrics {
   actualApprovedWorkRial: number;
   pendingWorkRial: number;
   expenseDocsTotalRial: number;
-  /** Formula: approvedBudgetRial - expenseDocsTotalRial (actual expenses only, never double-deducts approved work) */
+  /** Portion of accepted ('تأیید فنی') work NOT covered by linked expense docs on the same work order */
+  unlinkedApprovedWorkRial?: number;
+  /** Active expense docs not linked to any active work order */
+  standaloneExpenseDocsRial?: number;
+  /** Authoritative effective consumed credit (zero double-count): sum(max(approvedWork, linkedWoExpenses)) + unlinkedExpenses */
+  effectiveConsumedCreditRial?: number;
+  /** True when accepted technical work > 0 while zero active expense documents are registered */
+  hasMissingFinancialDocsForAcceptedWork?: boolean;
+  /** Formula: approvedBudgetRial - effectiveConsumedCreditRial (immediate accepted-work impact, zero double-deduction) */
   remainingBudgetRial: number;
+  /** Reference only: approvedBudgetRial - expenseDocsTotalRial */
+  remainingBudgetAfterExpensesRial?: number;
   /** Reference only: approvedBudgetRial - actualApprovedWorkRial */
   remainingBudgetAfterApprovedWorkRial?: number;
   expenseDocsCount?: number;

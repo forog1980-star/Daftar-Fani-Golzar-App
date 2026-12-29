@@ -7,7 +7,7 @@ import {
   getEffectiveWorkOrderStatus,
 } from './calculations';
 import { computeProjectExpenseTotals } from './expenseLedger';
-import { resolveTopicTitleById } from './integratedWorkflow';
+import { computeEffectiveProjectConsumption, resolveTopicTitleById } from './integratedWorkflow';
 import {
   CostControlWorkOrder,
   MissingStatementFieldDiagnostic,
@@ -151,6 +151,12 @@ export function computeTechnicalOfficeProjectMetrics(params: {
 
   const unifiedExpenses = computeProjectExpenseTotals(ledger);
   const expenseDocsTotalRial = unifiedExpenses.totalActualExpenseRial;
+  const effectiveConsumption = computeEffectiveProjectConsumption({
+    projectId: project.id,
+    workOrders: ledger.workOrders ?? [],
+    executionReports: ledger.executionReports ?? [],
+    unifiedExpenses,
+  });
 
   const statements = (ledger.projectStatements ?? []).filter(
     (s) => s && s.projectId === project.id
@@ -187,10 +193,16 @@ export function computeTechnicalOfficeProjectMetrics(params: {
     actualApprovedWorkRial,
     pendingWorkRial,
     expenseDocsTotalRial,
+    unlinkedApprovedWorkRial: effectiveConsumption.unlinkedApprovedWorkRial,
+    standaloneExpenseDocsRial: effectiveConsumption.unlinkedExpensesRial,
+    effectiveConsumedCreditRial: effectiveConsumption.effectiveConsumedCreditRial,
+    hasMissingFinancialDocsForAcceptedWork:
+      effectiveConsumption.hasMissingFinancialDocsForAcceptedWork,
     expenseDocsCount: unifiedExpenses.activeDocsCount,
     manualReviewDocsCount: unifiedExpenses.manualReviewDocsCount,
     potentialDuplicatesCount: unifiedExpenses.potentialDuplicatesCount,
-    remainingBudgetRial: approvedBudgetRial - expenseDocsTotalRial,
+    remainingBudgetRial: approvedBudgetRial - effectiveConsumption.effectiveConsumedCreditRial,
+    remainingBudgetAfterExpensesRial: approvedBudgetRial - expenseDocsTotalRial,
     remainingBudgetAfterApprovedWorkRial: approvedBudgetRial - actualApprovedWorkRial,
     generatedStatementsCount: statements.length,
     activeGeneratedStatementsCount: activeStatements.length,

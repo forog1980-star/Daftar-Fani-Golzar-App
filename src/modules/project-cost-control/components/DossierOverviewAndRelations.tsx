@@ -320,12 +320,32 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     }
   };
 
+  const hasMissingExpenseDocs =
+    integratedWorkflow.totalCumulativeApprovedCostRial > 0 &&
+    integratedWorkflow.totalExpenseDocsAmountRial === 0;
+  const effectiveConsumedRial =
+    integratedWorkflow.effectiveConsumedCreditRial ??
+    Math.max(
+      integratedWorkflow.totalCumulativeApprovedCostRial,
+      integratedWorkflow.totalExpenseDocsAmountRial
+    );
+
   const financialCards = [
     { label: 'اعتبار مصوب', source: 'بودجه مصوب پروژه', value: financial.approvedCredit },
-    { label: 'کارکرد ثبت‌شده', source: 'جمع دستورکارها', value: financial.executionRecordedTotal ?? 0 },
-    { label: 'جمع هزینه‌های واقعی اسناد', source: 'اسناد هزینه فعال', value: integratedWorkflow.totalExpenseDocsAmountRial },
+    { label: 'کارکرد ثبت‌شده', source: 'جمع مراحل دستورکارها', value: financial.executionRecordedTotal ?? 0 },
+    {
+      label: 'جمع هزینه‌های واقعی اسناد',
+      source: hasMissingExpenseDocs ? 'سند مالی ثبت نشده' : 'اسناد هزینه فعال',
+      value: integratedWorkflow.totalExpenseDocsAmountRial,
+      hint: hasMissingExpenseDocs ? 'کارکرد تأییدشده بدون سند مالی مستقل' : undefined,
+    },
     { label: 'صورت‌وضعیت ارائه‌شده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.submittedStatementsAmount },
-    { label: 'مانده نهایی پروژه / سود و زیان', source: 'مصوب − هزینه واقعی اسناد', value: integratedWorkflow.remainingProjectBudgetRial, highlight: true },
+    {
+      label: 'مانده نهایی پروژه / اعتبار باقی‌مانده',
+      source: 'مصوب − مصرف مؤثر',
+      value: integratedWorkflow.remainingProjectBudgetRial,
+      highlight: true,
+    },
   ];
 
   const woStats = summary.workOrdersByStatus ?? {
@@ -436,6 +456,11 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             <div className="mt-1 font-bold text-[#7A520D]">
               {formatRialFaSigned(integratedWorkflow.totalExpenseDocsAmountRial)}
             </div>
+            {hasMissingExpenseDocs && (
+              <div className="mt-0.5 text-[10px] font-semibold text-[#7A520D]">
+                سند مالی ثبت نشده
+              </div>
+            )}
           </div>
           <div
             className={`rounded-lg border p-2.5 ${
@@ -454,7 +479,9 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
             >
               {formatRialFaSigned(integratedWorkflow.remainingProjectBudgetRial)}
             </div>
-            <div className="mt-0.5 text-[10px] text-[#788290]">مصوب − هزینه واقعی اسناد</div>
+            <div className="mt-0.5 text-[10px] text-[#788290]">
+              مصوب − مصرف مؤثر ({formatRialFaSigned(effectiveConsumedRial)})
+            </div>
           </div>
         </div>
 
@@ -483,9 +510,19 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
               <span className="font-bold">
                 دفتر کل کارکرد و هزینه ({toPersianDigits(reviewLedgerSummary.totalRows)} پرونده نهایی‌شده از {toPersianDigits((ledger.reviewDossiers ?? []).length)}):
               </span>
-              <span>اسناد هزینه: <strong>{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</strong></span>
+              <span>
+                اسناد هزینه معتبر:{' '}
+                <strong>{formatRialFaSigned(reviewLedgerSummary.totalExpenseDocsAmount)}</strong>
+                {reviewLedgerSummary.totalAcceptedWorkAmount > 0 &&
+                  reviewLedgerSummary.totalExpenseDocsAmount === 0 && (
+                    <span className="mr-1 rounded border border-[#E6D3A7] bg-[#FDF8EC] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#7A520D]">
+                      سند مالی ثبت نشده
+                    </span>
+                  )}
+              </span>
               <span>کارکرد بررسی‌شده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalReviewedWorkAmount)}</strong></span>
               <span className="text-[#1E4D38]">کارکرد قابل‌قبول: <strong>{formatRialFaSigned(reviewLedgerSummary.totalAcceptedWorkAmount)}</strong></span>
+              <span>صورت‌وضعیت ارائه‌شده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalSubmittedStatementAmount)}</strong></span>
               <span className="text-[#1E4D38]">صورت‌وضعیت تأییدشده: <strong>{formatRialFaSigned(reviewLedgerSummary.totalApprovedStatementAmount)}</strong></span>
             </div>
             <button
@@ -496,6 +533,12 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
               مشاهده دفتر کل
             </button>
           </div>
+          {reviewLedgerSummary.totalAcceptedWorkAmount > 0 &&
+            reviewLedgerSummary.totalExpenseDocsAmount === 0 && (
+              <div className="text-[10.5px] text-[#7A520D]">
+                کارکرد قابل‌قبول در مانده اعتبار پروژه اعمال شده است؛ اما هنوز سند هزینه/فاکتور مستقلی برای آن ثبت نشده است (هیچ سند هزینه‌ای به‌صورت صوری ساخته نشده است).
+              </div>
+            )}
           {(ledger.executionReports ?? []).length === 0 &&
             (ledger.reviewDossiers ?? []).some(
               (d) => (d.technical.acceptedQuantity || 0) > 0 || (d.technical.reviewedQuantity || 0) > 0
@@ -735,6 +778,11 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
               >
                 {formatRialFaSigned(card.value)}
               </div>
+              {card.hint && (
+                <div className="mt-0.5 text-[9.5px] font-semibold text-[#7A520D]">
+                  {card.hint}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -744,28 +792,114 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <CostControlDonutChart
           title="مصرف و مانده اعتبار موضوعات (ریال)"
+          subtitle={`${toPersianDigits(summary.activeMetrics.length)} موضوع فعال`}
           unit="rial"
           initialTotal={summary.totalInitialCost}
           consumed={summary.totalConsumedCost}
           remaining={summary.totalRemainingCost}
           consumedPercent={summary.costConsumedPercent}
           remainingPercent={summary.costRemainingPercent}
+          formulaNote={`مأخذ: اعتبار اولیه (${formatRialFaSigned(summary.totalInitialCost)}) − مصرف دستورکارهای متصل (${formatRialFaSigned(summary.totalConsumedCost)}) = مانده (${formatRialFaSigned(summary.totalRemainingCost)})`}
+          breakdownTitle={`جزئیات موضوعات و دستورکارها (${toPersianDigits(summary.activeMetrics.length)})`}
+          breakdownContent={
+            summary.activeMetrics.length === 0 ? (
+              <p className="text-[#64707D]">موضوع فعالی ثبت نشده است.</p>
+            ) : (
+              <div className="space-y-2 tabular-nums">
+                {summary.activeMetrics.map((m) => (
+                  <div
+                    key={m.item.id}
+                    className="rounded-md border border-[#E6E1D6] bg-white p-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-bold text-[#1D3250]">
+                      <span className="truncate">{m.item.title}</span>
+                      <span>{formatPercentFa(m.costConsumedPercent)}</span>
+                    </div>
+                    <div className="flex flex-wrap justify-between gap-1 text-[10px] text-[#64707D]">
+                      <span>اعتبار اولیه: {formatRialFaSigned(m.initialTotalCost)}</span>
+                      <span>مصرف: {formatRialFaSigned(m.consumedTotalCost)}</span>
+                      <span className={m.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}>
+                        مانده: {formatRialFaSigned(m.remainingTotalCost)}
+                      </span>
+                    </div>
+                    {m.workOrders.length > 0 && (
+                      <div className="border-t border-dashed border-[#ECE7DC] pt-1 space-y-0.5 text-[10px] text-[#526071]">
+                        {m.workOrders.map((wo) => (
+                          <div key={wo.id} className="flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}
+                              {getEffectiveWorkOrderStatus(wo) === 'لغوشده' ? ' (لغوشده)' : ''}
+                            </span>
+                            <span>{formatRialFaSigned(wo.totalCost)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          }
         />
 
         {summary.isSingleQuantityUnit && summary.unitSummaries[0] ? (
           <CostControlDonutChart
             title={`وضعیت مقداری موضوعات (${summary.unitSummaries[0].unit})`}
+            subtitle={`جمع ${toPersianDigits(summary.unitSummaries[0].itemsCount)} موضوع هم‌واحد`}
             unit="qty"
             initialTotal={summary.unitSummaries[0].initialQuantity}
             consumed={summary.unitSummaries[0].consumedQuantity}
             remaining={summary.unitSummaries[0].remainingQuantity}
             consumedPercent={summary.qtyConsumedPercent}
             remainingPercent={summary.qtyRemainingPercent}
+            formulaNote={`مأخذ: مقدار اولیه (${formatNumberFaSigned(summary.unitSummaries[0].initialQuantity, 2)}) − مصرف دستورکارها (${formatNumberFaSigned(summary.unitSummaries[0].consumedQuantity, 2)}) = مانده (${formatNumberFaSigned(summary.unitSummaries[0].remainingQuantity, 2)} ${summary.unitSummaries[0].unit})`}
+            breakdownTitle="تفکیک موضوعات و دستورکارها (بدون ادغام)"
+            breakdownContent={
+              <div className="space-y-2 tabular-nums">
+                {summary.activeMetrics
+                  .filter((m) => m.trackingMode === 'quantity')
+                  .map((m) => (
+                    <div
+                      key={m.item.id}
+                      className="rounded-md border border-[#E6E1D6] bg-white p-2 space-y-1"
+                    >
+                      <div className="font-bold text-[#1D3250]">{m.item.title}</div>
+                      <div className="flex flex-wrap justify-between gap-1 text-[10px] text-[#64707D]">
+                        <span>مقدار اولیه: {formatNumberFaSigned(m.initialQuantity, 2)} {m.unitLabel}</span>
+                        <span>مصرف: {formatNumberFaSigned(m.consumedQuantity, 2)}</span>
+                        <span className={m.remainingQuantity < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}>
+                          مانده: {formatNumberFaSigned(m.remainingQuantity, 2)}
+                        </span>
+                      </div>
+                      {m.workOrders.length > 0 && (
+                        <div className="border-t border-dashed border-[#ECE7DC] pt-1 space-y-0.5 text-[10px] text-[#526071]">
+                          {m.workOrders.map((wo) => {
+                            const prog = computeWorkOrderApprovedProgress(
+                              wo,
+                              ledger.executionReports ?? []
+                            );
+                            return (
+                              <div key={wo.id} className="flex flex-wrap items-center justify-between gap-1">
+                                <span>
+                                  دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}
+                                </span>
+                                <span>
+                                  اولیه: {formatNumberFaSigned(wo.quantity, 2)} · قابل قبول: {formatNumberFaSigned(prog.approvedQuantity, 2)} · مانده: {formatNumberFaSigned(prog.remainingQuantity, 2)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            }
           />
         ) : (
           <div className="rounded-xl border border-[#E3DDD1] bg-[#FFFFFF] p-4 space-y-2.5">
             <div className="text-xs font-bold text-[#1F2933]">
-              تفکیک تعدادی بر اساس واحد اندازه‌گیری
+              وضعیت مقداری موضوعات (تفکیک واحدها)
             </div>
             {summary.unitSummaries.length === 0 ? (
               <p className="text-xs text-[#64707D]">
@@ -776,23 +910,57 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                 <p className="text-[11px] text-[#64707D]">
                   به‌دلیل تنوع واحدها، مقادیر ناهمگون با یکدیگر جمع نشده‌اند.
                 </p>
-                <div className="space-y-2">
-                  {summary.unitSummaries.map((u) => (
-                    <div key={u.unit} className="rounded-lg bg-[#FBF9F5] p-2.5 text-xs">
-                      <div className="flex items-center justify-between font-semibold text-[#1F2933]">
-                        <span>
-                          {u.unit} ({toPersianDigits(u.itemsCount)} موضوع)
-                        </span>
-                        <span className="tabular-nums text-[#243B5A]">
-                          {formatPercentFa(u.consumedPercent)}
-                        </span>
+                <div className="max-h-72 space-y-2 overflow-y-auto tabular-nums">
+                  {summary.unitSummaries.map((u) => {
+                    const unitTopics = summary.activeMetrics.filter(
+                      (m) => m.trackingMode === 'quantity' && m.unitLabel === u.unit
+                    );
+                    return (
+                      <div key={u.unit} className="rounded-lg border border-[#E6E1D6] bg-[#FBF9F5] p-2.5 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between font-semibold text-[#1F2933]">
+                          <span>
+                            {u.unit} ({toPersianDigits(u.itemsCount)} موضوع)
+                          </span>
+                          <span className="text-[#243B5A]">
+                            {formatPercentFa(u.consumedPercent)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap justify-between gap-1 text-[10.5px] text-[#64707D]">
+                          <span>اولیه: {formatNumberFaSigned(u.initialQuantity, 2)}</span>
+                          <span>مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)}</span>
+                          <span>مانده: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
+                        </div>
+                        {unitTopics.length > 0 && (
+                          <div className="space-y-1 border-t border-dashed border-[#DFD9CC] pt-1.5 text-[10px] text-[#526071]">
+                            {unitTopics.map((m) => (
+                              <div key={m.item.id} className="space-y-0.5">
+                                <div className="flex justify-between font-semibold text-[#1D3250]">
+                                  <span className="truncate">{m.item.title}</span>
+                                  <span>
+                                    {formatNumberFaSigned(m.consumedQuantity, 2)} / {formatNumberFaSigned(m.initialQuantity, 2)} {u.unit}
+                                  </span>
+                                </div>
+                                {m.workOrders.map((wo) => {
+                                  const prog = computeWorkOrderApprovedProgress(
+                                    wo,
+                                    ledger.executionReports ?? []
+                                  );
+                                  return (
+                                    <div key={wo.id} className="flex flex-wrap justify-between gap-1 pr-2 text-[#64707D]">
+                                      <span>دستورکار {toPersianDigits(wo.letterNumber || wo.internalNumber || wo.id)}</span>
+                                      <span>
+                                        قابل قبول: {formatNumberFaSigned(prog.approvedQuantity, 2)} · مانده: {formatNumberFaSigned(prog.remainingQuantity, 2)}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                      <div className="mt-1 flex justify-between text-[11px] text-[#64707D]">
-                        <span>مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)}</span>
-                        <span>مانده: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}

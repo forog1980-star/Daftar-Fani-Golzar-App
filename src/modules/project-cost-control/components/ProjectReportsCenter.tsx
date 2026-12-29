@@ -1025,7 +1025,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                       techMetrics.issuedOrSentStatementsAmountRial,
                   },
                   {
-                    label: 'مانده بودجه (مصوب − هزینه واقعی)',
+                    label: 'مانده بودجه (مصوب − مصرف مؤثر)',
                     val: techMetrics.remainingBudgetRial,
                     highlight: true,
                   },
@@ -1059,7 +1059,7 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 <div className="flex items-start gap-2 rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] p-3 text-xs text-[#8E2C2C]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <p>
-                    هشدار: مجموع هزینه واقعی اسناد فعال از سقف بودجه مصوب پروژه فراتر رفته است.
+                    هشدار: مصرف مؤثر پروژه (بدون دوباره‌شماری کارکرد و اسناد مرتبط) از سقف بودجه مصوب پروژه فراتر رفته است.
                   </p>
                 </div>
               )}

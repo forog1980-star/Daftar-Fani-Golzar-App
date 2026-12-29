@@ -16,12 +16,19 @@ export interface UnifiedExpenseDocView {
   projectId: string;
   title: string;
   costCategory: string;
+  documentType?: string;
   documentNumber?: string;
   documentDate: string;
+  unit?: string;
+  quantity?: number;
+  unitPrice?: number;
   amount: number;
   description?: string;
   workOrderId?: string;
   itemId?: string;
+  linkedProjectIds?: string[];
+  linkedDocumentIds?: string[];
+  linkedStatementIds?: string[];
   linkedAttachmentIds: string[];
   source: UnifiedExpenseDocSource;
   sourceLabel: string;
@@ -196,6 +203,66 @@ export function getProjectCostCategories(ledger?: Partial<ProjectCostControlLedg
 }
 
 /**
+ * Returns only user-defined / actively used cost categories (without forcing fixed defaults in UI).
+ */
+export function getUserDefinedCostCategories(
+  ledger?: Partial<ProjectCostControlLedger>,
+  extraSaved: string[] = []
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw?: string) => {
+    const clean = String(raw ?? '').trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+  for (const c of ledger?.customCostCategories ?? []) push(c);
+  for (const c of extraSaved) push(c);
+  for (const doc of ledger?.expenseDocuments ?? []) push(doc?.costCategory);
+  return out;
+}
+
+/**
+ * Adds a custom cost category to the project ledger without modifying any expense docs.
+ */
+export function addCustomCostCategoryToLedger(
+  ledger: ProjectCostControlLedger,
+  category: string,
+  nowIso: string = new Date().toISOString()
+): ProjectCostControlLedger {
+  const clean = String(category ?? '').trim();
+  if (!clean) return ledger;
+  const existing = ledger.customCostCategories ?? [];
+  if (existing.includes(clean)) return ledger;
+  return {
+    ...ledger,
+    customCostCategories: [...existing, clean],
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Removes a custom cost category from the suggestion list (existing saved documents keep their label intact).
+ */
+export function removeCustomCostCategoryFromLedger(
+  ledger: ProjectCostControlLedger,
+  category: string,
+  nowIso: string = new Date().toISOString()
+): ProjectCostControlLedger {
+  const clean = String(category ?? '').trim();
+  const existing = ledger.customCostCategories ?? [];
+  if (!existing.includes(clean)) return ledger;
+  const next = existing.filter((c) => c !== clean);
+  return {
+    ...ledger,
+    customCostCategories: next.length > 0 ? next : undefined,
+    updatedAt: nowIso,
+  };
+}
+
+/**
  * Merges and deduplicates actual expense documents across:
  * 1. Canonical `ledger.expenseDocuments` (primary editable/voidable records)
  * 2. Legacy `ledger.executionReports[].expenseDocs` (read-only preserved view)
@@ -246,12 +313,19 @@ export function collectUnifiedProjectExpenseDocsWithAudit(
       projectId: doc.projectId,
       title: doc.title || 'سند هزینه',
       costCategory: normalizeCategory(doc.costCategory),
+      documentType: doc.documentType,
       documentNumber: doc.documentNumber,
       documentDate: normalizeDateKey(doc.documentDate),
+      unit: doc.unit,
+      quantity: doc.quantity,
+      unitPrice: doc.unitPrice,
       amount: Math.max(0, safeNum(doc.amount)),
       description: doc.description,
       workOrderId: doc.workOrderId || undefined,
       itemId: doc.itemId || (doc.workOrderId ? woTopicById.get(doc.workOrderId) : undefined),
+      linkedProjectIds: Array.isArray(doc.linkedProjectIds) ? doc.linkedProjectIds : [],
+      linkedDocumentIds: Array.isArray(doc.linkedDocumentIds) ? doc.linkedDocumentIds : [],
+      linkedStatementIds: Array.isArray(doc.linkedStatementIds) ? doc.linkedStatementIds : [],
       linkedAttachmentIds: Array.isArray(doc.linkedAttachmentIds) ? doc.linkedAttachmentIds : [],
       source: 'canonical',
       sourceLabel: 'دفتر ثبت هزینه',
@@ -671,12 +745,19 @@ export interface ExpenseDocumentInput {
   id?: string;
   title: string;
   costCategory: string;
+  documentType?: string;
   documentNumber?: string;
   documentDate: string;
+  unit?: string;
+  quantity?: number;
+  unitPrice?: number;
   amount: number;
   description?: string;
   workOrderId?: string;
   itemId?: string;
+  linkedProjectIds?: string[];
+  linkedDocumentIds?: string[];
+  linkedStatementIds?: string[];
   linkedAttachmentIds?: string[];
   sourceReportId?: string;
   overlapClassification?: ExpenseOverlapClassification;
@@ -750,12 +831,38 @@ export function upsertExpenseDocument(
     projectId: ledger.projectId,
     title: input.title.trim(),
     costCategory: cleanCategory,
+    documentType:
+      input.documentType !== undefined
+        ? input.documentType.trim() || undefined
+        : existing?.documentType,
     documentNumber: input.documentNumber?.trim() || undefined,
     documentDate: input.documentDate.trim(),
+    unit: input.unit !== undefined ? input.unit.trim() || undefined : existing?.unit,
+    quantity:
+      input.quantity !== undefined
+        ? Number.isFinite(input.quantity) && input.quantity > 0
+          ? input.quantity
+          : undefined
+        : existing?.quantity,
+    unitPrice:
+      input.unitPrice !== undefined
+        ? Number.isFinite(input.unitPrice) && input.unitPrice >= 0
+          ? Math.round(input.unitPrice)
+          : undefined
+        : existing?.unitPrice,
     amount: cleanAmount,
     description: input.description?.trim() || undefined,
     workOrderId: input.workOrderId || undefined,
     itemId: input.itemId || undefined,
+    linkedProjectIds: Array.isArray(input.linkedProjectIds)
+      ? Array.from(new Set(input.linkedProjectIds.filter(Boolean)))
+      : existing?.linkedProjectIds,
+    linkedDocumentIds: Array.isArray(input.linkedDocumentIds)
+      ? Array.from(new Set(input.linkedDocumentIds.filter(Boolean)))
+      : existing?.linkedDocumentIds,
+    linkedStatementIds: Array.isArray(input.linkedStatementIds)
+      ? Array.from(new Set(input.linkedStatementIds.filter(Boolean)))
+      : existing?.linkedStatementIds,
     linkedAttachmentIds: Array.isArray(input.linkedAttachmentIds)
       ? Array.from(new Set(input.linkedAttachmentIds.filter(Boolean)))
       : existing?.linkedAttachmentIds ?? [],

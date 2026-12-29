@@ -95,6 +95,10 @@ interface WorkOrdersRegisterProps {
   onPreviewAttachment?: (att: AttachmentRecord) => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  /** Opens the exact existing Work Order creation form immediately (used by Financial Dossier modal) */
+  openCreateImmediately?: boolean;
+  onDirectClose?: () => void;
+  onDirectSaved?: (workOrderId: string) => void;
 }
 
 type ViewMode = 'list' | 'form' | 'detail';
@@ -175,6 +179,9 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
   onPreviewAttachment,
   onDirtyChange,
   saveHandlerRef,
+  openCreateImmediately = false,
+  onDirectClose,
+  onDirectSaved,
 }) => {
   const [mode, setMode] = useState<ViewMode>('list');
   const [detailView, setDetailView] = useState<WoDetailView>('overview');
@@ -397,8 +404,11 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       }
       onClearInitialTarget?.();
     }
+    if (openCreateImmediately) {
+      openNewForm();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialSelectedWorkOrderId, initialCreateForTopicId]);
+  }, [initialSelectedWorkOrderId, initialCreateForTopicId, openCreateImmediately]);
 
   const openEditForm = (wo: CostControlWorkOrder) => {
     const items = getEffectiveWorkOrderItemIds(wo);
@@ -739,6 +749,10 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
       return false;
     }
     formSnapshotRef.current = '';
+    if (onDirectSaved) {
+      onDirectSaved(savedId);
+      return true;
+    }
     setActiveWoId(savedId);
     setDetailView('overview');
     setMode('detail');
@@ -1432,6 +1446,10 @@ export const WorkOrdersRegister: React.FC<WorkOrdersRegisterProps> = ({
               onClick={() =>
                 requestGuardedAction(isFormDirty, () => {
                   formSnapshotRef.current = '';
+                  if (onDirectClose) {
+                    onDirectClose();
+                    return;
+                  }
                   setDetailView('overview');
                   setMode(activeWoId && editingId ? 'detail' : 'list');
                 })

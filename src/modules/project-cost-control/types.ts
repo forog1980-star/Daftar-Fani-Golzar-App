@@ -216,6 +216,17 @@ export interface ProjectExpenseDocumentHistoryEntry {
   summary: string;
 }
 
+export const EXPENSE_DOCUMENT_TYPES: readonly string[] = [
+  'فاکتور رسمی',
+  'فاکتور غیررسمی',
+  'سند هزینه',
+  'رسید پرداخت',
+  'تنخواه',
+  'صورت‌حساب',
+  'پیش‌فاکتور',
+  'سایر',
+];
+
 /**
  * Canonical project-level actual expense document (invoice, receipt, expense voucher).
  * - Strictly separate from work order commitments and execution work quantities.
@@ -227,12 +238,24 @@ export interface ProjectExpenseDocument {
   projectId: string;
   title: string;
   costCategory: string;
+  /** Optional document kind (فاکتور رسمی، رسید پرداخت، سند هزینه، ...) */
+  documentType?: string;
   documentNumber?: string;
   documentDate: string; // ISO YYYY-MM-DD (entered/displayed in Jalali)
+  /** Optional measurement unit (عدد، کیلوگرم، متر، ریال، ...) */
+  unit?: string;
+  /** Optional quantity used to compute amount = Math.round(quantity * unitPrice) */
+  quantity?: number;
+  /** Optional unit price in Rials */
+  unitPrice?: number;
   amount: number; // Rials (> 0)
   description?: string;
   workOrderId?: string;
   itemId?: string;
+  /** Optional cross-references by real ID (never duplicated text) */
+  linkedProjectIds?: string[];
+  linkedDocumentIds?: string[];
+  linkedStatementIds?: string[];
   linkedAttachmentIds?: string[];
   /** Optional link to the execution report that recorded this document, if any */
   sourceReportId?: string;

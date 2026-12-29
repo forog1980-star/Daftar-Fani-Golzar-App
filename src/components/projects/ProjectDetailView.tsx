@@ -2306,6 +2306,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           <ProjectDossierShell
             project={project}
             budget={budget}
+            store={store}
             ledger={costLedger}
             projectDocs={projectDocs}
             projectAttachments={projectAttachments}

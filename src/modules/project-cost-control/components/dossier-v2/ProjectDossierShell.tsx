@@ -20,12 +20,13 @@ import {
   ProjectBudget,
   StatementSignatoryDefaults,
 } from '../../../../types';
+import { AppStore } from '../../../../hooks/useAppStore';
 import { toPersianDigits } from '../../../../utils/format';
-import { FloatingWindow } from '../../../../components/layout/FloatingWindow';
 import { ProjectCostControlLedger } from '../../types';
 import { computeDossierFinancialSummary } from './dossierCalculations';
+import { DossierModalWindow } from './DossierModalWindow';
 import { DocumentsUnifiedTab } from './DocumentsUnifiedTab';
-import { FinancialDossierHome } from './FinancialDossierHome';
+import { FinancialDossierHome, FinanceSubView } from './FinancialDossierHome';
 
 export type DossierMainSection = 'finance' | 'documents';
 type ActiveDossierWindow = 'finance' | 'documents' | 'info-export' | null;
@@ -33,6 +34,7 @@ type ActiveDossierWindow = 'finance' | 'documents' | 'info-export' | null;
 export interface ProjectDossierShellProps {
   project: Project;
   budget?: ProjectBudget;
+  store: AppStore;
   ledger: ProjectCostControlLedger;
   projectDocs: DocumentItem[];
   projectAttachments: AttachmentRecord[];
@@ -69,6 +71,7 @@ const LEGACY_ARCHIVE_ITEMS = [
 export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
   project,
   budget,
+  store,
   ledger,
   projectDocs,
   projectAttachments,
@@ -87,6 +90,9 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
   onOpenLegacyArchive,
 }) => {
   const [activeWindow, setActiveWindow] = useState<ActiveDossierWindow>(null);
+  const [financeSubView, setFinanceSubView] = useState<FinanceSubView>('overview');
+  const [selectedWoId, setSelectedWoId] = useState<string | null>(null);
+  const [openedDocsFromFinance, setOpenedDocsFromFinance] = useState(false);
   const [docInitialFilter, setDocInitialFilter] = useState<{
     workOrderId?: string;
     reportId?: string;
@@ -105,13 +111,46 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
     [project, budget, ledger, legacyStatements, payments, events]
   );
 
+  const handleFinanceBack = () => {
+    if (selectedWoId) {
+      setSelectedWoId(null);
+      return;
+    }
+    if (financeSubView !== 'overview') {
+      setFinanceSubView('overview');
+      return;
+    }
+    setActiveWindow(null);
+  };
+
+  const handleDocumentsBack = () => {
+    if (openedDocsFromFinance) {
+      setOpenedDocsFromFinance(false);
+      setActiveWindow('finance');
+      return;
+    }
+    setActiveWindow(null);
+  };
+
+  const financeSubtitle = selectedWoId
+    ? 'دستورکار و اعلام‌های کارکرد'
+    : financeSubView === 'expenses'
+      ? 'اسناد هزینه مستقل'
+      : financeSubView === 'statements'
+        ? 'صورت‌وضعیت‌ها (فرم اصلی)'
+        : 'خلاصه مالی، دستورکارها و اعلام‌ها';
+
   return (
     <div className="border-t border-[#E8E5DE] pt-5">
       {/* Strictly 3 clean entry buttons at bottom of summary card — NO inline content below */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <button
           type="button"
-          onClick={() => setActiveWindow('finance')}
+          onClick={() => {
+            setFinanceSubView('overview');
+            setSelectedWoId(null);
+            setActiveWindow('finance');
+          }}
           className="flex items-center justify-between gap-3 rounded-xl border border-[#243B5A] bg-[#243B5A] px-5 py-4 text-right text-white transition-colors hover:bg-[#1D3250] cursor-pointer"
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -119,7 +158,7 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
             <div className="min-w-0">
               <div className="text-sm font-bold">پرونده مالی</div>
               <div className="text-[11px] text-white/80">
-                {toPersianDigits(summary.workOrdersCount)} دستورکار · {toPersianDigits(summary.allActiveGeneratedStatementsCount)} صورت‌وضعیت
+                {toPersianDigits(summary.workOrdersCount)} دستورکار · {toPersianDigits(legacyStatements.length)} صورت‌وضعیت
               </div>
             </div>
           </div>
@@ -130,6 +169,7 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
           type="button"
           onClick={() => {
             setDocInitialFilter(null);
+            setOpenedDocsFromFinance(false);
             setActiveWindow('documents');
           }}
           className="flex items-center justify-between gap-3 rounded-xl border border-[#243B5A]/30 bg-[#EEF3F9] px-5 py-4 text-right text-[#1D3250] transition-colors hover:border-[#243B5A] hover:bg-[#E2EAF4] cursor-pointer"
@@ -164,17 +204,19 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
         </button>
       </div>
 
-      {/* Independent Floating Window 1: پرونده مالی */}
+      {/* Centered Window 1: پرونده مالی */}
       {activeWindow === 'finance' && (
-        <FloatingWindow
+        <DossierModalWindow
           title={`پرونده مالی — ${project.title}`}
-          width={1240}
-          maxHeightClass="max-h-[84vh]"
+          subtitle={financeSubtitle}
+          onBack={handleFinanceBack}
           onClose={() => setActiveWindow(null)}
+          maxWidthClass="max-w-[1220px]"
         >
           <FinancialDossierHome
             project={project}
             budget={budget}
+            store={store}
             ledger={ledger}
             summary={summary}
             projectDocs={projectDocs}
@@ -182,6 +224,10 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
             legacyStatements={legacyStatements}
             letterhead={letterhead}
             statementDefaults={statementDefaults}
+            subView={financeSubView}
+            onSubViewChange={setFinanceSubView}
+            selectedWoId={selectedWoId}
+            onSelectedWoIdChange={setSelectedWoId}
             autoOpenStatementKey={autoOpenStatementKey}
             searchQuery={searchQuery}
             onSaveLedger={onSaveLedger}
@@ -189,19 +235,24 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
             onPreviewAttachment={onPreviewAttachment}
             onOpenDocumentsTab={(filter) => {
               setDocInitialFilter(filter ?? null);
+              setOpenedDocsFromFinance(true);
               setActiveWindow('documents');
             }}
           />
-        </FloatingWindow>
+        </DossierModalWindow>
       )}
 
-      {/* Independent Floating Window 2: مکاتبات و اسناد */}
+      {/* Centered Window 2: مکاتبات و اسناد */}
       {activeWindow === 'documents' && (
-        <FloatingWindow
+        <DossierModalWindow
           title={`مکاتبات و اسناد — ${project.title}`}
-          width={1240}
-          maxHeightClass="max-h-[84vh]"
-          onClose={() => setActiveWindow(null)}
+          subtitle="مخزن یکپارچه نامه‌ها، قراردادها و پیوست‌ها"
+          onBack={handleDocumentsBack}
+          onClose={() => {
+            setOpenedDocsFromFinance(false);
+            setActiveWindow(null);
+          }}
+          maxWidthClass="max-w-[1220px]"
         >
           <DocumentsUnifiedTab
             projectDocs={projectDocs}
@@ -212,16 +263,17 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
             onClearFilter={() => setDocInitialFilter(null)}
             onPreviewAttachment={onPreviewAttachment}
           />
-        </FloatingWindow>
+        </DossierModalWindow>
       )}
 
-      {/* Independent Dismissible Window 3: اطلاعات / خروجی (closes on outside click or Escape automatically) */}
+      {/* Centered Window 3: اطلاعات / خروجی (closes on outside click, Back, or Escape) */}
       {activeWindow === 'info-export' && (
-        <FloatingWindow
+        <DossierModalWindow
           title={`اطلاعات / خروجی — ${project.title}`}
-          width={680}
-          maxHeightClass="max-h-[84vh]"
+          subtitle="گزارش‌ها، مشخصات پایه و بایگانی امکانات قدیمی"
+          onBack={() => setActiveWindow(null)}
           onClose={() => setActiveWindow(null)}
+          maxWidthClass="max-w-[680px]"
         >
           <div className="space-y-5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -288,7 +340,7 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
               </div>
             </div>
           </div>
-        </FloatingWindow>
+        </DossierModalWindow>
       )}
     </div>
   );

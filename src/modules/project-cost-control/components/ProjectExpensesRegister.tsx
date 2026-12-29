@@ -1,20 +1,30 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Ban,
+  ChevronDown,
   Edit2,
   FileText,
   Filter,
+  Link2,
   Paperclip,
   Plus,
   Receipt,
   RotateCcw,
   Search,
+  Settings2,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { AttachmentRecord, Project, ProjectBudget } from '../../../types';
+import {
+  AttachmentRecord,
+  DocumentItem,
+  ProgressStatement,
+  Project,
+  ProjectBudget,
+} from '../../../types';
 import {
   formatJalaliDate,
   formatTomanNumericFromRial,
@@ -22,36 +32,96 @@ import {
   toPersianDigits,
 } from '../../../utils/format';
 import { JalaliDateInput } from '../../../components/common/JalaliDateInput';
-import { MoneyInput } from '../../../components/common/FormattedNumberInput';
+import { CleanNumericInput, MoneyInput } from '../../../components/common/FormattedNumberInput';
 import { ConfirmDialog } from '../../../components/layout/ConfirmDialog';
 import {
   calculateExecutionReportAmount,
   calculateWorkOrderRowTotal,
+  formatNumberFaSigned,
   formatRialFaSigned,
   getEffectiveWorkOrderStatus,
 } from '../calculations';
 import {
+  addCustomCostCategoryToLedger,
   computeProjectBudgetSummary,
   computeProjectExpenseTotals,
-  getProjectCostCategories,
+  getUserDefinedCostCategories,
+  removeCustomCostCategoryFromLedger,
   upsertExpenseDocument,
   voidOrDeleteExpenseDocument,
   UnifiedExpenseDocView,
 } from '../expenseLedger';
 import { computeEffectiveProjectConsumption } from '../integratedWorkflow';
-import { ProjectCostControlLedger } from '../types';
+import { EXPENSE_DOCUMENT_TYPES, ProjectCostControlLedger } from '../types';
+
+const SAVED_EXPENSE_HEADINGS_STORAGE_KEY = 'daftar_fani_saved_expense_headings_v1';
+
+const COMMON_EXPENSE_UNITS: readonly string[] = [
+  'عدد',
+  'ریال',
+  'کیلوگرم',
+  'تن',
+  'متر',
+  'مترمربع',
+  'مترمکعب',
+  'ساعت',
+  'روز',
+  'سرویس',
+  'فقره',
+  'بسته',
+  'جلد',
+  'نوبت',
+  'دستگاه',
+];
+
+function readSavedExpenseHeadings(): string[] {
+  try {
+    const raw = typeof localStorage !== 'undefined'
+      ? localStorage.getItem(SAVED_EXPENSE_HEADINGS_STORAGE_KEY)
+      : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((x) => String(x ?? '').trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedExpenseHeadings(items: string[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const unique = Array.from(new Set(items.map((x) => x.trim()).filter(Boolean)));
+    localStorage.setItem(SAVED_EXPENSE_HEADINGS_STORAGE_KEY, JSON.stringify(unique));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function parseDecimalInput(raw: string): number {
+  const digits = String(raw ?? '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[,٬\s]/g, '');
+  const num = Number(digits);
+  return Number.isFinite(num) ? num : 0;
+}
 
 export interface ProjectExpensesRegisterProps {
   project: Project;
   budget?: ProjectBudget;
   ledger: ProjectCostControlLedger;
   projectAttachments: AttachmentRecord[];
+  allProjects?: Project[];
+  projectDocuments?: DocumentItem[];
+  projectStatements?: ProgressStatement[];
   globalSearchQuery?: string;
   onSaveLedger: (nextLedger: ProjectCostControlLedger) => Promise<void>;
   onUploadAttachment?: (file: File) => Promise<AttachmentRecord>;
   onPreviewAttachment?: (att: AttachmentRecord) => void;
   onOpenWorkOrderDetail?: (woId: string) => void;
   onOpenTopicDetail?: (topicId: string) => void;
+  onOpenStatement?: (statementId: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
 }
@@ -72,12 +142,16 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   budget,
   ledger,
   projectAttachments,
+  allProjects = [],
+  projectDocuments = [],
+  projectStatements = [],
   globalSearchQuery = '',
   onSaveLedger,
   onUploadAttachment,
   onPreviewAttachment,
   onOpenWorkOrderDetail,
   onOpenTopicDetail,
+  onOpenStatement,
   onDirtyChange,
   saveHandlerRef,
 }) => {
@@ -96,17 +170,27 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'فعال' | 'باطل‌شده' | 'REVIEW'>('ALL');
   const [linkFilter, setLinkFilter] = useState<'ALL' | 'standalone' | 'work-order' | 'topic'>('ALL');
 
+  // Smart user-defined headings memory (cross-project localStorage + ledger)
+  const [savedHeadings, setSavedHeadings] = useState<string[]>(() => readSavedExpenseHeadings());
+  const [showHeadingsManager, setShowHeadingsManager] = useState(false);
+  const [newHeadingInput, setNewHeadingInput] = useState('');
+  const [headingDropdownOpen, setHeadingDropdownOpen] = useState(false);
+
   // Form fields
   const [fTitle, setFTitle] = useState('');
-  const [fCategory, setFCategory] = useState('مصالح');
-  const [fCustomCategory, setFCustomCategory] = useState('');
-  const [fAddingCategory, setFAddingCategory] = useState(false);
-  const [fAmount, setFAmount] = useState('');
+  const [fCategory, setFCategory] = useState('');
+  const [fDocType, setFDocType] = useState('فاکتور رسمی');
+  const [fUnit, setFUnit] = useState('عدد');
+  const [fQuantity, setFQuantity] = useState('1');
+  const [fUnitPrice, setFUnitPrice] = useState('');
   const [fDate, setFDate] = useState(todayIsoDate());
   const [fDocNumber, setFDocNumber] = useState('');
   const [fLinkScope, setFLinkScope] = useState<LinkScope>('standalone');
   const [fWorkOrderId, setFWorkOrderId] = useState('');
   const [fTopicId, setFTopicId] = useState('');
+  const [fLinkedProjectIds, setFLinkedProjectIds] = useState<string[]>([]);
+  const [fLinkedDocumentIds, setFLinkedDocumentIds] = useState<string[]>([]);
+  const [fLinkedStatementIds, setFLinkedStatementIds] = useState<string[]>([]);
   const [fOverlapClass, setFOverlapClass] = useState<
     '' | 'covers-approved-work' | 'independent' | 'partial-overlap' | 'unknown'
   >('');
@@ -119,8 +203,24 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   const [voidReason, setVoidReason] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<UnifiedExpenseDocView | null>(null);
 
-  const categories = useMemo(() => getProjectCostCategories(ledger), [ledger]);
+  const userCategories = useMemo(
+    () => getUserDefinedCostCategories(ledger, savedHeadings),
+    [ledger, savedHeadings]
+  );
   const expenseTotals = useMemo(() => computeProjectExpenseTotals(ledger), [ledger]);
+  const usedCategoryTotals = useMemo(
+    () => expenseTotals.byCategory.filter((c) => c.docsCount > 0 || (ledger.customCostCategories ?? []).includes(c.category)),
+    [expenseTotals.byCategory, ledger.customCostCategories]
+  );
+
+  const otherProjects = useMemo(
+    () => allProjects.filter((p) => p.id !== project.id),
+    [allProjects, project.id]
+  );
+
+  const projectById = useMemo(() => new Map(allProjects.map((p) => [p.id, p])), [allProjects]);
+  const docById = useMemo(() => new Map(projectDocuments.map((d) => [d.id, d])), [projectDocuments]);
+  const stmtById = useMemo(() => new Map(projectStatements.map((s) => [s.id, s])), [projectStatements]);
 
   const workOrderById = useMemo(
     () => new Map(ledger.workOrders.map((w) => [w.id, w])),
@@ -134,6 +234,53 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
     () => new Map(projectAttachments.map((a) => [a.id, a])),
     [projectAttachments]
   );
+
+  const computedTotalRial = useMemo(() => {
+    const qty = parseDecimalInput(fQuantity);
+    const price = parseRialInput(fUnitPrice);
+    if (qty > 0 && price > 0) return Math.round(qty * price);
+    return 0;
+  }, [fQuantity, fUnitPrice]);
+
+  const filteredHeadingSuggestions = useMemo(() => {
+    const q = fCategory.trim().toLowerCase();
+    if (!q) return userCategories;
+    return userCategories.filter((c) => c.toLowerCase().includes(q));
+  }, [fCategory, userCategories]);
+
+  const rememberHeading = async (raw: string, alsoSaveToLedger = false) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    if (!savedHeadings.includes(clean)) {
+      const nextSaved = [...savedHeadings, clean];
+      setSavedHeadings(nextSaved);
+      writeSavedExpenseHeadings(nextSaved);
+    }
+    if (alsoSaveToLedger && !(ledger.customCostCategories ?? []).includes(clean)) {
+      try {
+        await onSaveLedger(addCustomCostCategoryToLedger(ledger, clean));
+      } catch {
+        // already reflected in local state
+      }
+    }
+  };
+
+  const forgetHeading = async (raw: string) => {
+    const clean = raw.trim();
+    const nextSaved = savedHeadings.filter((h) => h !== clean);
+    setSavedHeadings(nextSaved);
+    writeSavedExpenseHeadings(nextSaved);
+    if ((ledger.customCostCategories ?? []).includes(clean)) {
+      try {
+        await onSaveLedger(removeCustomCostCategoryFromLedger(ledger, clean));
+      } catch {
+        // non-blocking
+      }
+    }
+  };
+
+  const toggleArrId = (arr: string[], id: string) =>
+    arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id];
 
   const budgetSummary = useMemo(() => {
     const totalCommitmentRial = ledger.workOrders
@@ -170,19 +317,24 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   const resetForm = () => {
     setEditingId(null);
     setFTitle('');
-    setFCategory(categories[0] || 'مصالح');
-    setFCustomCategory('');
-    setFAddingCategory(false);
-    setFAmount('');
+    setFCategory('');
+    setFDocType('فاکتور رسمی');
+    setFUnit('عدد');
+    setFQuantity('1');
+    setFUnitPrice('');
     setFDate(todayIsoDate());
     setFDocNumber('');
     setFLinkScope('standalone');
     setFWorkOrderId('');
     setFTopicId('');
+    setFLinkedProjectIds([]);
+    setFLinkedDocumentIds([]);
+    setFLinkedStatementIds([]);
     setFOverlapClass('');
     setFCoveredAmount('');
     setFDescription('');
     setFAttIds([]);
+    setHeadingDropdownOpen(false);
     onDirtyChange?.(false);
   };
 
@@ -196,10 +348,17 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
     if (doc.source !== 'canonical') return;
     setEditingId(doc.id);
     setFTitle(doc.title);
-    setFCategory(doc.costCategory || categories[0] || 'مصالح');
-    setFCustomCategory('');
-    setFAddingCategory(false);
-    setFAmount(String(doc.amount || ''));
+    setFCategory(doc.costCategory || '');
+    setFDocType(doc.documentType || 'سند هزینه');
+    setFUnit(doc.unit || 'فقره');
+    setFQuantity(String(doc.quantity && doc.quantity > 0 ? doc.quantity : 1));
+    setFUnitPrice(
+      String(
+        doc.unitPrice !== undefined && doc.unitPrice >= 0
+          ? doc.unitPrice
+          : doc.amount || ''
+      )
+    );
     setFDate(doc.documentDate || todayIsoDate());
     setFDocNumber(doc.documentNumber || '');
     if (doc.workOrderId) {
@@ -215,12 +374,16 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       setFWorkOrderId('');
       setFTopicId('');
     }
+    setFLinkedProjectIds(doc.linkedProjectIds || []);
+    setFLinkedDocumentIds(doc.linkedDocumentIds || []);
+    setFLinkedStatementIds(doc.linkedStatementIds || []);
     setFOverlapClass(doc.overlapClassification ?? '');
     setFCoveredAmount(
       doc.coveredWorkAmountRial !== undefined ? String(doc.coveredWorkAmountRial) : ''
     );
     setFDescription(doc.description || '');
     setFAttIds(doc.linkedAttachmentIds || []);
+    setHeadingDropdownOpen(false);
     setFeedback(null);
     setShowForm(true);
     onDirtyChange?.(false);
@@ -228,17 +391,35 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
 
   const executeSave = async (): Promise<boolean> => {
     if (savingRef.current) return false;
-    const finalCategory = fAddingCategory ? fCustomCategory.trim() : fCategory.trim();
-    const amountNum = parseRialInput(fAmount);
+    const finalCategory = fCategory.trim();
+    if (!finalCategory) {
+      setFeedback({ tone: 'error', text: 'لطفاً سرفصل هزینه را انتخاب کنید یا نام سرفصل جدید را وارد نمایید.' });
+      return false;
+    }
+    const qtyNum = parseDecimalInput(fQuantity);
+    const unitPriceNum = parseRialInput(fUnitPrice);
+    if (qtyNum <= 0) {
+      setFeedback({ tone: 'error', text: 'مقدار / تعداد باید عددی بزرگ‌تر از صفر باشد.' });
+      return false;
+    }
+    if (unitPriceNum <= 0) {
+      setFeedback({ tone: 'error', text: 'قیمت واحد / مبلغ هر واحد باید بزرگ‌تر از صفر باشد.' });
+      return false;
+    }
+    const amountNum = Math.round(qtyNum * unitPriceNum);
 
     savingRef.current = true;
     setSaving(true);
     setFeedback(null);
     try {
-      const { ledger: nextLedger, document: savedDoc } = upsertExpenseDocument(ledger, {
+      const { ledger: nextLedgerRaw, document: savedDoc } = upsertExpenseDocument(ledger, {
         id: editingId || undefined,
         title: fTitle,
-        costCategory: finalCategory || 'سایر هزینه‌ها',
+        costCategory: finalCategory,
+        documentType: fDocType.trim() || 'سند هزینه',
+        unit: fUnit.trim() || 'عدد',
+        quantity: qtyNum,
+        unitPrice: unitPriceNum,
         amount: amountNum,
         documentDate: fDate || todayIsoDate(),
         documentNumber: fDocNumber,
@@ -249,6 +430,9 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
             : fLinkScope === 'work-order'
               ? fTopicId || undefined
               : undefined,
+        linkedProjectIds: fLinkedProjectIds,
+        linkedDocumentIds: fLinkedDocumentIds,
+        linkedStatementIds: fLinkedStatementIds,
         description: fDescription,
         linkedAttachmentIds: fAttIds,
         overlapClassification:
@@ -258,14 +442,21 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
             ? parseRialInput(fCoveredAmount)
             : undefined,
       });
+      // Smartly remember every user-defined heading in both ledger & localStorage
+      const nextLedger = addCustomCostCategoryToLedger(nextLedgerRaw, finalCategory);
       await onSaveLedger(nextLedger);
+      if (!savedHeadings.includes(finalCategory)) {
+        const nextSaved = [...savedHeadings, finalCategory];
+        setSavedHeadings(nextSaved);
+        writeSavedExpenseHeadings(nextSaved);
+      }
       resetForm();
       setShowForm(false);
       setFeedback({
         tone: 'success',
         text: editingId
           ? `سند هزینه «${savedDoc.title}» با موفقیت به‌روزرسانی شد و مانده بودجه پروژه بازمحاسبه گردید.`
-          : `سند هزینه «${savedDoc.title}» ثبت شد و مانده بودجه پروژه به‌صورت خودکار به‌روز شد (بدون تغییر در مقدار کارکرد اجرایی).`,
+          : `سند هزینه «${savedDoc.title}» ثبت شد و سرفصل «${finalCategory}» برای استفاده‌های بعدی ذخیره گردید.`,
       });
       return true;
     } catch (err) {
@@ -406,7 +597,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
     workOrderById,
   ]);
 
-  const nonZeroCategories = expenseTotals.byCategory.filter((c) => c.docsCount > 0 || c.totalAmountRial > 0);
+  const nonZeroCategories = usedCategoryTotals.filter((c) => c.docsCount > 0 || c.totalAmountRial > 0);
 
   return (
     <div className="space-y-4 text-right" dir="rtl">
@@ -573,79 +764,165 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         </div>
       </div>
 
-      {/* Category Breakdown */}
-      <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      {/* User-Defined Category Breakdown (zero rigid defaults) */}
+      <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="font-bold text-[#1D3250]">
-            تفکیک هزینه‌های واقعی بر اساس سرفصل (بدون بودجه موازی)
+            سرفصل‌های هزینه تعریف‌شده توسط شما
           </span>
-          <span className="text-[#64707D]">
-            برای فیلتر، روی نام سرفصل کلیک کنید
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowHeadingsManager((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D4CEBF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            <span>{showHeadingsManager ? 'بستن مدیریت سرفصل‌ها' : 'تعریف / مدیریت سرفصل‌ها'}</span>
+          </button>
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {expenseTotals.byCategory.map((cat) => {
-            const active = categoryFilter === cat.category;
-            return (
+
+        {showHeadingsManager && (
+          <div className="rounded-lg border border-[#CAD6E6] bg-white p-3 space-y-2">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newHeadingInput}
+                onChange={(e) => setNewHeadingInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const v = newHeadingInput.trim();
+                    if (v) {
+                      void rememberHeading(v, true);
+                      setNewHeadingInput('');
+                    }
+                  }
+                }}
+                placeholder="نام سرفصل دلخواه (مثلاً: تدارکات مراسم، خرید سنگ، حمل‌ونقل...)"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 text-xs focus:border-[#1D3250] focus:bg-white focus:outline-none"
+              />
               <button
-                key={cat.category}
                 type="button"
-                onClick={() =>
-                  setCategoryFilter((prev) => (prev === cat.category ? 'ALL' : cat.category))
-                }
-                className={`rounded-lg border px-2.5 py-2 text-right transition-colors cursor-pointer ${
-                  active
-                    ? 'border-[#1D3250] bg-[#EEF3F9]'
-                    : 'border-[#E2DDD0] bg-white hover:bg-[#F3EFE6]'
-                }`}
+                onClick={() => {
+                  const v = newHeadingInput.trim();
+                  if (!v) return;
+                  void rememberHeading(v, true);
+                  setNewHeadingInput('');
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#243B5A] px-3 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
               >
-                <div className="truncate text-[11px] font-semibold text-[#1D3250]">
-                  {cat.category}
-                </div>
-                <div className="mt-0.5 text-[11px] font-bold text-[#2D6A4F] tabular-nums">
-                  {formatRialFaSigned(cat.totalAmountRial)}
-                </div>
-                <div className="text-[10px] text-[#788290] tabular-nums">
-                  {toPersianDigits(cat.docsCount)} سند
-                </div>
+                <Plus className="h-3.5 w-3.5" />
+                <span>افزودن</span>
               </button>
-            );
-          })}
-        </div>
-        {nonZeroCategories.length === 0 && (
-          <p className="mt-2 text-[11px] text-[#788290]">
+            </div>
+            {userCategories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {userCategories.map((cat) => (
+                  <span
+                    key={cat}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#D4CEBF] bg-[#FAF8F3] px-2.5 py-0.5 text-[11px] text-[#1D3250]"
+                  >
+                    <span>{cat}</span>
+                    <button
+                      type="button"
+                      onClick={() => void forgetHeading(cat)}
+                      className="text-[#8A2E2E] hover:opacity-75 cursor-pointer"
+                      title="حذف از فهرست پیشنهادها"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <p className="text-[10.5px] text-[#64707D]">
+              سرفصل‌هایی که تعریف می‌کنید ذخیره می‌شوند و هنگام ثبت اسناد هزینه بعدی در فهرست کشویی پیشنهاد می‌شوند.
+            </p>
+          </div>
+        )}
+
+        {usedCategoryTotals.length > 0 ? (
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {usedCategoryTotals.map((cat) => {
+              const active = categoryFilter === cat.category;
+              return (
+                <button
+                  key={cat.category}
+                  type="button"
+                  onClick={() =>
+                    setCategoryFilter((prev) => (prev === cat.category ? 'ALL' : cat.category))
+                  }
+                  className={`rounded-lg border px-2.5 py-2 text-right transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#1D3250] bg-[#EEF3F9]'
+                      : 'border-[#E2DDD0] bg-white hover:bg-[#F3EFE6]'
+                  }`}
+                >
+                  <div className="truncate text-[11px] font-semibold text-[#1D3250]">
+                    {cat.category}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-bold text-[#2D6A4F] tabular-nums">
+                    {formatRialFaSigned(cat.totalAmountRial)}
+                  </div>
+                  <div className="text-[10px] text-[#788290] tabular-nums">
+                    {toPersianDigits(cat.docsCount)} سند
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-[#788290]">
+            هنوز سرفصل اختصاصی تعریف یا استفاده نشده است. می‌توانید از دکمه «تعریف / مدیریت سرفصل‌ها» یا هنگام ثبت سند هزینه جدید، سرفصل‌های دلخواه خود را اضافه کنید.
+          </p>
+        )}
+        {usedCategoryTotals.length > 0 && nonZeroCategories.length === 0 && (
+          <p className="text-[11px] text-[#788290]">
             هنوز سند هزینه فعالی در هیچ سرفصلی ثبت نشده است.
           </p>
         )}
       </div>
 
-      {/* Create / Edit Form */}
-      {showForm && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void executeSave();
-          }}
-          className="rounded-xl border border-[#243B5A]/30 bg-white p-4 space-y-3"
-        >
-          <div className="flex items-center justify-between border-b border-[#E2DDD0] pb-2">
-            <h4 className="text-xs font-bold text-[#1D3250]">
-              {editingId ? 'ویرایش سند هزینه' : 'ثبت سند هزینه جدید'}
-            </h4>
-            <button
-              type="button"
-              onClick={() => {
-                resetForm();
-                setShowForm(false);
+      {/* Create / Edit Form in centered viewport portal */}
+      {showForm &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-[#1D3250]/40 backdrop-blur-[1px] p-3 sm:p-5"
+            dir="rtl"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingId ? 'ویرایش سند هزینه' : 'ثبت سند هزینه جدید'}
+            onClick={() => {
+              resetForm();
+              setShowForm(false);
+            }}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void executeSave();
               }}
-              className="rounded p-1 text-[#5B6573] hover:bg-[#FAF8F3] cursor-pointer"
-              aria-label="بستن فرم"
+              onClick={(e) => e.stopPropagation()}
+              className="animate-modal-in max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#CFCAC0] bg-white p-5 shadow-2xl space-y-3"
             >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+              <div className="flex items-center justify-between border-b border-[#E2DDD0] pb-2.5">
+                <h4 className="text-sm font-bold text-[#1D3250]">
+                  {editingId ? 'ویرایش سند هزینه' : 'ثبت سند هزینه جدید'}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setShowForm(false);
+                  }}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#D7D2C6] bg-[#FAF8F3] text-[#5B6573] hover:border-[#9E3B3B] hover:text-[#9E3B3B] cursor-pointer"
+                  aria-label="بستن فرم"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+            {/* Title */}
             <div className="md:col-span-2">
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">
                 عنوان سند هزینه *
@@ -663,80 +940,189 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               />
             </div>
 
-            <div>
+            {/* Smart user-defined heading combobox */}
+            <div className="relative">
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">
-                سرفصل هزینه *
+                سرفصل هزینه (قابل تعریف) *
               </label>
-              {fAddingCategory ? (
-                <div className="flex gap-1">
-                  <input
-                    type="text"
-                    value={fCustomCategory}
-                    onChange={(e) => {
-                      setFCustomCategory(e.target.value);
-                      onDirtyChange?.(true);
-                    }}
-                    placeholder="نام سرفصل جدید..."
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-[#CEC8BA] bg-white px-2 text-xs"
-                  />
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  value={fCategory}
+                  onFocus={() => setHeadingDropdownOpen(true)}
+                  onChange={(e) => {
+                    setFCategory(e.target.value);
+                    setHeadingDropdownOpen(true);
+                    onDirtyChange?.(true);
+                  }}
+                  placeholder="انتخاب یا تایپ سرفصل جدید..."
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] pl-8 pr-2.5 text-xs focus:border-[#1D3250] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setHeadingDropdownOpen((v) => !v)}
+                  className="absolute left-1 top-1 inline-flex h-7 w-7 items-center justify-center rounded text-[#5B6573] hover:bg-[#E5EBF2] cursor-pointer"
+                  aria-label="باز کردن فهرست سرفصل‌ها"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {headingDropdownOpen && (
+                <div className="absolute right-0 left-0 top-full z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-[#CFCAC0] bg-white p-1.5 shadow-lg space-y-1">
+                  {fCategory.trim() && !userCategories.includes(fCategory.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void rememberHeading(fCategory.trim(), true);
+                        setHeadingDropdownOpen(false);
+                      }}
+                      className="flex w-full items-center gap-1.5 rounded-lg bg-[#EEF6F1] px-2.5 py-1.5 text-right text-[11px] font-semibold text-[#1E4D38] hover:bg-[#DFEFE5] cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5 shrink-0" />
+                      <span>افزودن و ذخیره سرفصل «{fCategory.trim()}»</span>
+                    </button>
+                  )}
+                  {filteredHeadingSuggestions.length === 0 ? (
+                    <div className="px-2 py-2 text-[11px] text-[#788290]">
+                      سرفصل ذخیره‌شده‌ای وجود ندارد — نام دلخواه خود را تایپ کنید تا ذخیره شود.
+                    </div>
+                  ) : (
+                    filteredHeadingSuggestions.map((cat) => (
+                      <div
+                        key={cat}
+                        className="flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-xs hover:bg-[#EEF3F9]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFCategory(cat);
+                            setHeadingDropdownOpen(false);
+                            onDirtyChange?.(true);
+                          }}
+                          className="flex-1 text-right text-[#1D3250] cursor-pointer"
+                        >
+                          {cat}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void forgetHeading(cat);
+                          }}
+                          className="rounded p-0.5 text-[#8A2E2E] hover:bg-[#FBF1F1] cursor-pointer"
+                          title="حذف از پیشنهادها"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))
+                  )}
                   <button
                     type="button"
-                    onClick={() => setFAddingCategory(false)}
-                    className="h-9 rounded-lg border border-[#CEC8BA] px-2 text-[11px] text-[#5B6573] cursor-pointer"
+                    onClick={() => setHeadingDropdownOpen(false)}
+                    className="w-full rounded-lg border-t border-[#ECE8DE] pt-1 text-center text-[10.5px] text-[#64707D] hover:text-[#1D3250] cursor-pointer"
                   >
-                    فهرست
-                  </button>
-                </div>
-              ) : (
-                <div className="flex gap-1">
-                  <select
-                    value={fCategory}
-                    onChange={(e) => {
-                      setFCategory(e.target.value);
-                      onDirtyChange?.(true);
-                    }}
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-xs focus:border-[#1D3250] focus:bg-white focus:outline-none"
-                  >
-                    {categories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFCustomCategory('');
-                      setFAddingCategory(true);
-                    }}
-                    title="افزودن سرفصل جدید"
-                    className="h-9 rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-[11px] text-[#1D3250] hover:bg-[#E5EBF2] cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
+                    بستن فهرست
                   </button>
                 </div>
               )}
             </div>
 
+            {/* Document type */}
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">
-                مبلغ (ریال) *
+                نوع سند
               </label>
-              <MoneyInput
-                unit="ریال"
-                required
-                showNumericToman
-                value={fAmount}
-                onValueChange={(_, clean) => {
-                  setFAmount(clean);
+              <select
+                value={fDocType}
+                onChange={(e) => {
+                  setFDocType(e.target.value);
                   onDirtyChange?.(true);
                 }}
-                placeholder="مثلاً: ۱٬۵۰۰٬۰۰۰٬۰۰۰"
-                ariaLabel="مبلغ سند هزینه (ریال)"
-                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 text-xs focus:border-[#1D3250] focus:bg-white focus:outline-none"
-              />
+                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-xs focus:border-[#1D3250] focus:bg-white focus:outline-none"
+              >
+                {EXPENSE_DOCUMENT_TYPES.map((dt) => (
+                  <option key={dt} value={dt}>
+                    {dt}
+                  </option>
+                ))}
+              </select>
             </div>
 
+            {/* Unit-based auto-calculated amount panel */}
+            <div className="md:col-span-2 lg:col-span-4 rounded-xl border border-[#CAD6E6] bg-[#F4F7FB] p-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                  واحد شمارش *
+                </label>
+                <input
+                  type="text"
+                  list="expense-common-units"
+                  value={fUnit}
+                  onChange={(e) => {
+                    setFUnit(e.target.value);
+                    onDirtyChange?.(true);
+                  }}
+                  placeholder="عدد، کیلوگرم، ریال..."
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs focus:border-[#1D3250] focus:outline-none"
+                />
+                <datalist id="expense-common-units">
+                  {COMMON_EXPENSE_UNITS.map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                  مقدار / تعداد *
+                </label>
+                <CleanNumericInput
+                  allowDecimal
+                  required
+                  showWords={false}
+                  value={fQuantity}
+                  onValueChange={(_, clean) => {
+                    setFQuantity(clean);
+                    onDirtyChange?.(true);
+                  }}
+                  placeholder="مثلاً: ۱۰"
+                  ariaLabel="مقدار یا تعداد سند هزینه"
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs focus:border-[#1D3250] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                  قیمت واحد / مبلغ هر واحد (ریال) *
+                </label>
+                <MoneyInput
+                  unit="ریال"
+                  required
+                  showNumericToman
+                  value={fUnitPrice}
+                  onValueChange={(_, clean) => {
+                    setFUnitPrice(clean);
+                    onDirtyChange?.(true);
+                  }}
+                  placeholder="مثلاً: ۱۵۰٬۰۰۰٬۰۰۰"
+                  ariaLabel="قیمت واحد سند هزینه (ریال)"
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-white px-2.5 text-xs focus:border-[#1D3250] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#526071]">
+                  جمع کل (محاسبه خودکار)
+                </label>
+                <div className="flex h-9 items-center rounded-lg border border-[#B9C8DC] bg-[#E5EBF2] px-3 text-xs font-bold text-[#1D3250] tabular-nums">
+                  {formatRialFaSigned(computedTotalRial)}
+                </div>
+                <div className="mt-1 text-[10.5px] font-semibold text-[#2D6A4F] tabular-nums">
+                  معادل: {formatTomanNumericFromRial(computedTotalRial)}
+                </div>
+              </div>
+            </div>
+
+            {/* Date & Invoice Number */}
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">
                 تاریخ سند *
@@ -770,7 +1156,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">
-                نوع ارتباط
+                نوع ارتباط اصلی
               </label>
               <select
                 value={fLinkScope}
@@ -883,6 +1269,95 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               </div>
             )}
 
+            {/* Cross-record links: Projects, Letters/Documents, Statements */}
+            <div className="md:col-span-2 lg:col-span-4 rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#1D3250]">
+                <Link2 className="h-3.5 w-3.5" />
+                <span>اتصال اختیاری به پروژه دیگر، نامه / مکاتبه، یا صورت‌وضعیت</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                <div className="rounded-lg border border-[#E2DDD0] bg-white p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[#243B5A]">
+                    پروژه‌های مرتبط ({toPersianDigits(fLinkedProjectIds.length)})
+                  </div>
+                  <div className="max-h-28 overflow-y-auto space-y-1">
+                    {otherProjects.length === 0 ? (
+                      <div className="text-[10.5px] text-[#788290]">پروژه دیگری ثبت نشده است.</div>
+                    ) : (
+                      otherProjects.map((p) => (
+                        <label key={p.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={fLinkedProjectIds.includes(p.id)}
+                            onChange={() => {
+                              setFLinkedProjectIds((prev) => toggleArrId(prev, p.id));
+                              onDirtyChange?.(true);
+                            }}
+                            className="h-3.5 w-3.5 accent-[#243B5A]"
+                          />
+                          <span className="truncate">{p.code ? `${p.code} — ` : ''}{p.title}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[#E2DDD0] bg-white p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[#243B5A]">
+                    نامه‌ها و مکاتبات ({toPersianDigits(fLinkedDocumentIds.length)})
+                  </div>
+                  <div className="max-h-28 overflow-y-auto space-y-1">
+                    {projectDocuments.length === 0 ? (
+                      <div className="text-[10.5px] text-[#788290]">نامه یا مکاتبه‌ای در این پروژه نیست.</div>
+                    ) : (
+                      projectDocuments.map((d) => (
+                        <label key={d.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={fLinkedDocumentIds.includes(d.id)}
+                            onChange={() => {
+                              setFLinkedDocumentIds((prev) => toggleArrId(prev, d.id));
+                              onDirtyChange?.(true);
+                            }}
+                            className="h-3.5 w-3.5 accent-[#243B5A]"
+                          />
+                          <span className="truncate">{d.documentNumber ? `${d.documentNumber} — ` : ''}{d.subject}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[#E2DDD0] bg-white p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[#243B5A]">
+                    صورت‌وضعیت‌ها ({toPersianDigits(fLinkedStatementIds.length)})
+                  </div>
+                  <div className="max-h-28 overflow-y-auto space-y-1">
+                    {projectStatements.length === 0 ? (
+                      <div className="text-[10.5px] text-[#788290]">صورت‌وضعیتی در این پروژه ثبت نشده است.</div>
+                    ) : (
+                      projectStatements.map((st) => (
+                        <label key={st.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={fLinkedStatementIds.includes(st.id)}
+                            onChange={() => {
+                              setFLinkedStatementIds((prev) => toggleArrId(prev, st.id));
+                              onDirtyChange?.(true);
+                            }}
+                            className="h-3.5 w-3.5 accent-[#243B5A]"
+                          />
+                          <span className="truncate">
+                            صورت‌وضعیت {toPersianDigits(st.statementNumber || '—')} ({st.statementType})
+                          </span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div className="md:col-span-2 lg:col-span-4">
               <label className="mb-1 block text-[11px] font-medium text-[#263448]">
                 شرح و توضیحات
@@ -975,8 +1450,10 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               {saving ? 'در حال ثبت...' : editingId ? 'ذخیره تغییرات سند' : 'ثبت و ذخیره سند هزینه'}
             </button>
           </div>
-        </form>
-      )}
+            </form>
+          </div>,
+          document.body
+        )}
 
       {/* Filters Toolbar */}
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E2DDD0] bg-white p-2.5">
@@ -998,7 +1475,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
             className="h-8 rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-xs"
           >
             <option value="ALL">همه سرفصل‌ها</option>
-            {categories.map((cat) => (
+            {userCategories.map((cat) => (
               <option key={cat} value={cat}>
                 {cat}
               </option>
@@ -1066,8 +1543,18 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                         {doc.title}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10.5px] text-[#64707D]">
+                        {doc.documentType && (
+                          <span className="rounded bg-[#EEF3F9] px-1.5 py-0.25 text-[10px] font-medium text-[#243B5A]">
+                            {doc.documentType}
+                          </span>
+                        )}
                         {doc.documentNumber && (
                           <span className="tabular-nums">شماره: {doc.documentNumber}</span>
+                        )}
+                        {doc.quantity && doc.quantity > 0 && doc.unitPrice !== undefined && (
+                          <span className="tabular-nums">
+                            {formatNumberFaSigned(doc.quantity, 2)} {doc.unit || 'عدد'} × {formatRialFaSigned(doc.unitPrice)}
+                          </span>
                         )}
                         {doc.linkedAttachmentIds.length > 0 && (
                           <button
@@ -1108,12 +1595,12 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                     <td className="px-3 py-2.5 tabular-nums text-[#5B6573]">
                       {formatJalaliDate(doc.documentDate)}
                     </td>
-                    <td className="px-3 py-2.5 text-[11px]">
+                    <td className="px-3 py-2.5 text-[11px] space-y-0.5">
                       {wo ? (
                         <button
                           type="button"
                           onClick={() => onOpenWorkOrderDetail?.(wo.id)}
-                          className="text-right font-medium text-[#243B5A] hover:underline cursor-pointer"
+                          className="block text-right font-medium text-[#243B5A] hover:underline cursor-pointer"
                         >
                           دستورکار: {wo.title || wo.internalNumber || wo.id}
                         </button>
@@ -1121,12 +1608,42 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                         <button
                           type="button"
                           onClick={() => onOpenTopicDetail?.(topic.id)}
-                          className="text-right font-medium text-[#243B5A] hover:underline cursor-pointer"
+                          className="block text-right font-medium text-[#243B5A] hover:underline cursor-pointer"
                         >
                           موضوع: {topic.title}
                         </button>
                       ) : (
-                        <span className="text-[#788290]">مستقل (سطح پروژه)</span>
+                        <span className="block text-[#788290]">مستقل (سطح پروژه)</span>
+                      )}
+                      {(doc.linkedProjectIds?.length ?? 0) > 0 && (
+                        <div className="text-[10px] text-[#5B6573]">
+                          پروژه: {doc.linkedProjectIds!.map((id) => projectById.get(id)?.title || id).join('، ')}
+                        </div>
+                      )}
+                      {(doc.linkedDocumentIds?.length ?? 0) > 0 && (
+                        <div className="text-[10px] text-[#5B6573]">
+                          نامه: {doc.linkedDocumentIds!.map((id) => docById.get(id)?.documentNumber || docById.get(id)?.subject || id).join('، ')}
+                        </div>
+                      )}
+                      {(doc.linkedStatementIds?.length ?? 0) > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {doc.linkedStatementIds!.map((sid) => {
+                            const st = stmtById.get(sid);
+                            const label = st ? `ص‌وض ${toPersianDigits(st.statementNumber || '—')}` : sid;
+                            return onOpenStatement ? (
+                              <button
+                                key={sid}
+                                type="button"
+                                onClick={() => onOpenStatement(sid)}
+                                className="rounded bg-[#EEF4FA] px-1.5 py-0.25 text-[10px] font-medium text-[#1D4E89] hover:underline cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            ) : (
+                              <span key={sid} className="text-[10px] text-[#1D4E89]">{label}</span>
+                            );
+                          })}
+                        </div>
                       )}
                     </td>
                     <td className="px-3 py-2.5 text-[10.5px] text-[#64707D]">
@@ -1203,44 +1720,53 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       </div>
 
       {/* Void Dialog */}
-      {voidTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4" dir="rtl">
-          <div className="w-full max-w-md rounded-xl border border-[#E2DDD0] bg-white p-4 space-y-3">
-            <h4 className="text-sm font-bold text-[#1D3250]">ابطال سند هزینه (با حفظ سابقه)</h4>
-            <p className="text-xs text-[#5B6573]">
-              سند «{voidTarget.title}» به مبلغ {formatRialFaSigned(voidTarget.amount)} باطل می‌شود و مبلغ آن از مانده بودجه پروژه بازگردانده خواهد شد.
-            </p>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-[#263448]">
-                دلیل ابطال (اختیاری)
-              </label>
-              <input
-                type="text"
-                value={voidReason}
-                onChange={(e) => setVoidReason(e.target.value)}
-                placeholder="مثلاً: ثبت اشتباه یا اصلاح فاکتور..."
-                className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 text-xs"
-              />
+      {voidTarget &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-[#1D3250]/40 p-4"
+            dir="rtl"
+            onClick={() => setVoidTarget(null)}
+          >
+            <div
+              className="w-full max-w-md rounded-xl border border-[#E2DDD0] bg-white p-4 shadow-2xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h4 className="text-sm font-bold text-[#1D3250]">ابطال سند هزینه (با حفظ سابقه)</h4>
+              <p className="text-xs text-[#5B6573]">
+                سند «{voidTarget.title}» به مبلغ {formatRialFaSigned(voidTarget.amount)} باطل می‌شود و مبلغ آن از مانده بودجه پروژه بازگردانده خواهد شد.
+              </p>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                  دلیل ابطال (اختیاری)
+                </label>
+                <input
+                  type="text"
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  placeholder="مثلاً: ثبت اشتباه یا اصلاح فاکتور..."
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVoidTarget(null)}
+                  className="rounded-lg border border-[#CEC8BA] bg-white px-3 py-1.5 text-xs text-[#5B6573] cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmVoid()}
+                  className="rounded-lg bg-[#9A5B13] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                >
+                  تأیید ابطال
+                </button>
+              </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setVoidTarget(null)}
-                className="rounded-lg border border-[#CEC8BA] bg-white px-3 py-1.5 text-xs text-[#5B6573] cursor-pointer"
-              >
-                انصراف
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmVoid()}
-                className="rounded-lg bg-[#9A5B13] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                تأیید ابطال
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Delete Confirm Dialog */}
       {deleteTarget && (

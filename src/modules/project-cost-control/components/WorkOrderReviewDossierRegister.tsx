@@ -88,6 +88,9 @@ interface WorkOrderReviewDossierRegisterProps {
   globalSearchQuery?: string;
   initialOpenDossierId?: string | null;
   initialCreateForWorkOrderId?: string | null;
+  initialSubTab?: RegisterSubTab;
+  initialSectionKey?: SectionKey;
+  initialSectionNonce?: number;
   onClearInitialTarget?: () => void;
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
   onOpenWorkOrderDetail?: (workOrderId: string) => void;
@@ -222,6 +225,9 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
   globalSearchQuery,
   initialOpenDossierId,
   initialCreateForWorkOrderId,
+  initialSubTab,
+  initialSectionKey,
+  initialSectionNonce = 0,
   onClearInitialTarget,
   onSaveLedger,
   onOpenWorkOrderDetail,
@@ -376,6 +382,45 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
       onClearInitialTarget?.();
     }
   }, [initialOpenDossierId, initialCreateForWorkOrderId]);
+
+  // Handle deep-link from Global Search directly into 'ledger' tab or numbered dossier section (e.g. ۴. مبالغ نهایی تفکیک‌شده)
+  useEffect(() => {
+    if (!initialSectionNonce) return;
+    if (initialSubTab === 'ledger') {
+      setSubTab('ledger');
+      setViewMode('list');
+      setFeedback(null);
+      onClearInitialTarget?.();
+      return;
+    }
+    setSubTab('cases');
+    if (initialSectionKey) {
+      const targetDossier =
+        dossiers.find((d) => d.id === activeDossierId) ??
+        dossiers.find((d) => d.status !== 'بسته‌شده') ??
+        dossiers[0] ??
+        null;
+      if (targetDossier) {
+        setReturnSubTab('cases');
+        setActiveDossierId(targetDossier.id);
+        setDraft(structuredClone(targetDossier));
+        setDUnit(targetDossier.technical.unit || 'عدد');
+        setViewMode('workspace');
+        setFeedback(null);
+        const timer = window.setTimeout(() => {
+          jumpToSection(initialSectionKey);
+        }, 120);
+        onClearInitialTarget?.();
+        return () => window.clearTimeout(timer);
+      }
+      setViewMode('list');
+      setFeedback({
+        ok: true,
+        text: 'برای نمایش بخش «۴. مبالغ نهایی تفکیک‌شده» و سایر بخش‌های پرونده رسیدگی، ابتدا یک پرونده رسیدگی ایجاد یا انتخاب کنید.',
+      });
+    }
+    onClearInitialTarget?.();
+  }, [initialSectionNonce, initialSubTab, initialSectionKey]);
 
   const showToast = (ok: boolean, text: string) => {
     setFeedback({ ok, text });

@@ -186,6 +186,19 @@ export const DEFAULT_COST_EXPENSE_CATEGORIES: readonly string[] = [
 
 export type ProjectExpenseStatus = 'فعال' | 'باطل‌شده';
 
+/**
+ * Optional, backward-compatible classification of how an actual expense document relates
+ * to technically approved execution work on the same work order.
+ * Stored as optional fields in the existing ledger object (NO DB version bump or migration).
+ */
+export type ExpenseOverlapClassification =
+  | 'covers-approved-work'
+  | 'independent'
+  | 'partial-overlap'
+  | 'unknown';
+
+export type EffectiveConsumptionStatus = 'confirmed' | 'needs-review';
+
 export interface ProjectExpenseDocumentHistoryEntry {
   id: string;
   timestamp: string;
@@ -213,6 +226,10 @@ export interface ProjectExpenseDocument {
   linkedAttachmentIds?: string[];
   /** Optional link to the execution report that recorded this document, if any */
   sourceReportId?: string;
+  /** Optional explicit overlap relationship with approved execution work (zero guessing when omitted) */
+  overlapClassification?: ExpenseOverlapClassification;
+  /** Used ONLY when overlapClassification === 'partial-overlap': amount (Rials) covering approved work */
+  coveredWorkAmountRial?: number;
   status: ProjectExpenseStatus;
   voidReason?: string;
   voidedAt?: string;
@@ -1082,15 +1099,31 @@ export interface ComputedIntegratedProjectWorkflowSummary {
   totalPendingStageCostRial: number;
   /** Deduplicated sum of active actual expense docs across canonical ledger, stages & review dossiers */
   totalExpenseDocsAmountRial: number;
-  /** Portion of accepted ('تأیید فنی') work NOT covered by linked expense docs on the same work order */
+  /** Portion of accepted ('تأیید فنی') work NOT covered by classified covering expense docs */
   unlinkedApprovedWorkRial?: number;
-  /** Active expense docs not linked to any active work order (project-level / topic-only / canceled WO) */
+  /** Independent active expense docs (standalone, topic-only, canceled WO, or explicitly independent) */
   standaloneExpenseDocsRial?: number;
-  /** Authoritative effective consumed credit (zero double-count): sum(max(approvedWork, linkedWoExpenses)) + unlinkedExpenses */
+  /** Confirmed portion of expense docs that cover approved execution work (never double-counted) */
+  coveringExpenseDocsRial?: number;
+  /** Expense docs with unknown/unclassified overlap against approved work (NEVER guessed via max()) */
+  ambiguousExpenseDocsRial?: number;
+  /** True whenever any overlap between approved work and linked expense docs cannot be determined */
+  hasAmbiguousOverlap?: boolean;
+  /** 'confirmed' when overlap is fully resolved; 'needs-review' when manual classification is required */
+  effectiveConsumptionStatus?: EffectiveConsumptionStatus;
+  /** Definite effective consumed credit (null when ambiguous overlap prevents a definite final total) */
+  definiteEffectiveConsumedCreditRial?: number | null;
+  /** Definite remaining budget (null when ambiguous overlap prevents a definite final balance) */
+  definiteRemainingBudgetRial?: number | null;
+  /** Confirmed base consumption (approved work + guaranteed/explicitly independent expenses) */
   effectiveConsumedCreditRial?: number;
+  /** Lower bound if all ambiguous docs turn out to cover already-approved work */
+  minPossibleConsumedRial?: number;
+  /** Upper bound if all ambiguous docs turn out to be independent expenses */
+  maxPossibleConsumedRial?: number;
   /** True when accepted technical work > 0 while zero active expense documents are registered */
   hasMissingFinancialDocsForAcceptedWork?: boolean;
-  /** Formula: initialBudgetRial - effectiveConsumedCreditRial (immediate accepted-work impact, zero double-deduction) */
+  /** Formula: initialBudgetRial - effectiveConsumedCreditRial (only definite when !hasAmbiguousOverlap) */
   remainingProjectBudgetRial: number;
   /** Reference only: initialBudgetRial - totalExpenseDocsAmountRial */
   remainingBudgetAfterExpensesRial?: number;
@@ -1282,15 +1315,31 @@ export interface TechnicalOfficeProjectMetrics {
   actualApprovedWorkRial: number;
   pendingWorkRial: number;
   expenseDocsTotalRial: number;
-  /** Portion of accepted ('تأیید فنی') work NOT covered by linked expense docs on the same work order */
+  /** Portion of accepted ('تأیید فنی') work NOT covered by classified covering expense docs */
   unlinkedApprovedWorkRial?: number;
-  /** Active expense docs not linked to any active work order */
+  /** Independent active expense docs */
   standaloneExpenseDocsRial?: number;
-  /** Authoritative effective consumed credit (zero double-count): sum(max(approvedWork, linkedWoExpenses)) + unlinkedExpenses */
+  /** Confirmed portion of expense docs covering approved execution work */
+  coveringExpenseDocsRial?: number;
+  /** Expense docs with unknown/unclassified overlap against approved work (NEVER guessed via max()) */
+  ambiguousExpenseDocsRial?: number;
+  /** True whenever any overlap cannot be determined */
+  hasAmbiguousOverlap?: boolean;
+  /** 'confirmed' | 'needs-review' */
+  effectiveConsumptionStatus?: EffectiveConsumptionStatus;
+  /** Definite effective consumed credit (null when ambiguous overlap prevents a definite total) */
+  definiteEffectiveConsumedCreditRial?: number | null;
+  /** Definite remaining budget (null when ambiguous overlap prevents a definite balance) */
+  definiteRemainingBudgetRial?: number | null;
+  /** Confirmed base consumption (approved work + guaranteed/explicitly independent expenses) */
   effectiveConsumedCreditRial?: number;
+  /** Lower bound if all ambiguous docs cover approved work */
+  minPossibleConsumedRial?: number;
+  /** Upper bound if all ambiguous docs are independent */
+  maxPossibleConsumedRial?: number;
   /** True when accepted technical work > 0 while zero active expense documents are registered */
   hasMissingFinancialDocsForAcceptedWork?: boolean;
-  /** Formula: approvedBudgetRial - effectiveConsumedCreditRial (immediate accepted-work impact, zero double-deduction) */
+  /** Formula: approvedBudgetRial - effectiveConsumedCreditRial (definite only when !hasAmbiguousOverlap) */
   remainingBudgetRial: number;
   /** Reference only: approvedBudgetRial - expenseDocsTotalRial */
   remainingBudgetAfterExpensesRial?: number;

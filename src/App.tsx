@@ -13,6 +13,7 @@ import { AppHeader, BreadcrumbItem } from './components/layout/AppHeader';
 import { SidebarNav } from './components/layout/SidebarNav';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { CommandPaletteModal } from './components/layout/CommandPaletteModal';
+import { ProjectDeepNavigationTarget } from './utils/globalSearchRegistry';
 import { ScrollToTopButton } from './components/layout/ScrollToTopButton';
 import { OfflineBanner } from './components/layout/PWAInstallButton';
 import { GlobalConfirmHost } from './components/layout/GlobalConfirmHost';
@@ -95,6 +96,11 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [statementOpenTarget, setStatementOpenTarget] = useState<{
     projectId: string;
+    nonce: number;
+  } | null>(null);
+  const [projectRegisterTarget, setProjectRegisterTarget] = useState<{
+    projectId: string;
+    target: ProjectDeepNavigationTarget;
     nonce: number;
   } | null>(null);
   const [actionFocusTarget, setActionFocusTarget] = useState<{
@@ -1217,6 +1223,11 @@ export default function App() {
                   ? statementOpenTarget.nonce
                   : 0
               }
+              externalRegisterTarget={
+                projectRegisterTarget?.projectId === current.projectId
+                  ? { ...projectRegisterTarget.target, nonce: projectRegisterTarget.nonce }
+                  : null
+              }
               onTabChange={(tab) => {
                 const latest = historyStackRef.current[historyStackRef.current.length - 1];
                 navigate('project-detail', {
@@ -1351,9 +1362,33 @@ export default function App() {
       <CommandPaletteModal
         open={commandPaletteOpen}
         store={store}
+        currentProjectId={current.route === 'project-detail' ? current.projectId : undefined}
         onClose={() => setCommandPaletteOpen(false)}
         onNavigate={(r, opts) => navigate(r, { ...opts, mode: opts?.mode ?? 'drill' })}
         onOpenProject={handleOpenProject}
+        onOpenProjectDestination={(project, target) => {
+          const nonce = Date.now();
+          setProjectRegisterTarget({ projectId: project.id, target, nonce });
+          handleOpenProject(project, {
+            subTab:
+              target.register === 'minutes'
+                ? 'minutes'
+                : target.register === 'stages'
+                  ? 'stages'
+                  : target.register === 'contracts'
+                    ? 'contracts'
+                    : target.register === 'actions'
+                      ? 'actions'
+                      : target.register === 'correspondence'
+                        ? target.docMode === 'attachments'
+                          ? 'attachments'
+                          : 'correspondence'
+                        : target.register === 'work-orders'
+                          ? 'cost-control'
+                          : 'control-hub',
+            openStatementCreator: target.openStatementCreator,
+          });
+        }}
       />
 
       {/* Centered Bottom Scroll-to-Top Button (activates after 420px scroll) */}

@@ -1034,34 +1034,55 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                     label: 'مانده بودجه (مصوب − مصرف مؤثر)',
                     val: techMetrics.remainingBudgetRial,
                     highlight: true,
+                    needsReview: Boolean(techMetrics.hasAmbiguousOverlap),
                   },
                 ].map((c) => (
                   <div
                     key={c.label}
                     className={`rounded-lg border p-3 ${
-                      c.highlight
-                        ? c.val < 0
-                          ? 'border-[#E4B8B8] bg-[#FDF1F1]'
-                          : 'border-[#B6D1C2] bg-[#EEF6F1]'
-                        : 'border-[#E8E5DE] bg-[#FAF8F3]'
+                      'needsReview' in c && c.needsReview
+                        ? 'border-[#E6D3A7] bg-[#FDF8EC]'
+                        : c.highlight
+                          ? c.val < 0
+                            ? 'border-[#E4B8B8] bg-[#FDF1F1]'
+                            : 'border-[#B6D1C2] bg-[#EEF6F1]'
+                          : 'border-[#E8E5DE] bg-[#FAF8F3]'
                     }`}
                   >
                     <div className="text-[11px] text-[#526071]">{c.label}</div>
                     <div
                       className={`mt-1 text-sm font-bold ${
-                        c.highlight && c.val < 0
-                          ? 'text-[#9E3B3B]'
-                          : c.highlight
-                            ? 'text-[#1E4D38]'
-                            : 'text-[#1F2933]'
+                        'needsReview' in c && c.needsReview
+                          ? 'text-[#7A520D]'
+                          : c.highlight && c.val < 0
+                            ? 'text-[#9E3B3B]'
+                            : c.highlight
+                              ? 'text-[#1E4D38]'
+                              : 'text-[#1F2933]'
                       }`}
                     >
-                      {formatRialFaSigned(c.val)}
+                      {'needsReview' in c && c.needsReview
+                        ? 'نامشخص؛ نیازمند بررسی'
+                        : formatRialFaSigned(c.val)}
                     </div>
                   </div>
                 ))}
               </div>
-              {techMetrics.remainingBudgetRial < 0 && (
+              {techMetrics.hasAmbiguousOverlap && (
+                <div className="flex items-start gap-2 rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] p-3 text-xs text-[#7A520D]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <p>
+                    مصرف مؤثر نهایی به دلیل وجود{' '}
+                    <strong>{formatRialFaSigned(techMetrics.ambiguousExpenseDocsRial ?? 0)}</strong>{' '}
+                    اسناد هزینه متصل با هم‌پوشانی نامشخص، قطعی نیست (بازه مصرف:{' '}
+                    {formatRialFaSigned(techMetrics.minPossibleConsumedRial ?? techMetrics.effectiveConsumedCreditRial ?? 0)}{' '}
+                    تا{' '}
+                    {formatRialFaSigned(techMetrics.maxPossibleConsumedRial ?? techMetrics.effectiveConsumedCreditRial ?? 0)}
+                    ).
+                  </p>
+                </div>
+              )}
+              {!techMetrics.hasAmbiguousOverlap && techMetrics.remainingBudgetRial < 0 && (
                 <div className="flex items-start gap-2 rounded-lg border border-[#E4B8B8] bg-[#FDF1F1] p-3 text-xs text-[#8E2C2C]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <p>

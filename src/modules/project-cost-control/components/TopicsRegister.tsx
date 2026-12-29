@@ -1414,25 +1414,44 @@ export const TopicsRegister: React.FC<TopicsRegisterProps> = ({
                   unit="rial"
                   size="sm"
                   consumedLabel={
-                    (selectedTopicActual?.expenseDocsAmountRial ?? 0) > 0
-                      ? 'مصرف مؤثر (بدون دوباره‌شماری)'
-                      : 'کارکرد تأییدشده (مصرف واقعی)'
+                    selectedTopicActual?.needsOverlapReview
+                      ? 'مقدار مبنای تأییدشده (هم‌پوشانی نامشخص)'
+                      : (selectedTopicActual?.expenseDocsAmountRial ?? 0) > 0
+                        ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                        : 'کارکرد تأییدشده (مصرف واقعی)'
                   }
-                  remainingLabel="مانده اعتبار موضوع"
-                  centerLabel="درصد مصرف واقعی"
-                  warningBadgeText={
+                  remainingLabel={
+                    selectedTopicActual?.needsOverlapReview
+                      ? 'مانده نهایی: نامشخص؛ نیازمند بررسی'
+                      : 'مانده اعتبار موضوع'
+                  }
+                  centerLabel={
                     selectedTopicActual?.needsOverlapReview
                       ? 'نیازمند بررسی هم‌پوشانی'
+                      : 'درصد مصرف واقعی'
+                  }
+                  warningBadgeText={
+                    selectedTopicActual?.needsOverlapReview
+                      ? 'نامشخص؛ نیازمند بررسی هم‌پوشانی'
                       : undefined
                   }
                   initialTotal={selectedMetric.initialTotalCost}
                   consumed={actualConsumedCost}
                   remaining={actualRemainingCost}
-                  consumedPercent={actualCostConsumedPercent}
+                  consumedPercent={
+                    selectedTopicActual?.needsOverlapReview ? null : actualCostConsumedPercent
+                  }
                   remainingPercent={
-                    selectedMetric.initialTotalCost > 0
-                      ? (actualRemainingCost / selectedMetric.initialTotalCost) * 100
-                      : null
+                    selectedTopicActual?.needsOverlapReview
+                      ? null
+                      : selectedMetric.initialTotalCost > 0
+                        ? (actualRemainingCost / selectedMetric.initialTotalCost) * 100
+                        : null
+                  }
+                  formulaNote={
+                    selectedTopicActual?.needsOverlapReview
+                      ? `وضعیت مصرف نهایی: نامشخص؛ نیازمند بررسی. بازه محتمل مصرف مؤثر: ${formatRialFaSigned(selectedTopicActual.minPossibleConsumedRial ?? selectedTopicActual.effectiveConsumedAmountRial)} تا ${formatRialFaSigned(selectedTopicActual.maxPossibleConsumedRial ?? selectedTopicActual.effectiveConsumedAmountRial)} | مبلغ مبهم: ${formatRialFaSigned(selectedTopicActual.ambiguousWoExpensesRial ?? 0)}`
+                      : undefined
                   }
                 />
                 {selectedMetric.trackingMode === 'quantity' &&

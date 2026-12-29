@@ -1,6 +1,8 @@
 import { generateId } from '../../utils/format';
 import {
   DEFAULT_COST_EXPENSE_CATEGORIES,
+  EffectiveConsumptionStatus,
+  ExpenseOverlapClassification,
   ProjectCostControlLedger,
   ProjectExpenseDocument,
   ProjectExpenseDocumentHistoryEntry,
@@ -25,6 +27,8 @@ export interface UnifiedExpenseDocView {
   sourceLabel: string;
   sourceRefId?: string;
   sourceReportId?: string;
+  overlapClassification?: ExpenseOverlapClassification;
+  coveredWorkAmountRial?: number;
   status: ProjectExpenseStatus;
   voidReason?: string;
   voidedAt?: string;
@@ -78,9 +82,19 @@ export interface ProjectBudgetSummary {
   totalActualExpenseRial: number;
   totalApprovedWorkRial: number;
   totalCommitmentRial: number;
-  /** Authoritative effective consumed credit (zero double-count); defaults to totalActualExpenseRial when omitted */
+  /** Authoritative confirmed base consumed credit; defaults to totalActualExpenseRial when omitted */
   effectiveConsumedCreditRial?: number;
-  /** Accepted work not yet covered by linked work-order expense documents */
+  /** Definite effective consumed credit (null when ambiguous overlap requires review) */
+  definiteEffectiveConsumedCreditRial?: number | null;
+  /** Definite remaining budget (null when ambiguous overlap requires review) */
+  definiteRemainingBudgetRial?: number | null;
+  /** 'confirmed' | 'needs-review' */
+  effectiveConsumptionStatus?: EffectiveConsumptionStatus;
+  hasAmbiguousOverlap?: boolean;
+  ambiguousExpenseDocsRial?: number;
+  minPossibleConsumedRial?: number;
+  maxPossibleConsumedRial?: number;
+  /** Accepted work not yet covered by covering work-order expense documents */
   unlinkedApprovedWorkRial?: number;
   /** True when accepted work > 0 and no actual expense documents are recorded */
   hasMissingFinancialDocsForAcceptedWork?: boolean;
@@ -242,6 +256,8 @@ export function collectUnifiedProjectExpenseDocsWithAudit(
       source: 'canonical',
       sourceLabel: 'دفتر ثبت هزینه',
       sourceReportId: doc.sourceReportId,
+      overlapClassification: doc.overlapClassification,
+      coveredWorkAmountRial: doc.coveredWorkAmountRial,
       status: doc.status === 'باطل‌شده' ? 'باطل‌شده' : 'فعال',
       voidReason: doc.voidReason,
       voidedAt: doc.voidedAt,
@@ -588,6 +604,13 @@ export function computeProjectBudgetSummary(params: {
   totalCommitmentRial: number;
   effectiveConsumedCreditRial?: number;
   unlinkedApprovedWorkRial?: number;
+  effectiveConsumptionStatus?: EffectiveConsumptionStatus;
+  hasAmbiguousOverlap?: boolean;
+  ambiguousExpenseDocsRial?: number;
+  definiteEffectiveConsumedCreditRial?: number | null;
+  definiteRemainingBudgetRial?: number | null;
+  minPossibleConsumedRial?: number;
+  maxPossibleConsumedRial?: number;
 }): ProjectBudgetSummary {
   const approvedBudgetRial = safeNum(params.approvedBudgetRial);
   const totalActualExpenseRial = Math.max(0, safeNum(params.totalActualExpenseRial));
@@ -604,12 +627,36 @@ export function computeProjectBudgetSummary(params: {
     Number.isFinite(params.unlinkedApprovedWorkRial)
       ? Math.max(0, safeNum(params.unlinkedApprovedWorkRial))
       : 0;
+  const hasAmbiguousOverlap = Boolean(params.hasAmbiguousOverlap);
+  const effectiveConsumptionStatus: EffectiveConsumptionStatus =
+    params.effectiveConsumptionStatus ?? (hasAmbiguousOverlap ? 'needs-review' : 'confirmed');
+  const ambiguousExpenseDocsRial = Math.max(0, safeNum(params.ambiguousExpenseDocsRial ?? 0));
+  const definiteEffectiveConsumedCreditRial =
+    params.definiteEffectiveConsumedCreditRial !== undefined
+      ? params.definiteEffectiveConsumedCreditRial
+      : hasAmbiguousOverlap
+        ? null
+        : effectiveConsumedCreditRial;
+  const definiteRemainingBudgetRial =
+    params.definiteRemainingBudgetRial !== undefined
+      ? params.definiteRemainingBudgetRial
+      : hasAmbiguousOverlap
+        ? null
+        : approvedBudgetRial - effectiveConsumedCreditRial;
   return {
     approvedBudgetRial,
     totalActualExpenseRial,
     totalApprovedWorkRial,
     totalCommitmentRial,
     effectiveConsumedCreditRial,
+    definiteEffectiveConsumedCreditRial,
+    definiteRemainingBudgetRial,
+    effectiveConsumptionStatus,
+    hasAmbiguousOverlap,
+    ambiguousExpenseDocsRial,
+    minPossibleConsumedRial: params.minPossibleConsumedRial ?? effectiveConsumedCreditRial,
+    maxPossibleConsumedRial:
+      params.maxPossibleConsumedRial ?? effectiveConsumedCreditRial + ambiguousExpenseDocsRial,
     unlinkedApprovedWorkRial,
     hasMissingFinancialDocsForAcceptedWork:
       totalApprovedWorkRial > 0 && totalActualExpenseRial === 0,
@@ -632,6 +679,8 @@ export interface ExpenseDocumentInput {
   itemId?: string;
   linkedAttachmentIds?: string[];
   sourceReportId?: string;
+  overlapClassification?: ExpenseOverlapClassification;
+  coveredWorkAmountRial?: number;
   status?: ProjectExpenseStatus;
 }
 
@@ -659,6 +708,15 @@ export function validateExpenseDocument(
   }
   if (input.itemId && !ledger.items.some((i) => i.id === input.itemId)) {
     return { valid: false, error: 'موضوع انتخاب‌شده در این پروژه یافت نشد.' };
+  }
+  if (input.overlapClassification === 'partial-overlap') {
+    const cov = input.coveredWorkAmountRial;
+    if (cov === undefined || !Number.isFinite(cov) || cov < 0 || cov > amount) {
+      return {
+        valid: false,
+        error: 'در حالت هم‌پوشانی جزئی، مبلغ هم‌پوشان با کارکرد باید بین صفر و مبلغ کل سند باشد.',
+      };
+    }
   }
   return { valid: true };
 }
@@ -702,6 +760,16 @@ export function upsertExpenseDocument(
       ? Array.from(new Set(input.linkedAttachmentIds.filter(Boolean)))
       : existing?.linkedAttachmentIds ?? [],
     sourceReportId: input.sourceReportId ?? existing?.sourceReportId,
+    overlapClassification:
+      input.overlapClassification !== undefined
+        ? input.overlapClassification
+        : existing?.overlapClassification,
+    coveredWorkAmountRial:
+      (input.overlapClassification ?? existing?.overlapClassification) === 'partial-overlap'
+        ? input.coveredWorkAmountRial !== undefined
+          ? Math.round(safeNum(input.coveredWorkAmountRial))
+          : existing?.coveredWorkAmountRial
+        : undefined,
     status: input.status ?? existing?.status ?? 'فعال',
     voidReason: existing?.voidReason,
     voidedAt: existing?.voidedAt,

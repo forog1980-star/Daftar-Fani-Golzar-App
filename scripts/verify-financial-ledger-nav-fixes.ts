@@ -268,6 +268,45 @@ check('Scenario 2: Multi-WO + linked expenses + standalone expenses deduct with 
     amount: 4_000_000_000,
   }).ledger;
 
+  // First check unclassified honesty: NO blind max()!
+  const totalsUnclassified = computeProjectExpenseTotals(ledger);
+  const effUnclassified = computeEffectiveProjectConsumption({
+    projectId: project.id,
+    workOrders: ledger.workOrders,
+    executionReports: ledger.executionReports,
+    unifiedExpenses: totalsUnclassified,
+  });
+  assert.equal(effUnclassified.hasAmbiguousOverlap, true);
+  assert.equal(effUnclassified.consumptionStatus, 'needs-review');
+  assert.equal(effUnclassified.definiteEffectiveConsumedCreditRial, null);
+  assert.equal(effUnclassified.ambiguousExpensesRial, 22_000_000_000);
+
+  // Now explicitly classify:
+  // e1 (10B) fully covers part of wo1's 15B approved work -> contributes 0 extra
+  ledger = upsertExpenseDocument(ledger, {
+    id: 'e1',
+    title: 'فاکتور مرحله ۱ کتیبه',
+    costCategory: 'مصالح',
+    documentNumber: 'INV-1',
+    documentDate: '2026-04-10',
+    amount: 10_000_000_000,
+    workOrderId: wo1.id,
+    overlapClassification: 'covers-approved-work',
+  }).ledger;
+
+  // e2 (12B) on wo2 (8B approved work) has 8B covering + 4B independent -> contributes 4B extra
+  ledger = upsertExpenseDocument(ledger, {
+    id: 'e2',
+    title: 'پیش‌خرید تجهیزات روشنایی',
+    costCategory: 'مصالح',
+    documentNumber: 'INV-2',
+    documentDate: '2026-04-12',
+    amount: 12_000_000_000,
+    workOrderId: wo2.id,
+    overlapClassification: 'partial-overlap',
+    coveredWorkAmountRial: 8_000_000_000,
+  }).ledger;
+
   const totals = computeProjectExpenseTotals(ledger);
   const eff = computeEffectiveProjectConsumption({
     projectId: project.id,
@@ -275,12 +314,15 @@ check('Scenario 2: Multi-WO + linked expenses + standalone expenses deduct with 
     executionReports: ledger.executionReports,
     unifiedExpenses: totals,
   });
-  // Expected: max(15B, 10B) + max(8B, 12B) + 4B = 15B + 12B + 4B = 31B -> remaining = 569B
+  // Expected: 15B (wo1 work) + 8B (wo2 work) + 4B (independent part of e2) + 4B (standalone e3) = 31B -> remaining = 569B
+  assert.equal(eff.hasAmbiguousOverlap, false);
+  assert.equal(eff.consumptionStatus, 'confirmed');
   assert.equal(totals.totalActualExpenseRial, 26_000_000_000);
   assert.equal(eff.totalApprovedWorkRial, 23_000_000_000);
-  assert.equal(eff.unlinkedApprovedWorkRial, 5_000_000_000);
-  assert.equal(eff.unlinkedExpensesRial, 4_000_000_000);
+  assert.equal(eff.coveringExpensesRial, 18_000_000_000);
+  assert.equal(eff.independentExpensesRial, 8_000_000_000);
   assert.equal(eff.effectiveConsumedCreditRial, 31_000_000_000);
+  assert.equal(eff.definiteEffectiveConsumedCreditRial, 31_000_000_000);
 
   const wf = computeIntegratedProjectWorkflowSummary({ project, budget, ledger });
   const metrics = computeTechnicalOfficeProjectMetrics({ project, budget, ledger });

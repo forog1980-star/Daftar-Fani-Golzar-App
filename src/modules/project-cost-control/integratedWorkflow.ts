@@ -32,7 +32,9 @@ import {
   ComputedWorkOrderRateVariance,
   CostControlItem,
   CostControlWorkOrder,
+  EffectiveConsumptionStatus,
   ExecutionStageExpenseDoc,
+  ExpenseOverlapClassification,
   ProjectCostControlLedger,
   ReviewDossierDocument,
   ReviewDossierHistoryEntry,
@@ -540,8 +542,19 @@ export function computeIntegratedProjectWorkflowSummary(params: {
     totalPendingStageCostRial,
     totalExpenseDocsAmountRial,
     unlinkedApprovedWorkRial: effectiveConsumption.unlinkedApprovedWorkRial,
-    standaloneExpenseDocsRial: effectiveConsumption.unlinkedExpensesRial,
+    standaloneExpenseDocsRial: effectiveConsumption.independentExpensesRial,
+    coveringExpenseDocsRial: effectiveConsumption.coveringExpensesRial,
+    ambiguousExpenseDocsRial: effectiveConsumption.ambiguousExpensesRial,
+    hasAmbiguousOverlap: effectiveConsumption.hasAmbiguousOverlap,
+    effectiveConsumptionStatus: effectiveConsumption.consumptionStatus,
+    definiteEffectiveConsumedCreditRial:
+      effectiveConsumption.definiteEffectiveConsumedCreditRial,
+    definiteRemainingBudgetRial: effectiveConsumption.hasAmbiguousOverlap
+      ? null
+      : remainingProjectBudgetRial,
     effectiveConsumedCreditRial: effectiveConsumption.effectiveConsumedCreditRial,
+    minPossibleConsumedRial: effectiveConsumption.minPossibleConsumedRial,
+    maxPossibleConsumedRial: effectiveConsumption.maxPossibleConsumedRial,
     hasMissingFinancialDocsForAcceptedWork:
       effectiveConsumption.hasMissingFinancialDocsForAcceptedWork,
     remainingProjectBudgetRial,
@@ -559,44 +572,185 @@ export function computeIntegratedProjectWorkflowSummary(params: {
   };
 }
 
+export interface ClassifiedExpenseDocOverlap {
+  category:
+    | 'voided'
+    | 'covers-approved-work'
+    | 'independent'
+    | 'partial-overlap'
+    | 'unknown';
+  amountRial: number;
+  coveringAmountRial: number;
+  independentAmountRial: number;
+  ambiguousAmountRial: number;
+  reason: string;
+}
+
+/**
+ * Single authoritative classifier for how an expense document relates to approved execution work.
+ * NEVER guesses with `max()` or blind addition when overlap is unknown.
+ */
+export function classifyExpenseDocOverlap(params: {
+  status: 'فعال' | 'باطل‌شده';
+  amount: number;
+  workOrderId?: string;
+  overlapClassification?: ExpenseOverlapClassification;
+  coveredWorkAmountRial?: number;
+  isLinkedToActiveWorkOrder: boolean;
+  workOrderHasApprovedWork: boolean;
+}): ClassifiedExpenseDocOverlap {
+  const amountRial = Math.max(0, safeNum(params.amount));
+  if (params.status === 'باطل‌شده' || amountRial <= 0) {
+    return {
+      category: 'voided',
+      amountRial: 0,
+      coveringAmountRial: 0,
+      independentAmountRial: 0,
+      ambiguousAmountRial: 0,
+      reason: 'سند باطل‌شده یا با مبلغ صفر — در مصرف مؤثر محاسبه نمی‌شود.',
+    };
+  }
+
+  const explicit = params.overlapClassification;
+  if (explicit === 'covers-approved-work') {
+    return {
+      category: 'covers-approved-work',
+      amountRial,
+      coveringAmountRial: amountRial,
+      independentAmountRial: 0,
+      ambiguousAmountRial: 0,
+      reason: 'هم‌پوشان کامل با کارکرد تأییدشده — دوباره به مصرف اضافه نمی‌شود.',
+    };
+  }
+  if (explicit === 'independent') {
+    return {
+      category: 'independent',
+      amountRial,
+      coveringAmountRial: 0,
+      independentAmountRial: amountRial,
+      ambiguousAmountRial: 0,
+      reason: 'هزینه مستقل — به کارکرد تأییدشده اضافه می‌شود.',
+    };
+  }
+  if (explicit === 'partial-overlap') {
+    const cov = params.coveredWorkAmountRial;
+    if (cov !== undefined && Number.isFinite(cov) && cov >= 0 && cov <= amountRial) {
+      const covering = Math.round(cov);
+      const independent = amountRial - covering;
+      return {
+        category: 'partial-overlap',
+        amountRial,
+        coveringAmountRial: covering,
+        independentAmountRial: independent,
+        ambiguousAmountRial: 0,
+        reason: 'هم‌پوشانی جزئی مشخص‌شده — فقط بخش مستقل به مصرف اضافه می‌شود.',
+      };
+    }
+    return {
+      category: 'unknown',
+      amountRial,
+      coveringAmountRial: 0,
+      independentAmountRial: 0,
+      ambiguousAmountRial: amountRial,
+      reason: 'تفکیک مبلغ هم‌پوشان در حالت جزئی نامعتبر یا ناقص است — نیازمند بررسی دستی.',
+    };
+  }
+  if (explicit === 'unknown') {
+    return {
+      category: 'unknown',
+      amountRial,
+      coveringAmountRial: 0,
+      independentAmountRial: 0,
+      ambiguousAmountRial: amountRial,
+      reason: 'ارتباط هم‌پوشانی این سند با کارکرد نامشخص ثبت شده است — نیازمند بررسی دستی.',
+    };
+  }
+
+  // Legacy / unclassified documents: infer ONLY when zero ambiguity exists!
+  if (!params.isLinkedToActiveWorkOrder) {
+    return {
+      category: 'independent',
+      amountRial,
+      coveringAmountRial: 0,
+      independentAmountRial: amountRial,
+      ambiguousAmountRial: 0,
+      reason: 'سند مستقل (بدون اتصال به دستورکار فعال) — به مصرف اضافه می‌شود.',
+    };
+  }
+  if (!params.workOrderHasApprovedWork) {
+    return {
+      category: 'independent',
+      amountRial,
+      coveringAmountRial: 0,
+      independentAmountRial: amountRial,
+      ambiguousAmountRial: 0,
+      reason: 'دستورکار فاقد کارکرد تأییدشده است — هم‌پوشانی وجود ندارد و هزینه مستقل محسوب می‌شود.',
+    };
+  }
+
+  return {
+    category: 'unknown',
+    amountRial,
+    coveringAmountRial: 0,
+    independentAmountRial: 0,
+    ambiguousAmountRial: amountRial,
+    reason:
+      'هم کارکرد تأییدشده و هم سند هزینه متصل بدون برچسب هم‌پوشانی وجود دارد — مصرف نهایی قطعی نیست و نیازمند بررسی دستی است.',
+  };
+}
+
 export interface EffectiveProjectConsumptionBreakdown {
   totalApprovedWorkRial: number;
   totalActiveExpensesRial: number;
   activeWoLinkedExpensesRial: number;
+  coveringExpensesRial: number;
+  independentExpensesRial: number;
   unlinkedExpensesRial: number;
   unlinkedApprovedWorkRial: number;
+  ambiguousExpensesRial: number;
+  excessCoveringExpensesRial: number;
+  hasAmbiguousOverlap: boolean;
+  consumptionStatus: EffectiveConsumptionStatus;
+  /** Confirmed base consumption = approvedWork + guaranteed/explicitly independent expenses (NO max() guessing!) */
   effectiveConsumedCreditRial: number;
+  /** Definite final effective consumed credit — strictly null when overlap is ambiguous */
+  definiteEffectiveConsumedCreditRial: number | null;
+  /** Lower bound if every ambiguous doc turns out 100% overlapping with approved work */
+  minPossibleConsumedRial: number;
+  /** Upper bound if every ambiguous doc turns out 100% independent */
+  maxPossibleConsumedRial: number;
   hasMissingFinancialDocsForAcceptedWork: boolean;
+  manualReviewDocsCount: number;
+  voidedDocsCount: number;
+  deduplicatedDocsCount: number;
   byWorkOrder: Record<
     string,
     {
       approvedWorkRial: number;
       linkedExpensesRial: number;
+      coveringExpensesRial: number;
+      independentExpensesRial: number;
+      ambiguousExpensesRial: number;
+      excessCoveringExpensesRial: number;
       uncoveredApprovedWorkRial: number;
+      hasAmbiguousOverlap: boolean;
       effectiveConsumedRial: number;
+      definiteEffectiveConsumedRial: number | null;
     }
   >;
 }
 
 /**
- * Single authoritative formula for effective project credit consumption (zero double-count):
- *
- *   For every active (non-canceled) work order w:
- *     effective(w) = max(approvedWork(w), linkedExpenseDocs(w))
- *
- *   Plus every active expense doc NOT linked to an active work order
- *   (project-level standalone docs, topic-only docs, or docs pointing to canceled WOs):
- *     unlinkedExpenses = totalActiveExpenses - sum(linkedExpenseDocs(w))
- *
- *   effectiveConsumedCreditRial = sum(effective(w)) + unlinkedExpenses
- *                               = totalActiveExpenses + sum(max(0, approvedWork(w) - linkedExpenseDocs(w)))
- *
- * Properties:
- * - Accepted work ('تأیید فنی') IMMEDIATELY reduces remaining credit even when no expense doc exists.
- * - Never fabricates fake expense documents from accepted work.
- * - Never double-deducts a linked expense doc on top of accepted work for the same work order.
- * - Standalone / topic-only / unlinked expenses always deduct separately.
- * - Statements and supervisor approvals never add a second deduction.
+ * Single authoritative formula for effective project credit consumption:
+ *   1. Approved technical work ('تأیید فنی') is counted ONCE by unique report ID.
+ *   2. Covering expense docs ('covers-approved-work' or covered slice of 'partial-overlap')
+ *      are NEVER added on top of approved work.
+ *   3. Independent expense docs (standalone, topic-only, canceled WO, legacy on WO with 0 approved work,
+ *      'independent', or uncovered slice of 'partial-overlap') ALWAYS add cleanly.
+ *   4. Voided docs are excluded; duplicate IDs are deduplicated by `computeProjectExpenseTotals`.
+ *   5. Ambiguous/unknown overlap docs (or covering amount exceeding approved work) are NEVER
+ *      hidden with `max()` or blind addition — `consumptionStatus = 'needs-review'` and
+ *      `definiteEffectiveConsumedCreditRial = null` while exposing exact `[min..max]` bounds.
  */
 export function computeEffectiveProjectConsumption(params: {
   projectId: string;
@@ -604,12 +758,14 @@ export function computeEffectiveProjectConsumption(params: {
   executionReports: WorkOrderExecutionReport[];
   unifiedExpenses: ProjectExpenseTotalsSummary;
 }): EffectiveProjectConsumptionBreakdown {
-  const activeWorkOrders = (params.workOrders ?? []).filter(
-    (wo) =>
-      wo &&
-      wo.projectId === params.projectId &&
-      getEffectiveWorkOrderStatus(wo) !== 'لغوشده'
-  );
+  const seenWoIds = new Set<string>();
+  const activeWorkOrders = (params.workOrders ?? []).filter((wo) => {
+    if (!wo || !wo.id || wo.projectId !== params.projectId) return false;
+    if (getEffectiveWorkOrderStatus(wo) === 'لغوشده') return false;
+    if (seenWoIds.has(wo.id)) return false;
+    seenWoIds.add(wo.id);
+    return true;
+  });
   const activeWoIds = new Set(activeWorkOrders.map((wo) => wo.id));
 
   // Deduplicate execution reports by ID (same guard as workflow/metrics engines)
@@ -627,48 +783,134 @@ export function computeEffectiveProjectConsumption(params: {
     approvedWorkByWo.set(r.workOrderId, (approvedWorkByWo.get(r.workOrderId) ?? 0) + amt);
   }
 
+  const woBuckets = new Map<
+    string,
+    { linked: number; covering: number; independent: number; ambiguous: number }
+  >();
+  let totalActiveExpensesRial = 0;
   let activeWoLinkedExpensesRial = 0;
+  let standaloneCoveringRial = 0;
+  let standaloneIndependentRial = 0;
+  let standaloneAmbiguousRial = 0;
+
+  for (const doc of params.unifiedExpenses.docs ?? []) {
+    if (!doc || doc.projectId !== params.projectId || doc.status !== 'فعال') continue;
+    const amt = Math.max(0, safeNum(doc.amount));
+    if (amt <= 0) continue;
+    totalActiveExpensesRial += amt;
+
+    const isLinkedToActiveWo = Boolean(doc.workOrderId && activeWoIds.has(doc.workOrderId));
+    const woHasApprovedWork = isLinkedToActiveWo
+      ? (approvedWorkByWo.get(doc.workOrderId!) ?? 0) > 0
+      : false;
+
+    const cls = classifyExpenseDocOverlap({
+      status: doc.status,
+      amount: amt,
+      workOrderId: doc.workOrderId,
+      overlapClassification: doc.overlapClassification,
+      coveredWorkAmountRial: doc.coveredWorkAmountRial,
+      isLinkedToActiveWorkOrder: isLinkedToActiveWo,
+      workOrderHasApprovedWork: woHasApprovedWork,
+    });
+
+    if (isLinkedToActiveWo && doc.workOrderId) {
+      activeWoLinkedExpensesRial += amt;
+      const b = woBuckets.get(doc.workOrderId) ?? {
+        linked: 0,
+        covering: 0,
+        independent: 0,
+        ambiguous: 0,
+      };
+      b.linked += amt;
+      b.covering += cls.coveringAmountRial;
+      b.independent += cls.independentAmountRial;
+      b.ambiguous += cls.ambiguousAmountRial;
+      woBuckets.set(doc.workOrderId, b);
+    } else {
+      standaloneCoveringRial += cls.coveringAmountRial;
+      standaloneIndependentRial += cls.independentAmountRial;
+      standaloneAmbiguousRial += cls.ambiguousAmountRial;
+    }
+  }
+
+  let totalCoveringWoRial = 0;
+  let totalIndependentWoRial = 0;
+  let totalAmbiguousWoRial = 0;
+  let totalExcessCoveringRial = 0;
   let unlinkedApprovedWorkRial = 0;
   let sumEffectiveWoRial = 0;
   const byWorkOrder: EffectiveProjectConsumptionBreakdown['byWorkOrder'] = {};
 
   for (const wo of activeWorkOrders) {
     const approvedWorkRial = Math.max(0, safeNum(approvedWorkByWo.get(wo.id) ?? 0));
-    const linkedExpensesRial = Math.max(
-      0,
-      safeNum(params.unifiedExpenses.byWorkOrder[wo.id]?.totalAmountRial ?? 0)
-    );
-    const uncoveredApprovedWorkRial = Math.max(0, approvedWorkRial - linkedExpensesRial);
-    const effectiveConsumedRial = Math.max(approvedWorkRial, linkedExpensesRial);
+    const b = woBuckets.get(wo.id) ?? { linked: 0, covering: 0, independent: 0, ambiguous: 0 };
+    const excessCoveringExpensesRial = Math.max(0, b.covering - approvedWorkRial);
+    const uncoveredApprovedWorkRial = Math.max(0, approvedWorkRial - b.covering);
+    const woAmbiguous = b.ambiguous + excessCoveringExpensesRial;
+    const woHasAmbiguousOverlap = woAmbiguous > 0;
+    const effectiveConsumedRial = approvedWorkRial + b.independent;
 
-    activeWoLinkedExpensesRial += linkedExpensesRial;
+    totalCoveringWoRial += b.covering;
+    totalIndependentWoRial += b.independent;
+    totalAmbiguousWoRial += b.ambiguous;
+    totalExcessCoveringRial += excessCoveringExpensesRial;
     unlinkedApprovedWorkRial += uncoveredApprovedWorkRial;
     sumEffectiveWoRial += effectiveConsumedRial;
 
     byWorkOrder[wo.id] = {
       approvedWorkRial,
-      linkedExpensesRial,
+      linkedExpensesRial: b.linked,
+      coveringExpensesRial: b.covering,
+      independentExpensesRial: b.independent,
+      ambiguousExpensesRial: b.ambiguous,
+      excessCoveringExpensesRial,
       uncoveredApprovedWorkRial,
+      hasAmbiguousOverlap: woHasAmbiguousOverlap,
       effectiveConsumedRial,
+      definiteEffectiveConsumedRial: woHasAmbiguousOverlap ? null : effectiveConsumedRial,
     };
   }
 
-  const totalActiveExpensesRial = Math.max(
-    0,
-    safeNum(params.unifiedExpenses.totalActualExpenseRial)
-  );
-  const unlinkedExpensesRial = Math.max(0, totalActiveExpensesRial - activeWoLinkedExpensesRial);
-  const effectiveConsumedCreditRial = sumEffectiveWoRial + unlinkedExpensesRial;
+  // Fallback compatibility when a caller passes summary totals without docs array
+  if ((params.unifiedExpenses.docs ?? []).length === 0 && safeNum(params.unifiedExpenses.totalActualExpenseRial) > 0) {
+    const rawTotal = Math.max(0, safeNum(params.unifiedExpenses.totalActualExpenseRial));
+    totalActiveExpensesRial = rawTotal;
+    standaloneIndependentRial = rawTotal;
+  }
+
+  const coveringExpensesRial = totalCoveringWoRial + standaloneCoveringRial;
+  const independentExpensesRial = totalIndependentWoRial + standaloneIndependentRial;
+  const ambiguousExpensesRial =
+    totalAmbiguousWoRial + standaloneAmbiguousRial + totalExcessCoveringRial;
+  const unlinkedExpensesRial = independentExpensesRial;
+  const hasAmbiguousOverlap = ambiguousExpensesRial > 0;
+  const effectiveConsumedCreditRial = sumEffectiveWoRial + standaloneIndependentRial;
+  const consumptionStatus: EffectiveConsumptionStatus = hasAmbiguousOverlap
+    ? 'needs-review'
+    : 'confirmed';
 
   return {
     totalApprovedWorkRial,
     totalActiveExpensesRial,
     activeWoLinkedExpensesRial,
+    coveringExpensesRial,
+    independentExpensesRial,
     unlinkedExpensesRial,
     unlinkedApprovedWorkRial,
+    ambiguousExpensesRial,
+    excessCoveringExpensesRial: totalExcessCoveringRial,
+    hasAmbiguousOverlap,
+    consumptionStatus,
     effectiveConsumedCreditRial,
+    definiteEffectiveConsumedCreditRial: hasAmbiguousOverlap ? null : effectiveConsumedCreditRial,
+    minPossibleConsumedRial: effectiveConsumedCreditRial,
+    maxPossibleConsumedRial: effectiveConsumedCreditRial + ambiguousExpensesRial,
     hasMissingFinancialDocsForAcceptedWork:
       totalApprovedWorkRial > 0 && totalActiveExpensesRial === 0,
+    manualReviewDocsCount: safeNum(params.unifiedExpenses.manualReviewDocsCount),
+    voidedDocsCount: safeNum(params.unifiedExpenses.voidedDocsCount),
+    deduplicatedDocsCount: safeNum(params.unifiedExpenses.deduplicatedDocsCount),
     byWorkOrder,
   };
 }
@@ -1136,18 +1378,24 @@ export interface TopicActualConsumptionItem {
   expenseDocsAmountRial: number;
   expenseDocsCount: number;
   standaloneExpenseDocsRial: number;
+  coveringExpenseDocsRial?: number;
   unambiguousExpenseOnlyWoRial: number;
   ambiguousWoExpensesRial: number;
   needsOverlapReview: boolean;
   overlapReviewReason?: string;
+  consumptionStatus?: EffectiveConsumptionStatus;
+  definiteEffectiveConsumedAmountRial?: number | null;
+  definiteRemainingAmountRial?: number | null;
+  minPossibleConsumedRial?: number;
+  maxPossibleConsumedRial?: number;
   /**
-   * Unambiguous effective consumed amount for this topic:
-   * - When no expense docs exist: equals `approvedAmount`.
-   * - When standalone topic-only expenses or expense-only WO docs exist: adds them separately.
-   * - When BOTH approved work AND WO-linked expense docs exist on the same WO (without an overlap
-   *   classification field), we NEVER blindly guess with `max()` — we count `approvedAmount`
-   *   plus unambiguous independent expenses and flag `needsOverlapReview = true` so the user
-   *   sees the exact ambiguity transparently.
+   * Confirmed effective consumed amount for this topic (using shared `classifyExpenseDocOverlap`):
+   * - Approved work is counted once.
+   * - Covering docs ('covers-approved-work' or covered slice of 'partial-overlap') are NOT added again.
+   * - Independent docs (standalone, topic-only, canceled WO, legacy on WO with 0 approved work,
+   *   'independent', or uncovered slice of 'partial-overlap') are added cleanly.
+   * - Ambiguous/unknown overlap docs are NEVER guessed with `max()` — flagged `needsOverlapReview = true`
+   *   and `definiteEffectiveConsumedAmountRial = null`.
    */
   effectiveConsumedAmountRial: number;
   remainingAmountAfterApprovedRial: number;
@@ -1190,6 +1438,9 @@ export interface TopicActualConsumptionSummary {
   costRemainingPercent: number | null;
   anyNeedsOverlapReview: boolean;
   ambiguousTopicsCount: number;
+  totalAmbiguousExpensesRial?: number;
+  definiteTotalEffectiveConsumedAmountRial?: number | null;
+  definiteTotalRemainingAmountRial?: number | null;
 }
 
 function safeTopicPercent(part: number, whole: number): number | null {
@@ -1247,28 +1498,55 @@ export function computeTopicActualConsumptionSummary(
     if (!activeWorkOrdersById.has(wo.id)) activeWorkOrdersById.set(wo.id, wo);
   }
 
-  // Separate standalone topic-only active expense docs (no workOrderId -> guaranteed independent)
+  // Use the exact same classifier as computeEffectiveProjectConsumption for topic parity
   const standaloneExpenseByTopic = new Map<string, number>();
   const standaloneCountByTopic = new Map<string, number>();
   const canceledWoExpenseByTopic = new Map<string, number>();
   const canceledWoCountByTopic = new Map<string, number>();
-  const woLinkedActiveExpenseByWo = new Map<string, { amount: number; count: number }>();
+  const woLinkedClassifiedByWo = new Map<
+    string,
+    { amount: number; count: number; covering: number; independent: number; ambiguous: number }
+  >();
 
   for (const doc of unifiedDocs) {
     if (!doc || doc.status !== 'فعال' || doc.projectId !== projectId) continue;
     const amt = Math.max(0, safeNum(doc.amount));
     if (amt <= 0) continue;
 
-    if (doc.workOrderId && activeWorkOrdersById.has(doc.workOrderId)) {
-      const prev = woLinkedActiveExpenseByWo.get(doc.workOrderId) ?? { amount: 0, count: 0 };
+    const isLinkedToActiveWo = Boolean(doc.workOrderId && activeWorkOrdersById.has(doc.workOrderId));
+    const woHasApprovedWork = isLinkedToActiveWo
+      ? (execSummary.byWorkOrder[doc.workOrderId!]?.approvedAmount ?? 0) > 0
+      : false;
+
+    const cls = classifyExpenseDocOverlap({
+      status: doc.status,
+      amount: amt,
+      workOrderId: doc.workOrderId,
+      overlapClassification: doc.overlapClassification,
+      coveredWorkAmountRial: doc.coveredWorkAmountRial,
+      isLinkedToActiveWorkOrder: isLinkedToActiveWo,
+      workOrderHasApprovedWork: woHasApprovedWork,
+    });
+
+    if (isLinkedToActiveWo && doc.workOrderId) {
+      const prev = woLinkedClassifiedByWo.get(doc.workOrderId) ?? {
+        amount: 0,
+        count: 0,
+        covering: 0,
+        independent: 0,
+        ambiguous: 0,
+      };
       prev.amount += amt;
       prev.count += 1;
-      woLinkedActiveExpenseByWo.set(doc.workOrderId, prev);
+      prev.covering += cls.coveringAmountRial;
+      prev.independent += cls.independentAmountRial;
+      prev.ambiguous += cls.ambiguousAmountRial;
+      woLinkedClassifiedByWo.set(doc.workOrderId, prev);
     } else if (doc.itemId && validItemIds.has(doc.itemId)) {
       if (doc.workOrderId && !activeWorkOrdersById.has(doc.workOrderId)) {
         canceledWoExpenseByTopic.set(
           doc.itemId,
-          (canceledWoExpenseByTopic.get(doc.itemId) ?? 0) + amt
+          (canceledWoExpenseByTopic.get(doc.itemId) ?? 0) + cls.independentAmountRial
         );
         canceledWoCountByTopic.set(
           doc.itemId,
@@ -1277,7 +1555,7 @@ export function computeTopicActualConsumptionSummary(
       } else {
         standaloneExpenseByTopic.set(
           doc.itemId,
-          (standaloneExpenseByTopic.get(doc.itemId) ?? 0) + amt
+          (standaloneExpenseByTopic.get(doc.itemId) ?? 0) + cls.independentAmountRial
         );
         standaloneCountByTopic.set(
           doc.itemId,
@@ -1306,12 +1584,13 @@ export function computeTopicActualConsumptionSummary(
     let expenseDocsCount =
       (standaloneCountByTopic.get(tid) ?? 0) + (canceledWoCountByTopic.get(tid) ?? 0);
     let woAllocatedExpenseRial = 0;
+    let coveringExpenseDocsRial = 0;
     let unambiguousExpenseOnlyWoRial = 0;
     let ambiguousWoExpensesRial = 0;
     let needsOverlapReview = false;
     let activeWorkOrdersCount = 0;
 
-    // Inspect each unique active WO allocated to this topic for overlap transparency
+    // Inspect each unique active WO allocated to this topic using unified overlap classification
     for (const wo of activeWorkOrdersById.values()) {
       const linkedItems = getEffectiveWorkOrderItemIds(wo).filter((id) => validItemIds.has(id));
       if (!linkedItems.includes(tid)) continue;
@@ -1323,24 +1602,22 @@ export function computeTopicActualConsumptionSummary(
         woInitialAmt > 0 ? alloc.allocatedCost / woInitialAmt : alloc.sharePercent / 100;
       const woExec = execSummary.byWorkOrder[wo.id];
       const woApprovedForTopic = (woExec?.approvedAmount ?? 0) * ratio;
-      const woExpInfo = woLinkedActiveExpenseByWo.get(wo.id);
-      const woExpForTopic = (woExpInfo?.amount ?? 0) * ratio;
+      const woExpInfo = woLinkedClassifiedByWo.get(wo.id);
 
       if (woExpInfo && woExpInfo.amount > 0) {
-        woAllocatedExpenseRial += woExpForTopic;
+        woAllocatedExpenseRial += woExpInfo.amount * ratio;
+        coveringExpenseDocsRial += woExpInfo.covering * ratio;
+        unambiguousExpenseOnlyWoRial += woExpInfo.independent * ratio;
+        ambiguousWoExpensesRial += woExpInfo.ambiguous * ratio;
         expenseDocsCount += woExpInfo.count;
-        if (woApprovedForTopic > 0) {
-          // Both approved work and linked expense docs exist without explicit overlap classification
+        const excessCov = Math.max(0, woExpInfo.covering * ratio - woApprovedForTopic);
+        if (woExpInfo.ambiguous > 0 || excessCov > 0.5) {
           needsOverlapReview = true;
-          ambiguousWoExpensesRial += woExpForTopic;
-        } else {
-          // Pure expense-only WO: zero overlap with approved work
-          unambiguousExpenseOnlyWoRial += woExpForTopic;
+          ambiguousWoExpensesRial += excessCov;
         }
       }
     }
 
-    // Also include fallback count if expenseTotals.byTopic has an entry not covered above
     const expenseDocsAmountRial = standaloneExpenseDocsRial + woAllocatedExpenseRial;
     const rawTotalTopicDocsEntry = expenseTotals.byTopic[tid];
     const finalDocsCount =
@@ -1359,7 +1636,7 @@ export function computeTopicActualConsumptionSummary(
     const isQtyTracked = m.trackingMode === 'quantity';
 
     const overlapReviewReason = needsOverlapReview
-      ? 'در یکی از دستورکارهای این موضوع هم کارکرد تأییدشده و هم سند هزینه متصل ثبت شده است؛ به دلیل نبود برچسب هم‌پوشانی/استقلال، مصرف مبنا بر کارکرد تأییدشده + هزینه‌های مستقل است و هم‌پوشانی اسناد دستورکار نیازمند بررسی دستی است.'
+      ? 'در یکی از دستورکارهای این موضوع هم کارکرد تأییدشده و هم سند هزینه متصل با هم‌پوشانی نامشخص (یا مبلغ پوشش‌دهنده بیشتر از کارکرد تأییدشده) ثبت شده است؛ مصرف نهایی قطعی نیست و نیازمند بررسی دستی است.'
       : undefined;
 
     const itemResult: TopicActualConsumptionItem = {
@@ -1384,10 +1661,16 @@ export function computeTopicActualConsumptionSummary(
       expenseDocsAmountRial,
       expenseDocsCount: finalDocsCount,
       standaloneExpenseDocsRial,
+      coveringExpenseDocsRial,
       unambiguousExpenseOnlyWoRial,
       ambiguousWoExpensesRial,
       needsOverlapReview,
       overlapReviewReason,
+      consumptionStatus: needsOverlapReview ? 'needs-review' : 'confirmed',
+      definiteEffectiveConsumedAmountRial: needsOverlapReview ? null : effectiveConsumedAmountRial,
+      definiteRemainingAmountRial: needsOverlapReview ? null : remainingAmountAfterEffectiveRial,
+      minPossibleConsumedRial: effectiveConsumedAmountRial,
+      maxPossibleConsumedRial: effectiveConsumedAmountRial + ambiguousWoExpensesRial,
       effectiveConsumedAmountRial,
       remainingAmountAfterApprovedRial,
       remainingAmountAfterEffectiveRial,
@@ -1450,9 +1733,14 @@ export function computeTopicActualConsumptionSummary(
     (s, t) => s + t.effectiveConsumedAmountRial,
     0
   );
+  const totalAmbiguousExpensesRial = topics.reduce(
+    (s, t) => s + t.ambiguousWoExpensesRial,
+    0
+  );
   const totalRemainingAfterApprovedRial = totalInitialCost - totalApprovedAmount;
   const totalRemainingAfterEffectiveRial = totalInitialCost - totalEffectiveConsumedAmountRial;
   const ambiguousTopicsCount = topics.filter((t) => t.needsOverlapReview).length;
+  const anyNeedsOverlapReview = ambiguousTopicsCount > 0;
 
   return {
     projectId,
@@ -1471,8 +1759,15 @@ export function computeTopicActualConsumptionSummary(
     totalRemainingAfterEffectiveRial,
     costConsumedPercent: safeTopicPercent(totalEffectiveConsumedAmountRial, totalInitialCost),
     costRemainingPercent: safeTopicPercent(totalRemainingAfterEffectiveRial, totalInitialCost),
-    anyNeedsOverlapReview: ambiguousTopicsCount > 0,
+    anyNeedsOverlapReview,
     ambiguousTopicsCount,
+    totalAmbiguousExpensesRial,
+    definiteTotalEffectiveConsumedAmountRial: anyNeedsOverlapReview
+      ? null
+      : totalEffectiveConsumedAmountRial,
+    definiteTotalRemainingAmountRial: anyNeedsOverlapReview
+      ? null
+      : totalRemainingAfterEffectiveRial,
   };
 }
 
@@ -1493,6 +1788,10 @@ export interface ProjectDashboardLedgerReconciliation {
   ledgerExpenseDocsRial: number;
   expenseDocsDiffRial: number; // ledger - canonical
   effectiveConsumedCreditRial: number;
+  definiteEffectiveConsumedCreditRial?: number | null;
+  effectiveConsumptionStatus?: EffectiveConsumptionStatus;
+  hasAmbiguousOverlap?: boolean;
+  ambiguousExpenseDocsRial?: number;
   topicApprovedWorkRial: number;
   quantityDiffsByUnit: DashboardLedgerQuantityDiff[];
   hasQuantityDiff: boolean;
@@ -1582,6 +1881,10 @@ export function reconcileProjectDashboardAndLedger(params: {
     ledgerExpenseDocsRial,
     expenseDocsDiffRial,
     effectiveConsumedCreditRial: safeNum(workflow.effectiveConsumedCreditRial),
+    definiteEffectiveConsumedCreditRial: workflow.definiteEffectiveConsumedCreditRial ?? null,
+    effectiveConsumptionStatus: workflow.effectiveConsumptionStatus ?? 'confirmed',
+    hasAmbiguousOverlap: Boolean(workflow.hasAmbiguousOverlap),
+    ambiguousExpenseDocsRial: safeNum(workflow.ambiguousExpenseDocsRial),
     topicApprovedWorkRial: safeNum(topicActual.totalApprovedAmount),
     quantityDiffsByUnit,
     hasQuantityDiff,

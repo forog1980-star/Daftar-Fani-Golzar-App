@@ -5,14 +5,12 @@ import {
   BarChart3,
   CheckSquare,
   ClipboardCheck,
-  Database,
   FilePlus2,
   FileSpreadsheet,
   FileText,
   FolderKanban,
   HelpCircle,
   Home,
-  Image as ImageIcon,
   Paperclip,
   Receipt,
   Search,
@@ -39,20 +37,29 @@ import {
   scoreSearchBuckets,
   SearchFieldBucket,
 } from '../../utils/searchEngine';
+import {
+  buildGlobalSearchRegistry,
+  GlobalSearchResultType,
+  ProjectDeepNavigationTarget,
+  searchGlobalRegistry,
+} from '../../utils/globalSearchRegistry';
 import { useModalLayer } from '../../utils/modalStack';
 
 interface CommandPaletteModalProps {
   open: boolean;
   store: AppStore;
+  currentProjectId?: string;
   onClose: () => void;
   onNavigate: (route: AppRoute, options?: NavigateOptions) => void;
   onOpenProject: (
     project: Project,
     options?: { subTab?: ProjectDetailTab; openStatementCreator?: boolean }
   ) => void;
+  onOpenProjectDestination?: (project: Project, target: ProjectDeepNavigationTarget) => void;
 }
 
 type SearchResultGroup =
+  | 'بخش‌ها و مسیرهای سامانه'
   | 'اقدامات سریع و بخش‌ها'
   | 'پروژه‌ها'
   | 'صورت‌وضعیت‌ها'
@@ -69,9 +76,13 @@ interface SearchResultItem {
   group: SearchResultGroup;
   title: string;
   meta: string;
+  breadcrumb?: string;
+  mainSection?: string;
+  resultType?: GlobalSearchResultType;
   matchedHint?: string;
   score: number;
   icon: React.ComponentType<{ className?: string }>;
+  keepModalOpen?: boolean;
   onSelect: () => void;
 }
 
@@ -80,14 +91,19 @@ interface IndexedEntry {
   group: SearchResultGroup;
   title: string;
   meta: string;
+  breadcrumb?: string;
+  mainSection?: string;
+  resultType?: GlobalSearchResultType;
   icon: React.ComponentType<{ className?: string }>;
   buckets: SearchFieldBucket[];
   showWhenEmpty?: boolean;
   defaultPriority?: number;
+  keepModalOpen?: boolean;
   onSelect: () => void;
 }
 
 const DEFAULT_GROUP_ORDER: SearchResultGroup[] = [
+  'بخش‌ها و مسیرهای سامانه',
   'اقدامات سریع و بخش‌ها',
   'پروژه‌ها',
   'صورت‌وضعیت‌ها',
@@ -103,14 +119,21 @@ const DEFAULT_GROUP_ORDER: SearchResultGroup[] = [
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   open,
   store,
+  currentProjectId,
   onClose,
   onNavigate,
   onOpenProject,
+  onOpenProjectDestination,
 }) => {
   const modalRank = useModalLayer(open, onClose, 'بستن جست‌وجوی سریع');
   const [query, setQuery] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<'همه' | SearchResultGroup>('همه');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [pendingProjectTarget, setPendingProjectTarget] = useState<{
+    title: string;
+    breadcrumb: string;
+    target: ProjectDeepNavigationTarget;
+  } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -119,6 +142,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     setQuery('');
     setSelectedGroup('همه');
     setActiveIndex(0);
+    setPendingProjectTarget(null);
     const id = window.setTimeout(() => inputRef.current?.focus(), 20);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -133,270 +157,50 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     [store.projects]
   );
 
-  // Build comprehensive word-by-word search index across EVERY module, action, and record in the software
+  const activeProject = useMemo(
+    () => (currentProjectId ? projectById.get(currentProjectId) ?? null : null),
+    [currentProjectId, projectById]
+  );
+
+  const registryEntries = useMemo(
+    () =>
+      buildGlobalSearchRegistry({
+        projectCount: store.projects.length,
+        documentCount: store.documents.length,
+        actionCount: store.actions.length,
+        peopleCount: store.people.length,
+        formTemplateCount: store.formTemplates.length,
+        formSubmissionCount: store.formSubmissions.length,
+        activeProject,
+      }),
+    [
+      store.projects.length,
+      store.documents.length,
+      store.actions.length,
+      store.people.length,
+      store.formTemplates.length,
+      store.formSubmissions.length,
+      activeProject,
+    ]
+  );
+
+  const openProjectTarget = (project: Project, target: ProjectDeepNavigationTarget) => {
+    if (onOpenProjectDestination) {
+      onOpenProjectDestination(project, target);
+    } else {
+      onOpenProject(project, {
+        subTab: target.register === 'minutes' ? 'minutes' : 'control-hub',
+        openStatementCreator: target.openStatementCreator,
+      });
+    }
+  };
+
+  // Build comprehensive word-by-word search index across EVERY record in the software
   const allIndexedEntries = useMemo<IndexedEntry[]>(() => {
     const entries: IndexedEntry[] = [];
 
-    // 1. Core Navigation, Sub-sections, Reports & Direct Workflow Actions
-    const staticShortcuts: IndexedEntry[] = [
-      {
-        id: 'nav-dashboard',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'داشبورد مدیریتی',
-        meta: 'نمای کلی وضعیت پروژه‌ها، نمودار بودجه و اقدامات فوری',
-        icon: Home,
-        showWhenEmpty: true,
-        defaultPriority: 100,
-        buckets: [
-          { text: 'داشبورد مدیریتی صفحه اصلی خانه', weight: 30 },
-          { text: 'نمای کلی وضعیت پروژه‌ها جذب اعتبار اقدامات فوری مهلت نزدیک گالری', weight: 12 },
-        ],
-        onSelect: () => onNavigate('dashboard', { mode: 'sidebar' }),
-      },
-      {
-        id: 'nav-projects',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'پرونده پروژه‌ها',
-        meta: `${toPersianDigits(store.projects.length)} پرونده ثبت‌شده · ایجاد و مدیریت پرونده‌های پروژه`,
-        icon: FolderKanban,
-        showWhenEmpty: true,
-        defaultPriority: 95,
-        buckets: [
-          { text: 'پرونده پروژه‌ها لیست پروژه‌ها پروژه جدید ثبت پروژه', weight: 30 },
-          { text: 'قرارداد پیمانکار پیشرفت فیزیکی مراحل پروژه اقدامات مستقیم پرونده', weight: 12 },
-        ],
-        onSelect: () => onNavigate('projects', { mode: 'sidebar' }),
-      },
-      {
-        id: 'action-statements-hub',
-        group: 'اقدامات سریع و بخش‌ها',
-        title:
-          store.projects.length === 1
-            ? `تهیه صورت‌وضعیت — ${store.projects[0].title}`
-            : 'تهیه صورت‌وضعیت و رسیدگی فنی صورت‌وضعیت‌ها',
-        meta:
-          store.projects.length === 1
-            ? `باز کردن مستقیم فرم تهیه صورت‌وضعیت برای پروژه ${store.projects[0].code}`
-            : store.projects.length > 1
-              ? 'ورود به پرونده پروژه‌ها یا انتخاب مستقیم پروژه از نتایج پایین برای تهیه صورت‌وضعیت'
-              : 'برای تهیه صورت‌وضعیت ابتدا از بخش پرونده پروژه‌ها یک پروژه ایجاد کنید',
-        icon: ClipboardCheck,
-        showWhenEmpty: true,
-        defaultPriority: 92,
-        buckets: [
-          {
-            text: 'تهیه صورت‌وضعیت تهیه صورت وضعیت صورت وضعیت صورت‌وضعیت ثبت صورت وضعیت جدید',
-            weight: 42,
-          },
-          {
-            text: 'اقدامات مستقیم روی پرونده پروژه فرم رسیدگی صورت وضعیت موقت قطعی تعدیل کسورات ارزش افزوده',
-            weight: 18,
-          },
-        ],
-        onSelect: () => {
-          if (store.projects.length === 1) {
-            onOpenProject(store.projects[0], { openStatementCreator: true });
-          } else {
-            onNavigate('projects', { mode: 'drill' });
-          }
-        },
-      },
-      {
-        id: 'nav-budget-credits',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'بودجه و اعتبارات — وضعیت اعتبارات پروژه‌ها',
-        meta: 'اعتبار مصوب، ابلاغی، تخصیص‌یافته، تأمین اعتبار و پایش کارکرد فنی',
-        icon: Wallet,
-        showWhenEmpty: true,
-        defaultPriority: 90,
-        buckets: [
-          {
-            text: 'بودجه و اعتبارات بررسی وضعیت اعتبارات جدول اعتبارات تخصیص ماهانه',
-            weight: 32,
-          },
-          { text: 'اعتبار مصوب ابلاغی تخصیص یافته تامین اعتبار کارکرد فنی صورت وضعیت', weight: 16 },
-        ],
-        onSelect: () => onNavigate('budget', { subTab: 'credits', mode: 'sidebar' }),
-      },
-      {
-        id: 'nav-budget-proposals',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'پیشنهاد بودجه سال آینده (فرم رسمی ۲۰ ستونه ۱۴۰۶)',
-        meta: 'تکمیل فرم بودجه پیشنهادی سالانه، برآورد هزینه و خروجی Excel',
-        icon: FileSpreadsheet,
-        showWhenEmpty: true,
-        defaultPriority: 88,
-        buckets: [
-          {
-            text: 'پیشنهاد بودجه سال آینده فرم بودجه پیشنهادی سالانه 1406 بودجه پیشنهادی',
-            weight: 34,
-          },
-          { text: 'برآورد هزینه ردیف پیشنهادی بیست ستونه اکسل چاپ بودجه', weight: 14 },
-        ],
-        onSelect: () => onNavigate('budget', { subTab: 'proposals', mode: 'drill' }),
-      },
-      {
-        id: 'nav-budget-tracking-1405',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'فرم پیگیری بودجه و اجرای پروژه (۱۴ ستونه ۱۴۰۵)',
-        meta: 'ثبت ردیف‌های پیگیری اعتبار، قرارداد و پیشرفت پروژه',
-        icon: FileSpreadsheet,
-        buckets: [
-          { text: 'فرم پیگیری بودجه و اجرای پروژه 1405 پیگیری بودجه چهارده ستونه', weight: 34 },
-          { text: 'بودجه اعتبار پروژه خروجی اکسل جدول اطلاعات', weight: 14 },
-        ],
-        onSelect: () => onNavigate('budget', { subTab: 'org-tracking', mode: 'drill' }),
-      },
-      {
-        id: 'nav-actions',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'اقدامات و پیگیری‌ها',
-        meta: `${toPersianDigits(store.actions.length)} اقدام ثبت‌شده · پیگیری‌های فوری و مهلت نزدیک`,
-        icon: CheckSquare,
-        showWhenEmpty: true,
-        defaultPriority: 86,
-        buckets: [
-          { text: 'اقدامات و پیگیری‌ها ثبت اقدام جدید کارهای فوری مهلت نزدیک عقب افتاده', weight: 30 },
-          { text: 'پیگیری اولویت عادی فوری کم گزارش بازدید', weight: 14 },
-        ],
-        onSelect: () => onNavigate('actions', { mode: 'sidebar' }),
-      },
-      {
-        id: 'nav-documents',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'اسناد و مکاتبات (نامه وارده، صادره، صورتجلسه، دستورکار)',
-        meta: `${toPersianDigits(store.documents.length)} سند بایگانی‌شده`,
-        icon: FileText,
-        showWhenEmpty: true,
-        defaultPriority: 84,
-        buckets: [
-          { text: 'اسناد و مکاتبات نامه وارده نامه صادره مکاتبه داخلی صورتجلسه قرارداد دستورکار', weight: 30 },
-          { text: 'ثبت نامه جدید بایگانی اسناد شماره نامه پیوست', weight: 14 },
-        ],
-        onSelect: () => onNavigate('documents', { subTab: 'archive', mode: 'sidebar' }),
-      },
-      {
-        id: 'nav-forms-builder',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'فرم‌ساز سازمانی و تکمیل فرم‌های رسمی',
-        meta: `${toPersianDigits(store.formTemplates.length)} قالب فرم · ${toPersianDigits(store.formSubmissions.length)} فرم تکمیل‌شده`,
-        icon: FilePlus2,
-        buckets: [
-          { text: 'فرم‌ساز فرم ساز مدیریت فرم‌ها دستورالعمل‌ها بخشنامه تکمیل فرم', weight: 32 },
-          { text: 'صورتجلسه تحویل خدمات کالا اقلام قرارداد FRM-TF-02', weight: 20 },
-        ],
-        onSelect: () => onNavigate('documents', { subTab: 'forms', mode: 'drill' }),
-      },
-      {
-        id: 'nav-delivery-minutes-form',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'تکمیل صورتجلسه تحویل خدمات، کالا و اقلام قرارداد (FRM-TF-02)',
-        meta: 'ورود مستقیم به فرم رسمی تحویل خدمات و اقلام',
-        icon: FilePlus2,
-        buckets: [
-          { text: 'تکمیل صورتجلسه تحویل خدمات کالا اقلام موضوع قرارداد FRM-TF-02 صورت جلسه', weight: 36 },
-        ],
-        onSelect: () =>
-          onNavigate('documents', {
-            subTab: 'forms',
-            formTemplateId: 'ref_form_delivery_minutes',
-            openFormNew: true,
-            mode: 'drill',
-          }),
-      },
-      {
-        id: 'nav-reports-statements',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'گزارش جامع صورت‌وضعیت‌ها',
-        meta: 'جدول کامل صورت‌وضعیت‌ها با خروجی Word، Excel و PDF',
-        icon: BarChart3,
-        buckets: [
-          { text: 'گزارش جامع صورت‌وضعیت‌ها گزارش صورت وضعیت صورت وضعیت ها خروجی', weight: 36 },
-          { text: 'چاپ pdf word excel گزارش گیری مالی', weight: 14 },
-        ],
-        onSelect: () =>
-          onNavigate('reports', {
-            reportType: 'statements',
-            reportDisplayMode: 'table',
-            mode: 'drill',
-          }),
-      },
-      {
-        id: 'nav-reports',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'گزارش‌گیری و خروجی‌های رسمی',
-        meta: 'گزارش پروژه‌ها، بودجه، صورت‌وضعیت‌ها، اقدامات، اسناد · Word / Excel / PDF',
-        icon: BarChart3,
-        showWhenEmpty: true,
-        defaultPriority: 82,
-        buckets: [
-          { text: 'گزارش‌گیری خروجی رسمی گزارش پروژه‌ها گزارش بودجه گزارش اقدامات گزارش اسناد', weight: 30 },
-          { text: 'گزارش تک صفحه‌ای پروژه چاپ پرینت word excel pdf json نمودار', weight: 14 },
-        ],
-        onSelect: () => onNavigate('reports', { mode: 'sidebar' }),
-      },
-      {
-        id: 'nav-people',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'مدیریت اشخاص، پیمانکاران و امضاکنندگان',
-        meta: `${toPersianDigits(store.people.length)} شخص ثبت‌شده`,
-        icon: Users,
-        buckets: [
-          { text: 'اشخاص پیمانکاران ناظران مشاوران امضاکنندگان پرسنل همکاران امضا', weight: 34 },
-        ],
-        onSelect: () => onNavigate('support', { supportTab: 'people', mode: 'drill' }),
-      },
-      {
-        id: 'nav-media',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'مدیریت تصاویر گلزار شهدا و لوگوی رسمی',
-        meta: 'افزودن تصاویر گالری و بارگذاری نشان سازمانی',
-        icon: ImageIcon,
-        buckets: [
-          { text: 'مدیریت تصاویر عکس گلزار شهدا گالری لوگو نشان رسمی رسانه', weight: 32 },
-        ],
-        onSelect: () => onNavigate('support', { supportTab: 'media', mode: 'drill' }),
-      },
-      {
-        id: 'nav-backup',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'پشتیبان‌گیری، بازیابی و انتقال داده (ZIP / JSON)',
-        meta: 'تهیه نسخه پشتیبان کامل و بازیابی اطلاعات محلی',
-        icon: Database,
-        buckets: [
-          { text: 'پشتیبان‌گیری بکاپ backup بازیابی restore zip json انتقال داده همگام‌سازی', weight: 32 },
-        ],
-        onSelect: () => onNavigate('support', { supportTab: 'backup', mode: 'drill' }),
-      },
-      {
-        id: 'nav-settings',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'تنظیمات، پالت رنگی و به‌روزرسانی نرم‌افزار',
-        meta: 'ظاهر سامانه، سربرگ، مسیر ذخیره، رمز ورود و بررسی نسخه جدید',
-        icon: Settings,
-        showWhenEmpty: true,
-        defaultPriority: 78,
-        buckets: [
-          { text: 'تنظیمات پالت رنگی تم رنگ ظاهر به‌روزرسانی آپدیت بروزرسانی نسخه جدید', weight: 30 },
-          { text: 'سربرگ مسیر ذخیره رمز عبور ورود اطلاعات پیش‌فرض امضاها', weight: 14 },
-        ],
-        onSelect: () => onNavigate('support', { supportTab: 'settings', mode: 'sidebar' }),
-      },
-      {
-        id: 'nav-guide',
-        group: 'اقدامات سریع و بخش‌ها',
-        title: 'راهنمای نرم‌افزار و شرح بخش‌ها',
-        meta: 'آموزش کامل کار با بخش‌های دفتر فنی',
-        icon: HelpCircle,
-        showWhenEmpty: true,
-        defaultPriority: 75,
-        buckets: [
-          { text: 'راهنما آموزش شرح بخش‌ها راهنمای نرم‌افزار کمک', weight: 30 },
-        ],
-        onSelect: () => onNavigate('support', { supportTab: 'guide', mode: 'drill' }),
-      },
-    ];
-    entries.push(...staticShortcuts);
+    // 1. Real navigation routes, tabs, registers, reports, and internal sections
+    //    are now supplied dynamically by globalSearchRegistry.ts (single source of truth).
 
     // 1b. Per-Project Direct Workflow Actions (e.g., "تهیه صورت‌وضعیت — [نام پروژه]")
     for (const project of store.projects) {
@@ -1011,33 +815,142 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   ]);
 
   const allMatchedResults = useMemo<SearchResultItem[]>(() => {
-    const prepared = prepareSearchQuery(query);
-
-    if (prepared.tokens.length === 0) {
-      return allIndexedEntries
-        .filter((entry) => entry.showWhenEmpty)
-        .sort((a, b) => (b.defaultPriority ?? 0) - (a.defaultPriority ?? 0))
-        .slice(0, 14)
-        .map((entry) => ({
-          id: entry.id,
-          group: entry.group,
-          title: entry.title,
-          meta: entry.meta,
-          score: entry.defaultPriority ?? 0,
-          icon: entry.icon,
-          onSelect: entry.onSelect,
+    // Inline project-selection step when a deep project destination was chosen without an active project
+    if (pendingProjectTarget) {
+      const preparedPicker = prepareSearchQuery(query);
+      return store.projects
+        .filter((proj) => {
+          if (preparedPicker.tokens.length === 0) return true;
+          const result = scoreSearchBuckets(preparedPicker, [
+            { text: `${proj.title} ${proj.code} ${proj.contractor ?? ''}`, weight: 30 },
+          ]);
+          return result.matched;
+        })
+        .map((proj) => ({
+          id: `pick-proj-${proj.id}`,
+          group: 'پروژه‌ها' as SearchResultGroup,
+          title: proj.title,
+          meta: `کد پروژه: ${proj.code}${proj.contractor ? ` · پیمانکار: ${proj.contractor}` : ''}`,
+          breadcrumb: `ورود مستقیم به: ${pendingProjectTarget.title}`,
+          mainSection: 'مدیریت پروژه‌ها',
+          resultType: 'پرونده' as GlobalSearchResultType,
+          score: 5000,
+          icon: FolderKanban,
+          onSelect: () => {
+            openProjectTarget(proj, pendingProjectTarget.target);
+            setPendingProjectTarget(null);
+          },
         }));
     }
 
-    const matched: SearchResultItem[] = [];
+    const prepared = prepareSearchQuery(query);
+
+    const resolveRegistryIcon = (
+      resultType: GlobalSearchResultType,
+      route?: AppRoute
+    ): React.ComponentType<{ className?: string }> => {
+      if (resultType === 'گزارش') return BarChart3;
+      if (resultType === 'عملیات') return ClipboardCheck;
+      if (route === 'dashboard') return Home;
+      if (route === 'projects') return FolderKanban;
+      if (route === 'budget') return Wallet;
+      if (route === 'actions') return CheckSquare;
+      if (route === 'documents') return FileText;
+      if (route === 'reports') return BarChart3;
+      if (route === 'support') return Settings;
+      return ClipboardCheck;
+    };
+
+    const registryMatches = searchGlobalRegistry(query, registryEntries).map<SearchResultItem>(
+      (match) => {
+        const nav = match.item.navigation;
+        const needsInlinePicker =
+          nav.kind === 'project-deep' &&
+          match.item.requiresProject &&
+          !activeProject &&
+          store.projects.length > 1;
+        return {
+          id: match.item.id,
+          group: 'بخش‌ها و مسیرهای سامانه',
+          title: match.item.title,
+          meta: match.item.description,
+          breadcrumb: match.breadcrumbPath,
+          mainSection: match.item.mainSection,
+          resultType: match.item.resultType,
+          matchedHint: match.usedTypoTolerance
+            ? 'تطابق تقریبی (اصلاح خودکار غلط املایی)'
+            : needsInlinePicker
+              ? 'با انتخاب این مورد می‌توانید پروژه مقصد را مشخص کنید'
+              : activeProject && nav.kind === 'project-deep'
+                ? `باز شدن مستقیم در پرونده «${activeProject.code}»`
+                : undefined,
+          score: match.score + 2000,
+          icon: resolveRegistryIcon(
+            match.item.resultType,
+            nav.kind === 'route' ? nav.route : undefined
+          ),
+          keepModalOpen: needsInlinePicker,
+          onSelect: () => {
+            if (nav.kind === 'route') {
+              onNavigate(nav.route, {
+                subTab: nav.subTab,
+                supportTab: nav.supportTab,
+                reportType: nav.reportType,
+                reportDisplayMode: nav.reportDisplayMode,
+                formTemplateId: nav.formTemplateId,
+                openFormNew: nav.openFormNew,
+                mode: nav.mode ?? 'drill',
+              });
+              return;
+            }
+            if (activeProject) {
+              openProjectTarget(activeProject, nav.target);
+            } else if (store.projects.length === 1) {
+              openProjectTarget(store.projects[0], nav.target);
+            } else if (store.projects.length > 1) {
+              setPendingProjectTarget({
+                title: match.item.title,
+                breadcrumb: match.breadcrumbPath,
+                target: nav.target,
+              });
+              setQuery('');
+              setSelectedGroup('همه');
+              setActiveIndex(0);
+              window.setTimeout(() => inputRef.current?.focus(), 20);
+            } else {
+              onNavigate('projects', { mode: 'drill' });
+            }
+          },
+        };
+      }
+    );
+
+    if (prepared.tokens.length === 0) {
+      return registryMatches.slice(0, 14);
+    }
+
+    const matched: SearchResultItem[] = [...registryMatches];
+    const seenIds = new Set(matched.map((m) => m.id));
+
     for (const entry of allIndexedEntries) {
+      if (seenIds.has(entry.id)) continue;
       const result = scoreSearchBuckets(prepared, entry.buckets);
       if (!result.matched) continue;
+      seenIds.add(entry.id);
       matched.push({
         id: entry.id,
         group: entry.group,
         title: entry.title,
         meta: entry.meta,
+        breadcrumb: entry.breadcrumb ?? entry.group,
+        mainSection: entry.mainSection ?? entry.group,
+        resultType:
+          entry.resultType ??
+          (entry.group === 'پروژه‌ها'
+            ? 'پرونده'
+            : entry.group === 'اقدامات سریع و بخش‌ها'
+              ? 'عملیات'
+              : 'پرونده'),
         matchedHint:
           result.matchedLabels.length > 0
             ? `تطابق در: ${result.matchedLabels.slice(0, 3).join('، ')}`
@@ -1050,7 +963,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     matched.sort((a, b) => b.score - a.score);
     return matched;
-  }, [allIndexedEntries, query]);
+  }, [
+    allIndexedEntries,
+    registryEntries,
+    query,
+    pendingProjectTarget,
+    activeProject,
+    store.projects,
+    onNavigate,
+    onOpenProject,
+    onOpenProjectDestination,
+  ]);
 
   const groupCounts = useMemo(() => {
     const counts = new Map<SearchResultGroup, number>();
@@ -1127,7 +1050,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       } else if (e.key === 'Enter' && visibleResults[activeIndex]) {
         e.preventDefault();
         const chosen = visibleResults[activeIndex];
-        onClose();
+        if (!chosen.keepModalOpen) {
+          onClose();
+        }
         chosen.onSelect();
       }
     };
@@ -1166,7 +1091,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="جست‌وجوی همه‌چیز: صورت‌وضعیت، پروژه، شخص، پیمانکار، مبلغ، تاریخ، شماره نامه، فرم..."
+            placeholder={
+              pendingProjectTarget
+                ? `انتخاب پروژه برای باز کردن «${pendingProjectTarget.title}»...`
+                : 'جست‌وجوی جامع: بخش‌ها، تب‌ها، مبالغ نهایی، دفتر کل کارکرد، پروژه، سند، مبلغ، تاریخ...'
+            }
             className="min-h-[36px] flex-1 bg-transparent text-sm text-[#263448] placeholder:text-[#788290] focus:outline-none"
             aria-label="عبارت جست‌وجوی جامع"
           />
@@ -1188,6 +1117,31 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             بستن
           </button>
         </div>
+
+        {/* Inline project-context banner when choosing target project */}
+        {pendingProjectTarget && (
+          <div className="flex items-center justify-between gap-2 border-b border-[#D9E2EC] bg-[#F4F7FB] px-4 py-2 text-xs text-[#1D3250]">
+            <div className="min-w-0">
+              <div className="font-bold truncate">
+                پروژه را برای باز کردن «{pendingProjectTarget.title}» انتخاب کنید
+              </div>
+              <div className="text-[10.5px] text-[#526071] truncate">
+                مسیر مقصد: {pendingProjectTarget.breadcrumb}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingProjectTarget(null);
+                setQuery('');
+                setActiveIndex(0);
+              }}
+              className="shrink-0 rounded-md border border-[#C5D2E0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#243B5A] hover:bg-[#EBF1F6] cursor-pointer"
+            >
+              بازگشت به نتایج
+            </button>
+          </div>
+        )}
 
         {/* Category Filter Bar when searching across multiple groups */}
         {query.trim() && availableGroups.length > 1 && (
@@ -1262,18 +1216,20 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           type="button"
                           onMouseEnter={() => setActiveIndex(flatIndex)}
                           onClick={() => {
-                            onClose();
+                            if (!item.keepModalOpen) {
+                              onClose();
+                            }
                             item.onSelect();
                           }}
-                          className={`flex min-h-[48px] w-full items-center justify-between gap-3 rounded-[var(--app-radius-inner)] px-3 py-2 text-right transition-colors duration-100 cursor-pointer ${
+                          className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-[var(--app-radius-inner)] px-3 py-2 text-right transition-colors duration-100 cursor-pointer ${
                             isActive
                               ? 'bg-[#E5EBF2] text-[#1D3250]'
                               : 'text-[#263448] hover:bg-[#FAF8F3]'
                           }`}
                         >
-                          <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex min-w-0 items-start gap-3">
                             <span
-                              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                              className={`mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
                                 isActive
                                   ? 'border-[#243B5A]/25 bg-[#FFFFFF] text-[#243B5A]'
                                   : 'border-[#EAE5DC] bg-[#FAF8F3] text-[#5B6573]'
@@ -1281,10 +1237,22 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             >
                               <Icon className="h-4 w-4" />
                             </span>
-                            <div className="min-w-0">
-                              <div className="truncate text-xs font-semibold sm:text-sm">
-                                {item.title}
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold sm:text-sm">
+                                  {item.title}
+                                </span>
+                                {item.resultType && (
+                                  <span className="shrink-0 rounded border border-[#D8E1EB] bg-[#F4F7FB] px-1.5 py-0.5 text-[10px] font-medium text-[#334E68]">
+                                    {item.resultType}
+                                  </span>
+                                )}
                               </div>
+                              {item.breadcrumb && (
+                                <div className="truncate text-[10.5px] font-medium text-[#486581]">
+                                  مسیر: {item.breadcrumb}
+                                </div>
+                              )}
                               <div className="truncate text-[11px] text-[#5B6573] tabular-nums">
                                 {item.meta}
                               </div>

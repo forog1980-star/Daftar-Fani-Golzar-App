@@ -107,6 +107,10 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   const [fLinkScope, setFLinkScope] = useState<LinkScope>('standalone');
   const [fWorkOrderId, setFWorkOrderId] = useState('');
   const [fTopicId, setFTopicId] = useState('');
+  const [fOverlapClass, setFOverlapClass] = useState<
+    '' | 'covers-approved-work' | 'independent' | 'partial-overlap' | 'unknown'
+  >('');
+  const [fCoveredAmount, setFCoveredAmount] = useState('');
   const [fDescription, setFDescription] = useState('');
   const [fAttIds, setFAttIds] = useState<string[]>([]);
 
@@ -150,6 +154,15 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       totalApprovedWorkRial,
       totalCommitmentRial,
       effectiveConsumedCreditRial: effective.effectiveConsumedCreditRial,
+      definiteEffectiveConsumedCreditRial: effective.definiteEffectiveConsumedCreditRial,
+      definiteRemainingBudgetRial: effective.hasAmbiguousOverlap
+        ? null
+        : (Number(budget?.approvedCredit) || 0) - effective.effectiveConsumedCreditRial,
+      effectiveConsumptionStatus: effective.consumptionStatus,
+      hasAmbiguousOverlap: effective.hasAmbiguousOverlap,
+      ambiguousExpenseDocsRial: effective.ambiguousExpensesRial,
+      minPossibleConsumedRial: effective.minPossibleConsumedRial,
+      maxPossibleConsumedRial: effective.maxPossibleConsumedRial,
       unlinkedApprovedWorkRial: effective.unlinkedApprovedWorkRial,
     });
   }, [budget?.approvedCredit, expenseTotals, ledger.executionReports, ledger.workOrders, project.id]);
@@ -166,6 +179,8 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
     setFLinkScope('standalone');
     setFWorkOrderId('');
     setFTopicId('');
+    setFOverlapClass('');
+    setFCoveredAmount('');
     setFDescription('');
     setFAttIds([]);
     onDirtyChange?.(false);
@@ -200,6 +215,10 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       setFWorkOrderId('');
       setFTopicId('');
     }
+    setFOverlapClass(doc.overlapClassification ?? '');
+    setFCoveredAmount(
+      doc.coveredWorkAmountRial !== undefined ? String(doc.coveredWorkAmountRial) : ''
+    );
     setFDescription(doc.description || '');
     setFAttIds(doc.linkedAttachmentIds || []);
     setFeedback(null);
@@ -232,6 +251,12 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               : undefined,
         description: fDescription,
         linkedAttachmentIds: fAttIds,
+        overlapClassification:
+          fLinkScope === 'work-order' && fOverlapClass ? fOverlapClass : undefined,
+        coveredWorkAmountRial:
+          fLinkScope === 'work-order' && fOverlapClass === 'partial-overlap'
+            ? parseRialInput(fCoveredAmount)
+            : undefined,
       });
       await onSaveLedger(nextLedger);
       resetForm();
@@ -489,29 +514,43 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         </div>
         <div
           className={`rounded-xl border p-3 ${
-            budgetSummary.remainingBudgetRial < 0
-              ? 'border-[#DFB8B8] bg-[#FBF1F1]'
-              : 'border-[#B6D1C2] bg-[#EEF6F1]'
+            budgetSummary.hasAmbiguousOverlap
+              ? 'border-[#E6D3A7] bg-[#FDF8EC]'
+              : budgetSummary.remainingBudgetRial < 0
+                ? 'border-[#DFB8B8] bg-[#FBF1F1]'
+                : 'border-[#B6D1C2] bg-[#EEF6F1]'
           }`}
         >
           <div
             className={`text-[10.5px] ${
-              budgetSummary.remainingBudgetRial < 0 ? 'text-[#8A2E2E]' : 'text-[#1E4D38]'
+              budgetSummary.hasAmbiguousOverlap
+                ? 'text-[#7A520D]'
+                : budgetSummary.remainingBudgetRial < 0
+                  ? 'text-[#8A2E2E]'
+                  : 'text-[#1E4D38]'
             }`}
           >
             مانده بودجه پروژه (مصوب − مصرف مؤثر)
           </div>
           <div
             className={`mt-1 text-sm font-bold ${
-              budgetSummary.remainingBudgetRial < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'
+              budgetSummary.hasAmbiguousOverlap
+                ? 'text-[#7A520D]'
+                : budgetSummary.remainingBudgetRial < 0
+                  ? 'text-[#9E3B3B]'
+                  : 'text-[#1E4D38]'
             }`}
           >
-            {formatRialFaSigned(budgetSummary.remainingBudgetRial)}
+            {budgetSummary.hasAmbiguousOverlap
+              ? 'نامشخص؛ نیازمند بررسی'
+              : formatRialFaSigned(budgetSummary.remainingBudgetRial)}
           </div>
           <div className="text-[10px] text-[#526071]">
-            {budgetSummary.remainingBudgetRial < 0
-              ? 'اضافه‌هزینه نسبت به بودجه مصوب'
-              : 'بدون دوباره‌شماری کارکرد و اسناد مرتبط'}
+            {budgetSummary.hasAmbiguousOverlap
+              ? `مبلغ مبهم: ${formatRialFaSigned(budgetSummary.ambiguousExpenseDocsRial ?? 0)} (مصرف قطعی ثبت‌شده: ${formatRialFaSigned(budgetSummary.minPossibleConsumedRial ?? 0)})`
+              : budgetSummary.remainingBudgetRial < 0
+                ? 'اضافه‌هزینه نسبت به بودجه مصوب'
+                : 'بدون دوباره‌شماری کارکرد و اسناد مرتبط'}
           </div>
         </div>
         <div className="rounded-xl border border-[#E2DDD0] bg-white p-3">
@@ -774,6 +813,50 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                     </option>
                   ))}
                 </select>
+              </div>
+            )}
+
+            {fLinkScope === 'work-order' && fWorkOrderId && (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                  نسبت با کارکرد تأییدشده دستورکار
+                </label>
+                <select
+                  value={fOverlapClass}
+                  onChange={(e) => {
+                    const v = e.target.value as typeof fOverlapClass;
+                    setFOverlapClass(v);
+                    if (v !== 'partial-overlap') setFCoveredAmount('');
+                    onDirtyChange?.(true);
+                  }}
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-xs"
+                >
+                  <option value="">نامشخص (نیازمند بررسی)</option>
+                  <option value="covers-approved-work">پوشش‌دهنده همان کارکرد تأییدشده</option>
+                  <option value="independent">هزینه مستقل (افزوده می‌شود)</option>
+                  <option value="partial-overlap">هم‌پوشانی جزئی (تفکیک مبلغ)</option>
+                  <option value="unknown">ارتباط نامشخص</option>
+                </select>
+              </div>
+            )}
+
+            {fLinkScope === 'work-order' && fWorkOrderId && fOverlapClass === 'partial-overlap' && (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#263448]">
+                  مبلغ هم‌پوشان با کارکرد (ریال) *
+                </label>
+                <MoneyInput
+                  unit="ریال"
+                  required
+                  value={fCoveredAmount}
+                  onValueChange={(_, clean) => {
+                    setFCoveredAmount(clean);
+                    onDirtyChange?.(true);
+                  }}
+                  placeholder="مثلاً: ۵٬۰۰۰٬۰۰۰"
+                  ariaLabel="مبلغ هم‌پوشان با کارکرد تأییدشده"
+                  className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2.5 text-xs focus:border-[#1D3250] focus:bg-white focus:outline-none"
+                />
               </div>
             )}
 

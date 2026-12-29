@@ -113,6 +113,10 @@ import { CleanNumericInput, MoneyInput } from '../common/FormattedNumberInput';
 import { AttachmentPreviewModal } from '../common/AttachmentPreviewModal';
 import { CollapsibleSection } from '../common/CollapsibleSection';
 import { canPreviewAttachment } from '../../utils/attachmentPreview';
+import {
+  ProjectDeepNavigationTarget,
+  ReviewDossierSectionKey,
+} from '../../utils/globalSearchRegistry';
 
 const formatProjectAmount = (amount: number | undefined | null): string =>
   formatGroupedNumericString(String(Math.round(Number(amount) || 0)));
@@ -133,6 +137,7 @@ interface ProjectDetailViewProps {
   store: AppStore;
   activeTab?: ProjectDetailTab;
   externalOpenStatementKey?: number;
+  externalRegisterTarget?: (ProjectDeepNavigationTarget & { nonce: number }) | null;
   onTabChange?: (tab: ProjectDetailTab) => void;
   onNavigate: (route: AppRoute, options?: NavigateOptions) => void;
 }
@@ -144,6 +149,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   store,
   activeTab,
   externalOpenStatementKey = 0,
+  externalRegisterTarget = null,
   onTabChange,
   onNavigate,
 }) => {
@@ -337,6 +343,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [jumpCreateWoTopicId, setJumpCreateWoTopicId] = useState<string | null>(null);
   const [jumpReviewDossierId, setJumpReviewDossierId] = useState<string | null>(null);
   const [jumpCreateReviewWoId, setJumpCreateReviewWoId] = useState<string | null>(null);
+  const [jumpReviewSubTab, setJumpReviewSubTab] = useState<'cases' | 'ledger' | undefined>(undefined);
+  const [jumpReviewSectionKey, setJumpReviewSectionKey] = useState<
+    ReviewDossierSectionKey | undefined
+  >(undefined);
+  const [jumpReviewSectionNonce, setJumpReviewSectionNonce] = useState<number>(0);
 
   const latestCostLedgerRevisionRef = useRef<number>(0);
   const selfCostUpdateAtRef = useRef<number>(0);
@@ -518,6 +529,55 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       setAutoOpenStatementKey(externalOpenStatementKey);
     }
   }, [externalOpenStatementKey]);
+
+  // Apply deep navigation targets emitted by Global Search (preserving single-step Back stack)
+  useEffect(() => {
+    if (!externalRegisterTarget || !externalRegisterTarget.nonce) return;
+    setRegisterReturnStack([]);
+    if (externalRegisterTarget.window === 'reports') {
+      setActiveWindow('reports');
+      setManageSubViewOpen(false);
+      return;
+    }
+    if (externalRegisterTarget.window === 'details') {
+      setActiveWindow('details');
+      setManageSubViewOpen(false);
+      return;
+    }
+    const targetReg = externalRegisterTarget.register ?? 'dashboard';
+    setActiveWindow('manage');
+    setManageGroup(getGroupForRegister(targetReg));
+    setManageSubViewOpen(true);
+    setActiveRegister(targetReg);
+
+    let legacy: ProjectDetailTab = 'control-hub';
+    if (targetReg === 'correspondence') {
+      legacy = externalRegisterTarget.docMode === 'attachments' ? 'attachments' : 'correspondence';
+    } else if (targetReg === 'stages') {
+      legacy = 'stages';
+    } else if (targetReg === 'contracts') {
+      legacy = 'contracts';
+    } else if (targetReg === 'minutes') {
+      legacy = 'minutes';
+    } else if (targetReg === 'actions') {
+      legacy = 'actions';
+    } else if (targetReg === 'work-orders') {
+      legacy = 'cost-control';
+    }
+    lastSelfEmittedTabRef.current = legacy;
+    setTab(legacy);
+
+    if (externalRegisterTarget.openStatementCreator && targetReg === 'minutes') {
+      setAutoOpenStatementKey(externalRegisterTarget.nonce);
+    }
+    if (targetReg === 'review-ledger') {
+      setJumpReviewDossierId(null);
+      setJumpCreateReviewWoId(null);
+      setJumpReviewSubTab(externalRegisterTarget.reviewSubTab);
+      setJumpReviewSectionKey(externalRegisterTarget.reviewSectionKey);
+      setJumpReviewSectionNonce(externalRegisterTarget.nonce);
+    }
+  }, [externalRegisterTarget]);
 
   const handleSelectRegister = (
     next: DossierRegisterId,
@@ -2755,9 +2815,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 globalSearchQuery={activeDossierQuery}
                 initialOpenDossierId={jumpReviewDossierId}
                 initialCreateForWorkOrderId={jumpCreateReviewWoId}
+                initialSubTab={jumpReviewSubTab}
+                initialSectionKey={jumpReviewSectionKey}
+                initialSectionNonce={jumpReviewSectionNonce}
                 onClearInitialTarget={() => {
                   setJumpReviewDossierId(null);
                   setJumpCreateReviewWoId(null);
+                  setJumpReviewSubTab(undefined);
+                  setJumpReviewSectionKey(undefined);
+                  setJumpReviewSectionNonce(0);
                 }}
                 onSaveLedger={handleSaveCostLedger}
                 onOpenWorkOrderDetail={(woId) => {

@@ -343,6 +343,8 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     integratedWorkflow.totalCumulativeApprovedCostRial > 0 &&
     integratedWorkflow.totalExpenseDocsAmountRial === 0;
   const effectiveConsumedRial = integratedWorkflow.effectiveConsumedCreditRial ?? 0;
+  const hasAmbiguousOverlap = Boolean(integratedWorkflow.hasAmbiguousOverlap);
+  const ambiguousExpenseDocsRial = integratedWorkflow.ambiguousExpenseDocsRial ?? 0;
 
   const financialCards = [
     { label: 'اعتبار مصوب', source: 'بودجه مصوب پروژه', value: financial.approvedCredit },
@@ -356,7 +358,9 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
     { label: 'صورت‌وضعیت ارائه‌شده', source: 'دفتر صورت‌وضعیت‌ها', value: financial.submittedStatementsAmount },
     {
       label: 'مانده نهایی پروژه / اعتبار باقی‌مانده',
-      source: 'مصوب − مصرف مؤثر',
+      source: hasAmbiguousOverlap
+        ? 'نامشخص؛ نیازمند بررسی هم‌پوشانی'
+        : 'مصوب − مصرف مؤثر',
       value: integratedWorkflow.remainingProjectBudgetRial,
       highlight: true,
     },
@@ -478,23 +482,31 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
           </div>
           <div
             className={`rounded-lg border p-2.5 ${
-              integratedWorkflow.remainingProjectBudgetRial < 0
-                ? 'border-[#E4B8B8] bg-[#FDF1F1]'
-                : 'border-[#CAD6E6] bg-[#F4F7FB]'
+              hasAmbiguousOverlap
+                ? 'border-[#E6D3A7] bg-[#FDF8EC]'
+                : integratedWorkflow.remainingProjectBudgetRial < 0
+                  ? 'border-[#E4B8B8] bg-[#FDF1F1]'
+                  : 'border-[#CAD6E6] bg-[#F4F7FB]'
             }`}
           >
             <div className="text-[10.5px] text-[#526071]">مانده بودجه پروژه</div>
             <div
               className={`mt-1 font-bold ${
-                integratedWorkflow.remainingProjectBudgetRial < 0
-                  ? 'text-[#9E3B3B]'
-                  : 'text-[#1D3250]'
+                hasAmbiguousOverlap
+                  ? 'text-[#7A520D]'
+                  : integratedWorkflow.remainingProjectBudgetRial < 0
+                    ? 'text-[#9E3B3B]'
+                    : 'text-[#1D3250]'
               }`}
             >
-              {formatRialFaSigned(integratedWorkflow.remainingProjectBudgetRial)}
+              {hasAmbiguousOverlap
+                ? 'نامشخص؛ نیازمند بررسی'
+                : formatRialFaSigned(integratedWorkflow.remainingProjectBudgetRial)}
             </div>
             <div className="mt-0.5 text-[10px] text-[#788290]">
-              مصوب − مصرف مؤثر ({formatRialFaSigned(effectiveConsumedRial)})
+              {hasAmbiguousOverlap
+                ? `مبنای قطعی: ${formatRialFaSigned(effectiveConsumedRial)} | مبلغ مبهم: ${formatRialFaSigned(ambiguousExpenseDocsRial)}`
+                : `مصوب − مصرف مؤثر (${formatRialFaSigned(effectiveConsumedRial)})`}
             </div>
           </div>
         </div>

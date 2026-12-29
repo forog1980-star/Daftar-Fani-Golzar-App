@@ -150,6 +150,65 @@ function tokenMatchesField(token: string, compactToken: string, normField: strin
 }
 
 /**
+ * Computes bounded Damerau-Levenshtein distance (supports single adjacent transposition).
+ * Returns maxDistance + 1 immediately when distance exceeds maxDistance.
+ */
+export function boundedEditDistance(a: string, b: string, maxDistance = 1): number {
+  if (a === b) return 0;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDistance) return maxDistance + 1;
+  if (la === 0) return lb <= maxDistance ? lb : maxDistance + 1;
+  if (lb === 0) return la <= maxDistance ? la : maxDistance + 1;
+
+  const dp: number[][] = Array.from({ length: la + 1 }, () => Array(lb + 1).fill(0));
+  for (let i = 0; i <= la; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= lb; j += 1) dp[0][j] = j;
+
+  for (let i = 1; i <= la; i += 1) {
+    let rowMin = maxDistance + 1;
+    for (let j = 1; j <= lb; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDistance) return maxDistance + 1;
+  }
+
+  return dp[la][lb];
+}
+
+/**
+ * Conservative typo matcher: only activates for non-numeric tokens of length >= 4
+ * and allows at most 1 edit (insert, delete, substitute, or adjacent swap).
+ */
+export function isLimitedTypoMatch(token: string, normalizedField: string): boolean {
+  if (!token || token.length < 4 || /^\d+$/.test(token)) return false;
+  const words = normalizedField.split(' ');
+  for (const word of words) {
+    if (!word || word.length < 4 || /^\d+$/.test(word)) continue;
+    if (Math.abs(word.length - token.length) > 1) continue;
+    if (boundedEditDistance(token, word, 1) <= 1) return true;
+  }
+  return false;
+}
+
+export function tokenMatchesFieldWithTypo(
+  token: string,
+  compactToken: string,
+  normField: string,
+  compactField: string
+): 'exact' | 'typo' | 'none' {
+  if (tokenMatchesField(token, compactToken, normField, compactField)) return 'exact';
+  if (isLimitedTypoMatch(token, normField)) return 'typo';
+  return 'none';
+}
+
+/**
  * Simple boolean word-by-word Persian search matcher for local view filters
  * (ProjectsView, ActionsView, DocumentsView, BudgetView, etc.).
  */

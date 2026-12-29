@@ -194,8 +194,19 @@ export function computeTechnicalOfficeProjectMetrics(params: {
     pendingWorkRial,
     expenseDocsTotalRial,
     unlinkedApprovedWorkRial: effectiveConsumption.unlinkedApprovedWorkRial,
-    standaloneExpenseDocsRial: effectiveConsumption.unlinkedExpensesRial,
+    standaloneExpenseDocsRial: effectiveConsumption.independentExpensesRial,
+    coveringExpenseDocsRial: effectiveConsumption.coveringExpensesRial,
+    ambiguousExpenseDocsRial: effectiveConsumption.ambiguousExpensesRial,
+    hasAmbiguousOverlap: effectiveConsumption.hasAmbiguousOverlap,
+    effectiveConsumptionStatus: effectiveConsumption.consumptionStatus,
+    definiteEffectiveConsumedCreditRial:
+      effectiveConsumption.definiteEffectiveConsumedCreditRial,
+    definiteRemainingBudgetRial: effectiveConsumption.hasAmbiguousOverlap
+      ? null
+      : approvedBudgetRial - effectiveConsumption.effectiveConsumedCreditRial,
     effectiveConsumedCreditRial: effectiveConsumption.effectiveConsumedCreditRial,
+    minPossibleConsumedRial: effectiveConsumption.minPossibleConsumedRial,
+    maxPossibleConsumedRial: effectiveConsumption.maxPossibleConsumedRial,
     hasMissingFinancialDocsForAcceptedWork:
       effectiveConsumption.hasMissingFinancialDocsForAcceptedWork,
     expenseDocsCount: unifiedExpenses.activeDocsCount,

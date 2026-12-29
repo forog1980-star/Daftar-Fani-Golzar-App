@@ -310,11 +310,38 @@ async function run() {
   assert.equal(expTotals.byWorkOrder[WO_ID].totalAmountRial, 12_000_000_000);
   assert.equal(expTotals.byTopic[TOPIC_ID].totalAmountRial, 15_000_000_000); // 12B (from WO) + 3B (direct topic)
 
-  // Effective consumption = max(30B work, 12B WO-linked doc) + 3B topic doc + 5B standalone doc = 38B -> remaining = 562B (NOT 550B!)
+  // First verify honest handling: unclassified WO-linked exp-01 (12B) next to 30B approved work MUST flag needs-review (no blind max!)
+  const mUnclassified = computeTechnicalOfficeProjectMetrics({ project, budget, ledger });
+  assert.equal(mUnclassified.hasAmbiguousOverlap, true, 'Unclassified WO-linked expense must flag ambiguous overlap');
+  assert.equal(mUnclassified.effectiveConsumptionStatus, 'needs-review');
+  assert.equal(mUnclassified.definiteEffectiveConsumedCreditRial, null);
+  assert.equal(mUnclassified.definiteRemainingBudgetRial, null);
+  assert.equal(mUnclassified.ambiguousExpenseDocsRial, 12_000_000_000);
+  assert.equal(mUnclassified.minPossibleConsumedRial, 38_000_000_000);
+  assert.equal(mUnclassified.maxPossibleConsumedRial, 50_000_000_000);
+
+  // Now explicitly classify exp-01 as covering approved work on WO_ID
+  ledger = upsertExpenseDocument(ledger, {
+    id: 'exp-01',
+    title: 'فاکتور خرید سنگ و مصالح',
+    costCategory: 'مصالح',
+    documentNumber: 'F-1405-001',
+    documentDate: '2026-04-14',
+    amount: 12_000_000_000,
+    workOrderId: WO_ID,
+    overlapClassification: 'covers-approved-work',
+    linkedAttachmentIds: ['att-invoice-1'],
+  }).ledger;
+
+  // Effective consumption = 30B work (12B doc covers part of it, NOT double-added) + 3B topic doc + 5B standalone doc = 38B -> remaining = 562B!
   const mExp = computeTechnicalOfficeProjectMetrics({ project, budget, ledger });
+  assert.equal(mExp.hasAmbiguousOverlap, false);
+  assert.equal(mExp.effectiveConsumptionStatus, 'confirmed');
   assert.equal(mExp.expenseDocsTotalRial, 20_000_000_000);
   assert.equal(mExp.effectiveConsumedCreditRial, 38_000_000_000);
+  assert.equal(mExp.definiteEffectiveConsumedCreditRial, 38_000_000_000);
   assert.equal(mExp.remainingBudgetRial, 562_000_000_000);
+  assert.equal(mExp.definiteRemainingBudgetRial, 562_000_000_000);
   assert.equal(mExp.remainingBudgetAfterExpensesRial, 580_000_000_000);
   assert.equal(mExp.actualApprovedWorkRial, 30_000_000_000, 'Expenses must NOT mutate approved work');
 
@@ -326,12 +353,14 @@ async function run() {
     projectPayments: [],
     projectEvents: [],
   });
+  assert.equal(wf.hasAmbiguousOverlap, false);
+  assert.equal(wf.effectiveConsumptionStatus, 'confirmed');
   assert.equal(wf.totalExpenseDocsAmountRial, 20_000_000_000);
   assert.equal(wf.effectiveConsumedCreditRial, 38_000_000_000);
   assert.equal(wf.remainingProjectBudgetRial, 562_000_000_000);
   assert.equal(wf.remainingBudgetAfterExpensesRial, 580_000_000_000);
   assert.equal(wf.workOrders[0].approvedQuantity, 200, 'Expenses must NOT change execution quantity');
-  console.log('[3/8] 3 Expense docs OK: total=20B, effective=38B, remaining=562B (zero double deduction of linked 12B doc, zero qty change)');
+  console.log('[3/8] 3 Expense docs OK: unclassified -> needs-review; classified covers-approved-work -> total=20B, effective=38B, remaining=562B');
 
   // [4] Deduplication check: legacy doc with same ID MUST NOT double count
   ledger.executionReports[0].expenseDocs = [
@@ -988,7 +1017,12 @@ async function run() {
   assert.equal(intExpTotals.potentialDuplicatesCount, 1);
   const intMetrics = computeTechnicalOfficeProjectMetrics({ project, budget, ledger: stmtIntLedger });
   assert.equal(intMetrics.expenseDocsTotalRial, intExpTotals.totalActualExpenseRial, 'Metrics must match canonical source');
-  assert.equal(intMetrics.remainingBudgetRial, budget.approvedCredit - intExpTotals.totalActualExpenseRial);
+  assert.equal(intMetrics.remainingBudgetAfterExpensesRial, budget.approvedCredit - intExpTotals.totalActualExpenseRial);
+  assert.equal(intMetrics.hasAmbiguousOverlap, true, 'Unclassified WO-linked docs must flag ambiguous overlap');
+  assert.equal(intMetrics.effectiveConsumptionStatus, 'needs-review');
+  assert.equal(intMetrics.definiteEffectiveConsumedCreditRial, null);
+  assert.equal(intMetrics.definiteRemainingBudgetRial, null);
+  assert.equal(intMetrics.ambiguousExpenseDocsRial, 8_000_000_000);
   assert.equal(intMetrics.manualReviewDocsCount, 1);
 
   const intDraft = buildGeneratedStatementDraft({

@@ -496,23 +496,33 @@ export const ProjectStatementsWorkspace: React.FC<ProjectStatementsWorkspaceProp
         </div>
         <div
           className={`rounded-lg border p-3 ${
-            metrics.remainingBudgetRial < 0
-              ? 'border-[#E4B8B8] bg-[#FDF1F1]'
-              : 'border-[#CAD6E6] bg-[#F4F7FB]'
+            metrics.hasAmbiguousOverlap
+              ? 'border-[#E6D3A7] bg-[#FDF8EC]'
+              : metrics.remainingBudgetRial < 0
+                ? 'border-[#E4B8B8] bg-[#FDF1F1]'
+                : 'border-[#CAD6E6] bg-[#F4F7FB]'
           }`}
         >
           <div className="text-[11px] text-[#526071]">مانده بودجه (مصوب − مصرف مؤثر)</div>
           <div
             className={`mt-1 font-bold ${
-              metrics.remainingBudgetRial < 0 ? 'text-[#9E3B3B]' : 'text-[#1D3250]'
+              metrics.hasAmbiguousOverlap
+                ? 'text-[#7A520D]'
+                : metrics.remainingBudgetRial < 0
+                  ? 'text-[#9E3B3B]'
+                  : 'text-[#1D3250]'
             }`}
           >
-            {formatRialFaSigned(metrics.remainingBudgetRial)}
+            {metrics.hasAmbiguousOverlap
+              ? 'نامشخص؛ نیازمند بررسی'
+              : formatRialFaSigned(metrics.remainingBudgetRial)}
           </div>
           <div className="mt-0.5 text-[10px] text-[#64707D]">
-            {metrics.hasMissingFinancialDocsForAcceptedWork
-              ? 'اسناد هزینه: سند مالی ثبت نشده'
-              : `هزینه واقعی اسناد: ${formatRialFaSigned(metrics.expenseDocsTotalRial)}`}
+            {metrics.hasAmbiguousOverlap
+              ? `مبلغ مبهم: ${formatRialFaSigned(metrics.ambiguousExpenseDocsRial ?? 0)}`
+              : metrics.hasMissingFinancialDocsForAcceptedWork
+                ? 'اسناد هزینه: سند مالی ثبت نشده'
+                : `هزینه واقعی اسناد: ${formatRialFaSigned(metrics.expenseDocsTotalRial)}`}
           </div>
         </div>
         <div className="rounded-lg border border-[#E2DDD2] bg-white p-3">

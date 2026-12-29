@@ -1115,21 +1115,39 @@ export const ProjectControlHub: React.FC<ProjectControlHubProps> = ({
               subtitle="مبنا: کارکرد تأییدشده یکتا + هزینه‌های مستقل (تعهد دستورکار جداگانه نگهداری می‌شود)"
               unit="rial"
               consumedLabel={
-                topicActual.totalExpenseDocsAmountRial > 0
-                  ? 'مصرف مؤثر (بدون دوباره‌شماری)'
-                  : 'کارکرد تأییدشده (مصرف واقعی)'
+                topicActual.anyNeedsOverlapReview
+                  ? 'مبنای تأییدشده (هم‌پوشانی نامشخص)'
+                  : topicActual.totalExpenseDocsAmountRial > 0
+                    ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                    : 'کارکرد تأییدشده (مصرف واقعی)'
               }
-              remainingLabel="مانده اعتبار موضوعات"
-              centerLabel="درصد مصرف واقعی"
+              remainingLabel={
+                topicActual.anyNeedsOverlapReview
+                  ? 'مانده نهایی: نامشخص؛ نیازمند بررسی'
+                  : 'مانده اعتبار موضوعات'
+              }
+              centerLabel={
+                topicActual.anyNeedsOverlapReview
+                  ? 'نیازمند بررسی هم‌پوشانی'
+                  : 'درصد مصرف واقعی'
+              }
               warningBadgeText={
-                topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+                topicActual.anyNeedsOverlapReview ? 'نامشخص؛ نیازمند بررسی هم‌پوشانی' : undefined
               }
               initialTotal={topicActual.totalInitialCost}
               consumed={topicActual.totalEffectiveConsumedAmountRial}
               remaining={topicActual.totalRemainingAfterEffectiveRial}
-              consumedPercent={topicActual.costConsumedPercent}
-              remainingPercent={topicActual.costRemainingPercent}
-              formulaNote={`اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | تعهد دستورکارها: ${formatRialFaSigned(topicActual.totalCommittedCost)} | کارکرد تأییدشده: ${formatRialFaSigned(topicActual.totalApprovedAmount)} | اسناد هزینه: ${formatRialFaSigned(topicActual.totalExpenseDocsAmountRial)}`}
+              consumedPercent={
+                topicActual.anyNeedsOverlapReview ? null : topicActual.costConsumedPercent
+              }
+              remainingPercent={
+                topicActual.anyNeedsOverlapReview ? null : topicActual.costRemainingPercent
+              }
+              formulaNote={
+                topicActual.anyNeedsOverlapReview
+                  ? `وضعیت نهایی: نامشخص؛ نیازمند بررسی | اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | مبنای قطعی مصرف: ${formatRialFaSigned(topicActual.totalEffectiveConsumedAmountRial)} | مبلغ مبهم نیازمند تعیین تکلیف: ${formatRialFaSigned(topicActual.totalAmbiguousExpensesRial ?? 0)}`
+                  : `اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | تعهد دستورکارها: ${formatRialFaSigned(topicActual.totalCommittedCost)} | کارکرد تأییدشده: ${formatRialFaSigned(topicActual.totalApprovedAmount)} | اسناد هزینه: ${formatRialFaSigned(topicActual.totalExpenseDocsAmountRial)}`
+              }
             />
             {topicActual.hasHeterogeneousUnits ? (
               <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-3">

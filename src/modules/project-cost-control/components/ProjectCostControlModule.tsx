@@ -2092,21 +2092,39 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               subtitle="مبنا: کارکرد تأییدشده یکتا + هزینه‌های مستقل (تعهد دستورکار جداگانه نمایش داده می‌شود)"
               unit="rial"
               consumedLabel={
-                topicActual.totalExpenseDocsAmountRial > 0
-                  ? 'مصرف مؤثر (بدون دوباره‌شماری)'
-                  : 'کارکرد تأییدشده (مصرف واقعی)'
+                topicActual.anyNeedsOverlapReview
+                  ? 'مبنای تأییدشده (هم‌پوشانی نامشخص)'
+                  : topicActual.totalExpenseDocsAmountRial > 0
+                    ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                    : 'کارکرد تأییدشده (مصرف واقعی)'
               }
-              remainingLabel="مانده اعتبار موضوعات"
-              centerLabel="درصد مصرف واقعی"
+              remainingLabel={
+                topicActual.anyNeedsOverlapReview
+                  ? 'مانده نهایی: نامشخص؛ نیازمند بررسی'
+                  : 'مانده اعتبار موضوعات'
+              }
+              centerLabel={
+                topicActual.anyNeedsOverlapReview
+                  ? 'نیازمند بررسی هم‌پوشانی'
+                  : 'درصد مصرف واقعی'
+              }
               warningBadgeText={
-                topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+                topicActual.anyNeedsOverlapReview ? 'نامشخص؛ نیازمند بررسی هم‌پوشانی' : undefined
               }
               initialTotal={topicActual.totalInitialCost}
               consumed={topicActual.totalEffectiveConsumedAmountRial}
               remaining={topicActual.totalRemainingAfterEffectiveRial}
-              consumedPercent={topicActual.costConsumedPercent}
-              remainingPercent={topicActual.costRemainingPercent}
-              formulaNote={`اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | تعهد دستورکارها: ${formatRialFaSigned(topicActual.totalCommittedCost)} | کارکرد تأییدشده: ${formatRialFaSigned(topicActual.totalApprovedAmount)} | اسناد هزینه: ${formatRialFaSigned(topicActual.totalExpenseDocsAmountRial)}`}
+              consumedPercent={
+                topicActual.anyNeedsOverlapReview ? null : topicActual.costConsumedPercent
+              }
+              remainingPercent={
+                topicActual.anyNeedsOverlapReview ? null : topicActual.costRemainingPercent
+              }
+              formulaNote={
+                topicActual.anyNeedsOverlapReview
+                  ? `وضعیت نهایی: نامشخص؛ نیازمند بررسی | اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | مبنای قطعی مصرف: ${formatRialFaSigned(topicActual.totalEffectiveConsumedAmountRial)} | مبلغ مبهم: ${formatRialFaSigned(topicActual.totalAmbiguousExpensesRial ?? 0)}`
+                  : `اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | تعهد دستورکارها: ${formatRialFaSigned(topicActual.totalCommittedCost)} | کارکرد تأییدشده: ${formatRialFaSigned(topicActual.totalApprovedAmount)} | اسناد هزینه: ${formatRialFaSigned(topicActual.totalExpenseDocsAmountRial)}`
+              }
             />
             {topicActual.hasHeterogeneousUnits ? (
               <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-3">
@@ -2262,20 +2280,39 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               title="نمودار کلی مصرف واقعی و مانده اعتبار موضوعات (ریال)"
               unit="rial"
               consumedLabel={
-                topicActual.totalExpenseDocsAmountRial > 0
-                  ? 'مصرف مؤثر (بدون دوباره‌شماری)'
-                  : 'کارکرد تأییدشده (مصرف واقعی)'
+                topicActual.anyNeedsOverlapReview
+                  ? 'مبنای تأییدشده (هم‌پوشانی نامشخص)'
+                  : topicActual.totalExpenseDocsAmountRial > 0
+                    ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                    : 'کارکرد تأییدشده (مصرف واقعی)'
               }
-              remainingLabel="مانده اعتبار موضوعات"
-              centerLabel="درصد مصرف واقعی"
+              remainingLabel={
+                topicActual.anyNeedsOverlapReview
+                  ? 'مانده نهایی: نامشخص؛ نیازمند بررسی'
+                  : 'مانده اعتبار موضوعات'
+              }
+              centerLabel={
+                topicActual.anyNeedsOverlapReview
+                  ? 'نیازمند بررسی هم‌پوشانی'
+                  : 'درصد مصرف واقعی'
+              }
               warningBadgeText={
-                topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+                topicActual.anyNeedsOverlapReview ? 'نامشخص؛ نیازمند بررسی هم‌پوشانی' : undefined
               }
               initialTotal={topicActual.totalInitialCost}
               consumed={topicActual.totalEffectiveConsumedAmountRial}
               remaining={topicActual.totalRemainingAfterEffectiveRial}
-              consumedPercent={topicActual.costConsumedPercent}
-              remainingPercent={topicActual.costRemainingPercent}
+              consumedPercent={
+                topicActual.anyNeedsOverlapReview ? null : topicActual.costConsumedPercent
+              }
+              remainingPercent={
+                topicActual.anyNeedsOverlapReview ? null : topicActual.costRemainingPercent
+              }
+              formulaNote={
+                topicActual.anyNeedsOverlapReview
+                  ? `وضعیت نهایی: نامشخص؛ نیازمند بررسی | مبلغ مبهم نیازمند تعیین تکلیف: ${formatRialFaSigned(topicActual.totalAmbiguousExpensesRial ?? 0)}`
+                  : undefined
+              }
             />
             {topicActual.hasHeterogeneousUnits ? (
               <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-2.5">
@@ -2362,15 +2399,34 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                       title={`مصرف واقعی مالی — ${reportMetric.item.title}`}
                       unit="rial"
                       size="sm"
-                      consumedLabel={hasExp ? 'مصرف مؤثر (بدون دوباره‌شماری)' : 'کارکرد تأییدشده (مصرف واقعی)'}
-                      remainingLabel="مانده اعتبار موضوع"
-                      centerLabel="درصد مصرف واقعی"
-                      warningBadgeText={rt?.needsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined}
+                      consumedLabel={
+                        rt?.needsOverlapReview
+                          ? 'مبنای تأییدشده (هم‌پوشانی نامشخص)'
+                          : hasExp
+                            ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                            : 'کارکرد تأییدشده (مصرف واقعی)'
+                      }
+                      remainingLabel={
+                        rt?.needsOverlapReview
+                          ? 'مانده نهایی: نامشخص؛ نیازمند بررسی'
+                          : 'مانده اعتبار موضوع'
+                      }
+                      centerLabel={
+                        rt?.needsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : 'درصد مصرف واقعی'
+                      }
+                      warningBadgeText={
+                        rt?.needsOverlapReview ? 'نامشخص؛ نیازمند بررسی هم‌پوشانی' : undefined
+                      }
                       initialTotal={rt?.initialTotalCost ?? reportMetric.initialTotalCost}
                       consumed={rt?.effectiveConsumedAmountRial ?? 0}
                       remaining={rt?.remainingAmountAfterEffectiveRial ?? reportMetric.initialTotalCost}
-                      consumedPercent={rt?.costConsumedPercent ?? null}
-                      remainingPercent={rt?.costRemainingPercent ?? null}
+                      consumedPercent={rt?.needsOverlapReview ? null : (rt?.costConsumedPercent ?? null)}
+                      remainingPercent={rt?.needsOverlapReview ? null : (rt?.costRemainingPercent ?? null)}
+                      formulaNote={
+                        rt?.needsOverlapReview
+                          ? `وضعیت نهایی: نامشخص؛ نیازمند بررسی | بازه محتمل: ${formatRialFaSigned(rt.minPossibleConsumedRial ?? rt.effectiveConsumedAmountRial)} تا ${formatRialFaSigned(rt.maxPossibleConsumedRial ?? rt.effectiveConsumedAmountRial)}`
+                          : undefined
+                      }
                     />
                     <CostControlDonutChart
                       title={`کارکرد تأییدشده تعدادی — ${reportMetric.item.title}`}

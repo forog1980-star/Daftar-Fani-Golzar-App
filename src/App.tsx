@@ -103,6 +103,7 @@ export default function App() {
     target: ProjectDeepNavigationTarget;
     nonce: number;
   } | null>(null);
+  const registerTargetNonceRef = useRef(0);
   const [actionFocusTarget, setActionFocusTarget] = useState<{
     actionId: string;
     nonce: number;
@@ -149,6 +150,33 @@ export default function App() {
   const bypassBeforeUnloadRef = useRef(false);
 
   const current = historyStack[historyStack.length - 1];
+
+  const activeExternalRegisterTarget = useMemo(() => {
+    if (
+      current.route !== 'project-detail' ||
+      !current.projectId ||
+      !projectRegisterTarget ||
+      projectRegisterTarget.projectId !== current.projectId
+    ) {
+      return null;
+    }
+    return { ...projectRegisterTarget.target, nonce: projectRegisterTarget.nonce };
+  }, [current.route, current.projectId, projectRegisterTarget]);
+
+  const handleConsumeExternalRegisterTarget = useCallback((nonce: number) => {
+    setProjectRegisterTarget((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
+
+  useEffect(() => {
+    if (!projectRegisterTarget) return;
+    if (
+      current.route !== 'project-detail' ||
+      !current.projectId ||
+      projectRegisterTarget.projectId !== current.projectId
+    ) {
+      setProjectRegisterTarget(null);
+    }
+  }, [current.route, current.projectId, projectRegisterTarget]);
 
   const syncBrowserHistoryEntry = useCallback(
     (kind: 'push' | 'replace', stepId: number, index: number, stack: HistoryStack): boolean => {
@@ -404,11 +432,18 @@ export default function App() {
   const handleOpenProject = useCallback(
     (
       project: Project,
-      options?: { subTab?: ProjectDetailTab; openStatementCreator?: boolean }
+      options?: {
+        subTab?: ProjectDetailTab;
+        openStatementCreator?: boolean;
+        preserveRegisterTarget?: boolean;
+      }
     ) => {
       const targetTab = options?.openStatementCreator
         ? 'minutes'
         : (options?.subTab ?? 'overview');
+      if (!options?.preserveRegisterTarget) {
+        setProjectRegisterTarget(null);
+      }
       navigate('project-detail', {
         projectId: project.id,
         subTab: targetTab,
@@ -1223,11 +1258,8 @@ export default function App() {
                   ? statementOpenTarget.nonce
                   : 0
               }
-              externalRegisterTarget={
-                projectRegisterTarget?.projectId === current.projectId
-                  ? { ...projectRegisterTarget.target, nonce: projectRegisterTarget.nonce }
-                  : null
-              }
+              externalRegisterTarget={activeExternalRegisterTarget}
+              onConsumeExternalRegisterTarget={handleConsumeExternalRegisterTarget}
               onTabChange={(tab) => {
                 const latest = historyStackRef.current[historyStackRef.current.length - 1];
                 navigate('project-detail', {
@@ -1367,9 +1399,11 @@ export default function App() {
         onNavigate={(r, opts) => navigate(r, { ...opts, mode: opts?.mode ?? 'drill' })}
         onOpenProject={handleOpenProject}
         onOpenProjectDestination={(project, target) => {
-          const nonce = Date.now();
+          const nonce = Math.max(Date.now(), registerTargetNonceRef.current + 1);
+          registerTargetNonceRef.current = nonce;
           setProjectRegisterTarget({ projectId: project.id, target, nonce });
           handleOpenProject(project, {
+            preserveRegisterTarget: true,
             subTab:
               target.register === 'minutes'
                 ? 'minutes'

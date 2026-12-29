@@ -82,6 +82,16 @@ export interface CostControlHistoryEntry {
   timestamp: string;
   action: string;
   summary: string;
+  /** Optional structured audit fields (backwards-compatible; no DB migration) */
+  previousQuantity?: number;
+  newQuantity?: number;
+  previousUnitCost?: number;
+  newUnitCost?: number;
+  previousAmount?: number;
+  newAmount?: number;
+  reason?: string;
+  actorName?: string;
+  affectedStatementIds?: string[];
 }
 
 export interface CostControlItem {
@@ -265,6 +275,8 @@ export interface WorkOrderExecutionReport {
   linkedStatementId?: string;
   linkedStageIds?: string[];
   linkedItemIds?: string[];
+  /** Optional references to declaration letters / documents in store.documents (by ID only, never duplicated) */
+  linkedDocumentIds?: string[];
   linkedAttachmentIds?: string[];
   /** Additive v4 fields for unified single-entry stage workflow (all optional) */
   workOrderInitialUnitCost?: number;
@@ -272,6 +284,9 @@ export interface WorkOrderExecutionReport {
   expenseDocs?: ExecutionStageExpenseDoc[];
   /** Explicit flag distinguishing real field execution report from invoice-only entry */
   hasRealExecutionReport?: boolean;
+  /** Set when an already-issued statement references this report and the report is subsequently amended */
+  needsStatementAmendmentReview?: boolean;
+  statementAmendmentNote?: string;
   recordedBy?: string;
   recordedAt?: string;
   technicalApprovedBy?: string;

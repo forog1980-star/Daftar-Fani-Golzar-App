@@ -383,9 +383,12 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
     }
   }, [initialOpenDossierId, initialCreateForWorkOrderId]);
 
+  const lastHandledSectionNonceRef = useRef<number>(0);
+
   // Handle deep-link from Global Search directly into 'ledger' tab or numbered dossier section (e.g. ۴. مبالغ نهایی تفکیک‌شده)
   useEffect(() => {
-    if (!initialSectionNonce) return;
+    if (!initialSectionNonce || lastHandledSectionNonceRef.current === initialSectionNonce) return;
+    lastHandledSectionNonceRef.current = initialSectionNonce;
     if (initialSubTab === 'ledger') {
       setSubTab('ledger');
       setViewMode('list');
@@ -407,10 +410,11 @@ export const WorkOrderReviewDossierRegister: React.FC<WorkOrderReviewDossierRegi
         setDUnit(targetDossier.technical.unit || 'عدد');
         setViewMode('workspace');
         setFeedback(null);
+        const targetKey = initialSectionKey;
         const timer = window.setTimeout(() => {
-          jumpToSection(initialSectionKey);
+          jumpToSection(targetKey);
+          onClearInitialTarget?.();
         }, 120);
-        onClearInitialTarget?.();
         return () => window.clearTimeout(timer);
       }
       setViewMode('list');

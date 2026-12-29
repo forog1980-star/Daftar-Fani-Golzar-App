@@ -24,4 +24,15 @@ export { ProjectReportsCenter } from './components/ProjectReportsCenter';
 export { ProjectWorkflowBar } from './components/ProjectWorkflowBar';
 export { ProjectStatementsWorkspace } from './components/ProjectStatementsWorkspace';
 export type { ProjectStatementsWorkspaceProps } from './components/ProjectStatementsWorkspace';
+export { ProjectDossierShell } from './components/dossier-v2/ProjectDossierShell';
+export type { ProjectDossierShellProps, DossierMainSection } from './components/dossier-v2/ProjectDossierShell';
+export {
+  computeDossierFinancialSummary,
+  getStatementReferencesForReport,
+  buildExecutionReportHistoryEntry,
+  createCanonicalExecutionReport,
+  applyExecutionReportEdit,
+  applyExecutionReportDecision,
+  buildUnifiedDossierDocuments,
+} from './components/dossier-v2/dossierCalculations';
 export type { DossierRegisterId } from './components/DossierOverviewAndRelations';

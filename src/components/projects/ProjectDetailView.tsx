@@ -86,6 +86,7 @@ import {
   ProjectRelation,
   ProjectRelationsPanel,
   ProjectReportsCenter,
+  ProjectDossierShell,
   ProjectStatementsWorkspace,
   saveProjectCostControlLedger,
   saveProjectRelation,
@@ -138,6 +139,7 @@ interface ProjectDetailViewProps {
   activeTab?: ProjectDetailTab;
   externalOpenStatementKey?: number;
   externalRegisterTarget?: (ProjectDeepNavigationTarget & { nonce: number }) | null;
+  onConsumeExternalRegisterTarget?: (nonce: number) => void;
   onTabChange?: (tab: ProjectDetailTab) => void;
   onNavigate: (route: AppRoute, options?: NavigateOptions) => void;
 }
@@ -150,6 +152,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   activeTab,
   externalOpenStatementKey = 0,
   externalRegisterTarget = null,
+  onConsumeExternalRegisterTarget,
   onTabChange,
   onNavigate,
 }) => {
@@ -349,6 +352,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   >(undefined);
   const [jumpReviewSectionNonce, setJumpReviewSectionNonce] = useState<number>(0);
 
+  const lastConsumedRegisterNonceRef = useRef<number>(0);
   const latestCostLedgerRevisionRef = useRef<number>(0);
   const selfCostUpdateAtRef = useRef<number>(0);
   const [costStorageStatus, setCostStorageStatus] = useState<CostControlStorageStatus>(() =>
@@ -530,18 +534,24 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     }
   }, [externalOpenStatementKey]);
 
-  // Apply deep navigation targets emitted by Global Search (preserving single-step Back stack)
+  // Apply deep navigation targets emitted by Global Search (strictly once per nonce)
   useEffect(() => {
-    if (!externalRegisterTarget || !externalRegisterTarget.nonce) return;
+    const nonce = externalRegisterTarget?.nonce ?? 0;
+    if (!externalRegisterTarget || !nonce) return;
+    if (lastConsumedRegisterNonceRef.current === nonce) return;
+    lastConsumedRegisterNonceRef.current = nonce;
+
     setRegisterReturnStack([]);
     if (externalRegisterTarget.window === 'reports') {
       setActiveWindow('reports');
       setManageSubViewOpen(false);
+      onConsumeExternalRegisterTarget?.(nonce);
       return;
     }
     if (externalRegisterTarget.window === 'details') {
       setActiveWindow('details');
       setManageSubViewOpen(false);
+      onConsumeExternalRegisterTarget?.(nonce);
       return;
     }
     const targetReg = externalRegisterTarget.register ?? 'dashboard';
@@ -568,16 +578,17 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     setTab(legacy);
 
     if (externalRegisterTarget.openStatementCreator && targetReg === 'minutes') {
-      setAutoOpenStatementKey(externalRegisterTarget.nonce);
+      setAutoOpenStatementKey(nonce);
     }
     if (targetReg === 'review-ledger') {
       setJumpReviewDossierId(null);
       setJumpCreateReviewWoId(null);
       setJumpReviewSubTab(externalRegisterTarget.reviewSubTab);
       setJumpReviewSectionKey(externalRegisterTarget.reviewSectionKey);
-      setJumpReviewSectionNonce(externalRegisterTarget.nonce);
+      setJumpReviewSectionNonce(nonce);
     }
-  }, [externalRegisterTarget]);
+    onConsumeExternalRegisterTarget?.(nonce);
+  }, [externalRegisterTarget, onConsumeExternalRegisterTarget]);
 
   const handleSelectRegister = (
     next: DossierRegisterId,
@@ -2268,48 +2279,44 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
         )}
 
-        {/* ONLY 3 Primary Entry Buttons — Each opens an independent navigable window */}
-        <div className="grid grid-cols-1 gap-3 border-t border-[#E8E5DE] pt-5 sm:grid-cols-3">
-          <button
-            type="button"
-            onClick={() => {
+        {/* Streamlined Two-Section Project Dossier: پرونده مالی + مکاتبات و اسناد (Reports shared, Legacy preserved) */}
+        {!costLedgerLoaded ? (
+          <div className="border-t border-[#E8E5DE] py-10 text-center text-xs text-[#64707D]">
+            در حال بارگذاری پرونده مالی و اسناد پروژه...
+          </div>
+        ) : (
+          <ProjectDossierShell
+            project={project}
+            budget={budget}
+            ledger={costLedger}
+            projectDocs={projectDocs}
+            projectAttachments={projectAttachments}
+            legacyStatements={projectStatements}
+            payments={payments}
+            events={projectEvents}
+            letterhead={store.settings.letterhead}
+            statementDefaults={store.settings.statementDefaults}
+            autoOpenStatementKey={autoOpenStatementKey}
+            searchQuery={activeDossierQuery}
+            onSaveLedger={handleSaveCostLedger}
+            onUploadExpenseAttachment={async (file) =>
+              store.addAttachment(file, {
+                projectId: project.id,
+                documentType: 'سند هزینه / فاکتور',
+                documentDate: todayIsoDate(),
+              })
+            }
+            onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+            onOpenReports={() => setActiveWindow('reports')}
+            onOpenProjectDetails={() => setActiveWindow('details')}
+            onOpenLegacyArchive={(target) => {
               setActiveWindow('manage');
-              setManageGroup(null);
-              setManageSubViewOpen(false);
+              setManageGroup(getGroupForRegister(target));
+              setManageSubViewOpen(true);
+              handleSelectRegister(target);
             }}
-            className="flex items-center justify-between gap-3 rounded-xl border border-[#243B5A] bg-[#243B5A] px-5 py-4 text-right text-white transition-colors hover:bg-[#1D3250] cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5">
-              <LayoutDashboard className="h-4.5 w-4.5 shrink-0" />
-              <span className="text-sm font-bold">مدیریت پروژه</span>
-            </div>
-            <ChevronLeft className="h-4 w-4 shrink-0 opacity-85" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveWindow('reports')}
-            className="flex items-center justify-between gap-3 rounded-xl border border-[#B6D1C2] bg-[#EEF6F1] px-5 py-4 text-right text-[#1E4D38] transition-colors hover:bg-[#DFEFE5] cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5">
-              <FileDown className="h-4.5 w-4.5 shrink-0" />
-              <span className="text-sm font-bold">گزارش‌ها و خروجی پرونده</span>
-            </div>
-            <ChevronLeft className="h-4 w-4 shrink-0 opacity-85" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveWindow('details')}
-            className="flex items-center justify-between gap-3 rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] px-5 py-4 text-right text-[#1D3250] transition-colors hover:border-[#243B5A] hover:bg-[#EFECE4] cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5">
-              <Edit2 className="h-4.5 w-4.5 shrink-0" />
-              <span className="text-sm font-bold">ویرایش و مشخصات پرونده</span>
-            </div>
-            <ChevronLeft className="h-4 w-4 shrink-0 opacity-85" />
-          </button>
-        </div>
+          />
+        )}
       </div>
 
       {/* SINGLE ACTIVE HIERARCHICAL PROJECT WINDOW (Reuses FloatingWindow + modalStack.ts) */}

@@ -5,7 +5,12 @@ import {
   computeWorkOrderExecutionSummary,
   createEmptyCostControlLedger,
 } from '../src/modules/project-cost-control/calculations';
-import { computeTopicActualConsumptionSummary } from '../src/modules/project-cost-control/integratedWorkflow';
+import {
+  computeTopicActualConsumptionSummary,
+  reconcileProjectDashboardAndLedger,
+  syncExecutionReportsToReviewDossier,
+} from '../src/modules/project-cost-control/integratedWorkflow';
+import type { Project, ProjectBudget } from '../src/types';
 import type {
   CostControlItem,
   CostControlWorkOrder,
@@ -364,6 +369,102 @@ check('Scenario 7: heterogeneous units remain strictly separated', () => {
   assert.equal(vol.remainingQuantity, 80);
   assert.equal(sqm.approvedQuantity, 40);
   assert.equal(sqm.remainingQuantity, 210);
+});
+
+const mockProject: Project = {
+  id: PID,
+  code: 'TF-TEST',
+  title: 'پروژه آزمون یکپارچگی',
+  type: 'اجرایی',
+  status: 'در حال اجرا',
+  location: 'تهران',
+  contractor: 'مجری آزمون',
+  supervisorName: 'ناظر آزمون',
+  responsibleDepartment: 'دفتر فنی',
+  contractAmount: 100_000_000_000,
+  contractAmendments: [],
+  stages: [],
+  createdAt: NOW,
+  updatedAt: NOW,
+} as unknown as Project;
+
+const mockBudget: ProjectBudget = {
+  id: 'b_test',
+  projectId: PID,
+  approvedCredit: 100_000_000_000,
+  allocatedCredit: 100_000_000_000,
+  fundedCredit: 100_000_000_000,
+} as unknown as ProjectBudget;
+
+// Scenario 8: Auto-synced dossier reconciles cleanly with Dashboard workflow & expense ledger
+check('Scenario 8: reconcileProjectDashboardAndLedger passes cleanly when dossier matches approved stages and expenses', () => {
+  const topic = makeTopic({ id: 't8', title: 'موضوع ۸', initialQuantity: 500, initialTotalCost: 60_000_000_000 });
+  const wo = makeWo({ id: 'w8', quantity: 200, unitCost: 150_000_000, linkedItemIds: ['t8'] });
+  const rep = makeReport({ id: 'r8', workOrderId: 'w8', quantity: 50, unitCost: 150_000_000, status: 'تأیید فنی' });
+  const baseLedger = buildLedger({
+    items: [topic],
+    workOrders: [wo],
+    executionReports: [rep],
+    expenseDocuments: [],
+  });
+  const syncedLedger = syncExecutionReportsToReviewDossier({
+    ledger: baseLedger,
+    workOrder: wo,
+    projectTitle: mockProject.title,
+    items: [topic],
+  });
+  const recon = reconcileProjectDashboardAndLedger({
+    project: mockProject,
+    budget: mockBudget,
+    ledger: syncedLedger,
+  });
+  assert.equal(recon.isFullyReconciled, true);
+  assert.equal(recon.hasAcceptedWorkDiff, false);
+  assert.equal(recon.hasExpenseDocsDiff, false);
+  assert.equal(recon.hasQuantityDiff, false);
+  assert.equal(recon.workflowApprovedWorkRial, 7_500_000_000);
+  assert.equal(recon.ledgerAcceptedWorkRial, 7_500_000_000);
+  assert.equal(recon.topicApprovedWorkRial, 7_500_000_000);
+});
+
+// Scenario 9: Divergent dossier snapshot & canonical expense doc surface exact signed diffs
+check('Scenario 9: reconcileProjectDashboardAndLedger detects exact Rial and per-unit quantity divergence', () => {
+  const topic = makeTopic({ id: 't9', title: 'موضوع ۹', initialQuantity: 500, initialTotalCost: 60_000_000_000 });
+  const wo = makeWo({ id: 'w9', quantity: 200, unitCost: 150_000_000, linkedItemIds: ['t9'] });
+  const rep1 = makeReport({ id: 'r9a', workOrderId: 'w9', quantity: 50, unitCost: 150_000_000, status: 'تأیید فنی' });
+  const baseLedger = buildLedger({
+    items: [topic],
+    workOrders: [wo],
+    executionReports: [rep1],
+  });
+  const syncedLedger = syncExecutionReportsToReviewDossier({
+    ledger: baseLedger,
+    workOrder: wo,
+    projectTitle: mockProject.title,
+    items: [topic],
+  });
+  // Now add a second approved stage + canonical expense doc WITHOUT re-syncing the dossier snapshot
+  const rep2 = makeReport({ id: 'r9b', workOrderId: 'w9', quantity: 20, unitCost: 150_000_000, status: 'تأیید فنی' });
+  const driftedLedger: ProjectCostControlLedger = {
+    ...syncedLedger,
+    executionReports: [rep1, rep2],
+    expenseDocuments: [
+      makeExpense({ id: 'e9', title: 'فاکتور مستقیم دفتر هزینه', amount: 1_000_000_000, itemId: 't9' }),
+    ],
+  };
+  const recon = reconcileProjectDashboardAndLedger({
+    project: mockProject,
+    budget: mockBudget,
+    ledger: driftedLedger,
+  });
+  assert.equal(recon.isFullyReconciled, false);
+  assert.equal(recon.hasAcceptedWorkDiff, true);
+  assert.equal(recon.acceptedWorkDiffRial, -3_000_000_000); // ledger 7.5B - workflow 10.5B
+  assert.equal(recon.hasExpenseDocsDiff, true);
+  assert.equal(recon.expenseDocsDiffRial, -1_000_000_000); // ledger 0 - canonical 1B
+  assert.equal(recon.hasQuantityDiff, true);
+  assert.equal(recon.quantityDiffsByUnit[0].unit, 'عدد');
+  assert.equal(recon.quantityDiffsByUnit[0].diffQuantity, -20);
 });
 
 console.log(`\nALL ${passed}/${passed} TOPIC CHARTS RECONCILIATION CHECKS PASSED!`);

@@ -61,6 +61,7 @@ import {
 import {
   computeIntegratedProjectWorkflowSummary,
   computeTopicActualConsumptionSummary,
+  reconcileProjectDashboardAndLedger,
   SUPERVISOR_PENDING_WARNING,
 } from '../integratedWorkflow';
 import { CostControlDonutChart } from './CostControlDonutChart';
@@ -191,6 +192,18 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
         projectEvents,
       }),
     [project, budget, ledger, projectStatements, projectPayments, projectEvents]
+  );
+
+  const dashboardLedgerRecon = useMemo(
+    () =>
+      reconcileProjectDashboardAndLedger({
+        project,
+        budget,
+        ledger,
+        workflowSummary: integratedWorkflow,
+        reviewLedgerSummary,
+      }),
+    [project, budget, ledger, integratedWorkflow, reviewLedgerSummary]
   );
 
   const uniqueWoCost = summary.totalUniqueWorkOrdersCost ?? summary.totalConsumedCost;
@@ -329,12 +342,7 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
   const hasMissingExpenseDocs =
     integratedWorkflow.totalCumulativeApprovedCostRial > 0 &&
     integratedWorkflow.totalExpenseDocsAmountRial === 0;
-  const effectiveConsumedRial =
-    integratedWorkflow.effectiveConsumedCreditRial ??
-    Math.max(
-      integratedWorkflow.totalCumulativeApprovedCostRial,
-      integratedWorkflow.totalExpenseDocsAmountRial
-    );
+  const effectiveConsumedRial = integratedWorkflow.effectiveConsumedCreditRial ?? 0;
 
   const financialCards = [
     { label: 'اعتبار مصوب', source: 'بودجه مصوب پروژه', value: financial.approvedCredit },
@@ -451,7 +459,7 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
                 ? integratedWorkflow.quantityByUnit
                     .map(
                       (u) =>
-                        `مصرف: ${formatNumberFaSigned(u.approvedQuantity, 2)} · مانده: ${formatNumberFaSigned(u.remainingQuantity, 2)} ${u.unit}`
+                        `تأییدشده: ${formatNumberFaSigned(u.approvedQuantity, 2)} · مانده دستورکار: ${formatNumberFaSigned(u.remainingQuantity, 2)} ${u.unit}`
                     )
                     .join(' | ')
                 : 'بدون مقدار'}
@@ -539,6 +547,45 @@ export const ProjectOverviewDashboard: React.FC<ProjectOverviewDashboardProps> =
               مشاهده دفتر کل
             </button>
           </div>
+          {dashboardLedgerRecon.isFullyReconciled ? (
+            <div className="text-[10.5px] font-medium text-[#1E4D38]">
+              هم‌تراز با مراحل تأییدشده و دفتر اسناد هزینه مؤثر پروژه (بدون اختلاف مقداری یا ریالی).
+            </div>
+          ) : (
+            <div className="rounded-lg border border-[#E6D3A7] bg-[#FDF8EC] px-2.5 py-2 text-[10.5px] text-[#7A520D] space-y-1">
+              <div className="font-semibold">
+                مغایرت تطبیق بین دفتر کل (پرونده‌های نهایی‌شده) و مراحل تأییدشده / اسناد هزینه مؤثر:
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {dashboardLedgerRecon.hasAcceptedWorkDiff && (
+                  <span>
+                    کارکرد قابل‌قبول: دفتر کل{' '}
+                    <strong>{formatRialFaSigned(dashboardLedgerRecon.ledgerAcceptedWorkRial)}</strong>{' '}
+                    vs مراحل تأییدشده{' '}
+                    <strong>{formatRialFaSigned(dashboardLedgerRecon.workflowApprovedWorkRial)}</strong>{' '}
+                    (اختلاف: <strong>{formatRialFaSigned(dashboardLedgerRecon.acceptedWorkDiffRial)}</strong>)
+                  </span>
+                )}
+                {dashboardLedgerRecon.hasExpenseDocsDiff && (
+                  <span>
+                    اسناد هزینه: دفتر کل{' '}
+                    <strong>{formatRialFaSigned(dashboardLedgerRecon.ledgerExpenseDocsRial)}</strong>{' '}
+                    vs دفتر مؤثر اسناد{' '}
+                    <strong>{formatRialFaSigned(dashboardLedgerRecon.canonicalExpenseDocsRial)}</strong>{' '}
+                    (اختلاف: <strong>{formatRialFaSigned(dashboardLedgerRecon.expenseDocsDiffRial)}</strong>)
+                  </span>
+                )}
+                {dashboardLedgerRecon.quantityDiffsByUnit.map((qd) => (
+                  <span key={qd.unit}>
+                    مقدار ({qd.unit}): دفتر کل{' '}
+                    <strong>{formatNumberFaSigned(qd.ledgerAcceptedQuantity, 2)}</strong> vs مراحل تأییدشده{' '}
+                    <strong>{formatNumberFaSigned(qd.workflowApprovedQuantity, 2)}</strong>{' '}
+                    (اختلاف: <strong>{formatNumberFaSigned(qd.diffQuantity, 2)} {qd.unit}</strong>)
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           {reviewLedgerSummary.totalAcceptedWorkAmount > 0 &&
             reviewLedgerSummary.totalExpenseDocsAmount === 0 && (
               <div className="text-[10.5px] text-[#7A520D]">

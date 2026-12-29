@@ -52,6 +52,7 @@ import {
   getEffectiveUnit,
   getTrackingModeLabel,
 } from '../calculations';
+import { computeTopicActualConsumptionSummary } from '../integratedWorkflow';
 import { exportCostControlReport, ProjectControlExportContext } from '../exports';
 import {
   COST_CONTROL_FALLBACK_KEY,
@@ -263,6 +264,11 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
   const summary = useMemo(
     () => computeProjectCostControlSummary(project.id, ledger.items, ledger.workOrders),
     [project.id, ledger.items, ledger.workOrders]
+  );
+
+  const topicActual = useMemo(
+    () => computeTopicActualConsumptionSummary(project.id, ledger),
+    [project.id, ledger]
   );
 
   const selectedMetric = useMemo(
@@ -2082,27 +2088,38 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
         <div className="space-y-5">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <CostControlDonutChart
-              title="وضعیت مصرف و مانده اعتبار کل پروژه (ریال)"
-              subtitle="مبنا: تفاضل اعتبار اولیه و هزینه واقعی ثبت‌شده در دستورکارها"
+              title="وضعیت مصرف واقعی و مانده اعتبار کل موضوعات (ریال)"
+              subtitle="مبنا: کارکرد تأییدشده یکتا + هزینه‌های مستقل (تعهد دستورکار جداگانه نمایش داده می‌شود)"
               unit="rial"
-              initialTotal={summary.totalInitialCost}
-              consumed={summary.totalConsumedCost}
-              remaining={summary.totalRemainingCost}
-              consumedPercent={summary.costConsumedPercent}
-              remainingPercent={summary.costRemainingPercent}
+              consumedLabel={
+                topicActual.totalExpenseDocsAmountRial > 0
+                  ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                  : 'کارکرد تأییدشده (مصرف واقعی)'
+              }
+              remainingLabel="مانده اعتبار موضوعات"
+              centerLabel="درصد مصرف واقعی"
+              warningBadgeText={
+                topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+              }
+              initialTotal={topicActual.totalInitialCost}
+              consumed={topicActual.totalEffectiveConsumedAmountRial}
+              remaining={topicActual.totalRemainingAfterEffectiveRial}
+              consumedPercent={topicActual.costConsumedPercent}
+              remainingPercent={topicActual.costRemainingPercent}
+              formulaNote={`اعتبار اولیه: ${formatRialFaSigned(topicActual.totalInitialCost)} | تعهد دستورکارها: ${formatRialFaSigned(topicActual.totalCommittedCost)} | کارکرد تأییدشده: ${formatRialFaSigned(topicActual.totalApprovedAmount)} | اسناد هزینه: ${formatRialFaSigned(topicActual.totalExpenseDocsAmountRial)}`}
             />
-            {summary.hasHeterogeneousUnits ? (
+            {topicActual.hasHeterogeneousUnits ? (
               <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-3">
                 <div>
                   <h4 className="text-xs font-bold text-[#1D3250]">
                     جمع‌بندی مقداری به تفکیک واحد اندازه‌گیری
                   </h4>
                   <p className="mt-0.5 text-[11px] text-[#5B6573]">
-                    چون واحدهای اندازه‌گیری موضوعات متفاوت هستند، از جمع‌زدن نادرست آن‌ها در یک نمودار جلوگیری شده است.
+                    چون واحدهای اندازه‌گیری موضوعات متفاوت هستند، از جمع‌زدن نادرست آن‌ها جلوگیری شده است. مبنای مصرف فقط کارکرد تأییدشده یکتا است.
                   </p>
                 </div>
                 <div className="space-y-2.5">
-                  {summary.unitSummaries.map((u) => {
+                  {topicActual.unitSummaries.map((u) => {
                     const pct = Math.max(0, Math.min(100, u.consumedPercent ?? 0));
                     return (
                       <div key={u.unit} className="rounded-lg border border-[#E2DDD2] bg-white p-2.5 space-y-1.5">
@@ -2122,9 +2139,10 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <div className="flex justify-between text-[10.5px] text-[#5B6573] tabular-nums">
-                          <span>مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)}</span>
-                          <span>مانده: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
+                        <div className="grid grid-cols-2 gap-1 text-[10.5px] text-[#5B6573] tabular-nums">
+                          <span>تأییدشده: {formatNumberFaSigned(u.approvedQuantity, 2)}</span>
+                          <span>تعهد دستورکارها: {formatNumberFaSigned(u.committedQuantity, 2)}</span>
+                          <span>مانده موضوع: {formatNumberFaSigned(u.remainingQuantity, 2)}</span>
                           <span>اولیه: {formatNumberFaSigned(u.initialQuantity, 2)}</span>
                         </div>
                       </div>
@@ -2134,14 +2152,21 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               </div>
             ) : (
               <CostControlDonutChart
-                title="وضعیت مصرف تعدادی کل پروژه"
-                subtitle="مجموع تعداد مصرف‌شده در مقایسه با مجموع تعداد اولیه موضوعات فعال"
+                title="وضعیت کارکرد تأییدشده تعدادی موضوعات"
+                subtitle={
+                  topicActual.unitSummaries[0]
+                    ? `واحد: ${topicActual.unitSummaries[0].unit} · تعهد دستورکارها: ${formatNumberFaSigned(topicActual.unitSummaries[0].committedQuantity, 2)} ${topicActual.unitSummaries[0].unit}`
+                    : 'مجموع کارکرد تأییدشده یکتا در مقایسه با مقدار اولیه موضوعات فعال'
+                }
                 unit="qty"
-                initialTotal={summary.totalInitialQuantity}
-                consumed={summary.totalConsumedQuantity}
-                remaining={summary.totalRemainingQuantity}
-                consumedPercent={summary.qtyConsumedPercent}
-                remainingPercent={summary.qtyRemainingPercent}
+                consumedLabel="کارکرد تأییدشده (مصرف واقعی)"
+                remainingLabel="مانده پس از کارکرد تأییدشده"
+                centerLabel="درصد کارکرد تأییدشده"
+                initialTotal={topicActual.unitSummaries[0]?.initialQuantity ?? 0}
+                consumed={topicActual.unitSummaries[0]?.approvedQuantity ?? 0}
+                remaining={topicActual.unitSummaries[0]?.remainingQuantity ?? 0}
+                consumedPercent={topicActual.unitSummaries[0]?.consumedPercent ?? null}
+                remainingPercent={topicActual.unitSummaries[0]?.remainingPercent ?? null}
               />
             )}
           </div>
@@ -2234,29 +2259,40 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <CostControlDonutChart
-              title="نمودار کلی مصرف و مانده اعتبار پروژه (ریال)"
+              title="نمودار کلی مصرف واقعی و مانده اعتبار موضوعات (ریال)"
               unit="rial"
-              initialTotal={summary.totalInitialCost}
-              consumed={summary.totalConsumedCost}
-              remaining={summary.totalRemainingCost}
-              consumedPercent={summary.costConsumedPercent}
-              remainingPercent={summary.costRemainingPercent}
+              consumedLabel={
+                topicActual.totalExpenseDocsAmountRial > 0
+                  ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                  : 'کارکرد تأییدشده (مصرف واقعی)'
+              }
+              remainingLabel="مانده اعتبار موضوعات"
+              centerLabel="درصد مصرف واقعی"
+              warningBadgeText={
+                topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+              }
+              initialTotal={topicActual.totalInitialCost}
+              consumed={topicActual.totalEffectiveConsumedAmountRial}
+              remaining={topicActual.totalRemainingAfterEffectiveRial}
+              consumedPercent={topicActual.costConsumedPercent}
+              remainingPercent={topicActual.costRemainingPercent}
             />
-            {summary.hasHeterogeneousUnits ? (
+            {topicActual.hasHeterogeneousUnits ? (
               <div className="rounded-xl border border-[#D7D2C6] bg-[#FAF8F3] p-4 space-y-2.5">
                 <h4 className="text-xs font-bold text-[#1D3250]">
-                  خلاصه مقداری به تفکیک واحد اندازه‌گیری
+                  خلاصه مقداری به تفکیک واحد اندازه‌گیری (کارکرد تأییدشده)
                 </h4>
                 <div className="space-y-2">
-                  {summary.unitSummaries.map((u) => (
+                  {topicActual.unitSummaries.map((u) => (
                     <div
                       key={u.unit}
                       className="flex items-center justify-between rounded-lg border border-[#E2DDD2] bg-white px-3 py-2 text-xs tabular-nums"
                     >
                       <span className="font-semibold text-[#1D3250]">{u.unit}</span>
                       <span className="text-[#5B6573]">
-                        مصرف: {formatNumberFaSigned(u.consumedQuantity, 2)} از{' '}
+                        تأییدشده: {formatNumberFaSigned(u.approvedQuantity, 2)} از{' '}
                         {formatNumberFaSigned(u.initialQuantity, 2)} ({formatPercentFa(u.consumedPercent)})
+                        {' · '}تعهد: {formatNumberFaSigned(u.committedQuantity, 2)}
                       </span>
                     </div>
                   ))}
@@ -2264,13 +2300,16 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
               </div>
             ) : (
               <CostControlDonutChart
-                title="نمودار کلی مصرف و مانده تعدادی پروژه"
+                title="نمودار کلی کارکرد تأییدشده و مانده تعدادی موضوعات"
                 unit="qty"
-                initialTotal={summary.totalInitialQuantity}
-                consumed={summary.totalConsumedQuantity}
-                remaining={summary.totalRemainingQuantity}
-                consumedPercent={summary.qtyConsumedPercent}
-                remainingPercent={summary.qtyRemainingPercent}
+                consumedLabel="کارکرد تأییدشده (مصرف واقعی)"
+                remainingLabel="مانده پس از کارکرد تأییدشده"
+                centerLabel="درصد کارکرد تأییدشده"
+                initialTotal={topicActual.unitSummaries[0]?.initialQuantity ?? 0}
+                consumed={topicActual.unitSummaries[0]?.approvedQuantity ?? 0}
+                remaining={topicActual.unitSummaries[0]?.remainingQuantity ?? 0}
+                consumedPercent={topicActual.unitSummaries[0]?.consumedPercent ?? null}
+                remainingPercent={topicActual.unitSummaries[0]?.remainingPercent ?? null}
               />
             )}
           </div>
@@ -2314,28 +2353,41 @@ export const ProjectCostControlModule: React.FC<ProjectCostControlModuleProps> =
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                <CostControlDonutChart
-                  title={`مصرف مالی — ${reportMetric.item.title}`}
-                  unit="rial"
-                  size="sm"
-                  initialTotal={reportMetric.initialTotalCost}
-                  consumed={reportMetric.consumedTotalCost}
-                  remaining={reportMetric.remainingTotalCost}
-                  consumedPercent={reportMetric.costConsumedPercent}
-                  remainingPercent={reportMetric.costRemainingPercent}
-                />
-                <CostControlDonutChart
-                  title={`مصرف تعدادی — ${reportMetric.item.title}`}
-                  unit="qty"
-                  size="sm"
-                  initialTotal={reportMetric.initialQuantity}
-                  consumed={reportMetric.consumedQuantity}
-                  remaining={reportMetric.remainingQuantity}
-                  consumedPercent={reportMetric.qtyConsumedPercent}
-                  remainingPercent={reportMetric.qtyRemainingPercent}
-                />
-              </div>
+              {(() => {
+                const rt = topicActual.byTopicId[reportMetric.item.id];
+                const hasExp = (rt?.expenseDocsAmountRial ?? 0) > 0;
+                return (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    <CostControlDonutChart
+                      title={`مصرف واقعی مالی — ${reportMetric.item.title}`}
+                      unit="rial"
+                      size="sm"
+                      consumedLabel={hasExp ? 'مصرف مؤثر (بدون دوباره‌شماری)' : 'کارکرد تأییدشده (مصرف واقعی)'}
+                      remainingLabel="مانده اعتبار موضوع"
+                      centerLabel="درصد مصرف واقعی"
+                      warningBadgeText={rt?.needsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined}
+                      initialTotal={rt?.initialTotalCost ?? reportMetric.initialTotalCost}
+                      consumed={rt?.effectiveConsumedAmountRial ?? 0}
+                      remaining={rt?.remainingAmountAfterEffectiveRial ?? reportMetric.initialTotalCost}
+                      consumedPercent={rt?.costConsumedPercent ?? null}
+                      remainingPercent={rt?.costRemainingPercent ?? null}
+                    />
+                    <CostControlDonutChart
+                      title={`کارکرد تأییدشده تعدادی — ${reportMetric.item.title}`}
+                      unit="qty"
+                      size="sm"
+                      consumedLabel="کارکرد تأییدشده"
+                      remainingLabel="مانده موضوع"
+                      centerLabel="درصد کارکرد تأییدشده"
+                      initialTotal={rt?.initialQuantity ?? reportMetric.initialQuantity}
+                      consumed={rt?.approvedQuantity ?? 0}
+                      remaining={rt?.remainingQuantity ?? reportMetric.initialQuantity}
+                      consumedPercent={rt?.qtyConsumedPercent ?? null}
+                      remainingPercent={rt?.qtyRemainingPercent ?? null}
+                    />
+                  </div>
+                );
+              })()}
 
               {reportMetric.warnings.length > 0 && (
                 <div className="rounded-lg border border-[#DFB8B8] bg-[#FBF1F1] p-3 text-xs text-[#8A2E2E] space-y-1">

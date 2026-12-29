@@ -62,6 +62,7 @@ import {
   ProjectRelation,
 } from '../types';
 import { computeProjectExpenseTotals } from '../expenseLedger';
+import { computeTopicActualConsumptionSummary } from '../integratedWorkflow';
 import { computeTechnicalOfficeProjectMetrics } from '../projectStatementsEngine';
 import { CostControlDonutChart } from './CostControlDonutChart';
 import { ProjectStatementsWorkspace } from './ProjectStatementsWorkspace';
@@ -189,6 +190,11 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
   const summary = useMemo(
     () => computeProjectCostControlSummary(project.id, ledger.items, ledger.workOrders),
     [project.id, ledger.items, ledger.workOrders]
+  );
+
+  const topicActual = useMemo(
+    () => computeTopicActualConsumptionSummary(project.id, ledger),
+    [project.id, ledger]
   );
 
   // Single authoritative financial ledger — NEVER re-sum or duplicate financial totals
@@ -1203,20 +1209,32 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#ECE7DD]">
-                      {summary.itemMetrics.map((m, idx) => (
-                        <tr key={m.item.id}>
-                          <td className="px-3 py-2 tabular-nums">{toPersianDigits(idx + 1)}</td>
-                          <td className="px-3 py-2 font-medium text-[#1F2933]">{m.item.title}</td>
-                          <td className="px-3 py-2">{getTrackingModeLabel(m.trackingMode)} · {m.unitLabel}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatPercentFa(m.executionProgress, 0)}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(m.initialTotalCost)}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(m.consumedTotalCost)}</td>
-                          <td className={`px-3 py-2 tabular-nums font-semibold ${m.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
-                            {formatRialFaSigned(m.remainingTotalCost)}
-                          </td>
-                          <td className="px-3 py-2">{m.statusLabel}</td>
-                        </tr>
-                      ))}
+                      {summary.itemMetrics.map((m, idx) => {
+                        const ta = topicActual.byTopicId[m.item.id];
+                        const actualVal = ta ? ta.effectiveConsumedAmountRial : 0;
+                        const actualRem = ta ? ta.remainingAmountAfterEffectiveRial : m.initialTotalCost;
+                        return (
+                          <tr key={m.item.id}>
+                            <td className="px-3 py-2 tabular-nums">{toPersianDigits(idx + 1)}</td>
+                            <td className="px-3 py-2 font-medium text-[#1F2933]">{m.item.title}</td>
+                            <td className="px-3 py-2">{getTrackingModeLabel(m.trackingMode)} · {m.unitLabel}</td>
+                            <td className="px-3 py-2 tabular-nums">{formatPercentFa(m.executionProgress, 0)}</td>
+                            <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(m.initialTotalCost)}</td>
+                            <td className="px-3 py-2 tabular-nums">
+                              {formatRialFaSigned(actualVal)}
+                              {ta?.needsOverlapReview && (
+                                <span className="mr-1 rounded border border-[#E6D3A7] bg-[#FDF8EC] px-1 py-0.5 text-[9.5px] font-semibold text-[#7A520D]">
+                                  نیازمند بررسی هم‌پوشانی
+                                </span>
+                              )}
+                            </td>
+                            <td className={`px-3 py-2 tabular-nums font-semibold ${actualRem < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>
+                              {formatRialFaSigned(actualRem)}
+                            </td>
+                            <td className="px-3 py-2">{m.statusLabel}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1505,14 +1523,24 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 ))}
               </div>
               <CostControlDonutChart
-                title="مصرف و مانده اعتبار موضوعات (ریال)"
+                title="مصرف واقعی و مانده اعتبار موضوعات (ریال)"
                 unit="rial"
                 size="sm"
-                initialTotal={summary.totalInitialCost}
-                consumed={summary.totalConsumedCost}
-                remaining={summary.totalRemainingCost}
-                consumedPercent={summary.costConsumedPercent}
-                remainingPercent={summary.costRemainingPercent}
+                consumedLabel={
+                  topicActual.totalExpenseDocsAmountRial > 0
+                    ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                    : 'کارکرد تأییدشده (مصرف واقعی)'
+                }
+                remainingLabel="مانده اعتبار موضوعات"
+                centerLabel="درصد مصرف واقعی"
+                warningBadgeText={
+                  topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+                }
+                initialTotal={topicActual.totalInitialCost}
+                consumed={topicActual.totalEffectiveConsumedAmountRial}
+                remaining={topicActual.totalRemainingAfterEffectiveRial}
+                consumedPercent={topicActual.costConsumedPercent}
+                remainingPercent={topicActual.costRemainingPercent}
               />
             </div>
             {insights.length > 0 && (
@@ -1545,18 +1573,23 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 <tbody className="divide-y divide-[#ECE7DD]">
                   {summary.activeMetrics.length === 0 ? (
                     <tr><td colSpan={8} className="px-3 py-6 text-center text-[#64707D]">هنوز موضوعی ثبت نشده است.</td></tr>
-                  ) : summary.activeMetrics.map((m) => (
-                    <tr key={m.item.id}>
-                      <td className="px-3 py-2 font-medium">{m.item.title}</td>
-                      <td className="px-3 py-2">{getTrackingModeLabel(m.trackingMode)}</td>
-                      <td className="px-3 py-2">{m.unitLabel}</td>
-                      <td className="px-3 py-2 tabular-nums">{formatPercentFa(m.executionProgress, 0)}</td>
-                      <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(m.initialTotalCost)}</td>
-                      <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(m.consumedTotalCost)}</td>
-                      <td className={`px-3 py-2 tabular-nums font-semibold ${m.remainingTotalCost < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>{formatRialFaSigned(m.remainingTotalCost)}</td>
-                      <td className="px-3 py-2">{m.statusLabel}</td>
-                    </tr>
-                  ))}
+                  ) : summary.activeMetrics.map((m) => {
+                    const ta = topicActual.byTopicId[m.item.id];
+                    const actualVal = ta ? ta.effectiveConsumedAmountRial : 0;
+                    const actualRem = ta ? ta.remainingAmountAfterEffectiveRial : m.initialTotalCost;
+                    return (
+                      <tr key={m.item.id}>
+                        <td className="px-3 py-2 font-medium">{m.item.title}</td>
+                        <td className="px-3 py-2">{getTrackingModeLabel(m.trackingMode)}</td>
+                        <td className="px-3 py-2">{m.unitLabel}</td>
+                        <td className="px-3 py-2 tabular-nums">{formatPercentFa(m.executionProgress, 0)}</td>
+                        <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(m.initialTotalCost)}</td>
+                        <td className="px-3 py-2 tabular-nums">{formatRialFaSigned(actualVal)}</td>
+                        <td className={`px-3 py-2 tabular-nums font-semibold ${actualRem < 0 ? 'text-[#9E3B3B]' : 'text-[#1E4D38]'}`}>{formatRialFaSigned(actualRem)}</td>
+                        <td className="px-3 py-2">{m.statusLabel}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1700,24 +1733,34 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                   </div>
                 </div>
                 <div className="rounded-lg border border-[#E8E5DE] bg-[#FAF8F3] p-3">
-                  <div className="text-[11px] text-[#64707D]">درصد مصرف مالی موضوعات</div>
-                  <div className="mt-1 text-sm font-bold">{formatPercentFa(summary.costConsumedPercent)}</div>
+                  <div className="text-[11px] text-[#64707D]">درصد مصرف واقعی مالی موضوعات</div>
+                  <div className="mt-1 text-sm font-bold">{formatPercentFa(topicActual.costConsumedPercent)}</div>
                 </div>
               </div>
-              {summary.activeMetrics.length === 0 ? (
+              {topicActual.topics.length === 0 ? (
                 <div className="flex items-center justify-center rounded-xl border border-dashed border-[#D7D2C6] bg-[#FAF8F3] p-4 text-center text-xs text-[#64707D]">
                   داده‌ای برای رسم نمودار مصرف و مانده اعتبار ثبت نشده است.
                 </div>
               ) : (
                 <CostControlDonutChart
-                  title="نمودار مصرف و مانده اعتبار موضوعات (ریال)"
+                  title="نمودار مصرف واقعی و مانده اعتبار موضوعات (ریال)"
                   unit="rial"
                   size="sm"
-                  initialTotal={summary.totalInitialCost}
-                  consumed={summary.totalConsumedCost}
-                  remaining={summary.totalRemainingCost}
-                  consumedPercent={summary.costConsumedPercent}
-                  remainingPercent={summary.costRemainingPercent}
+                  consumedLabel={
+                    topicActual.totalExpenseDocsAmountRial > 0
+                      ? 'مصرف مؤثر (بدون دوباره‌شماری)'
+                      : 'کارکرد تأییدشده (مصرف واقعی)'
+                  }
+                  remainingLabel="مانده اعتبار موضوعات"
+                  centerLabel="درصد مصرف واقعی"
+                  warningBadgeText={
+                    topicActual.anyNeedsOverlapReview ? 'نیازمند بررسی هم‌پوشانی' : undefined
+                  }
+                  initialTotal={topicActual.totalInitialCost}
+                  consumed={topicActual.totalEffectiveConsumedAmountRial}
+                  remaining={topicActual.totalRemainingAfterEffectiveRial}
+                  consumedPercent={topicActual.costConsumedPercent}
+                  remainingPercent={topicActual.costRemainingPercent}
                 />
               )}
             </div>
@@ -1826,9 +1869,12 @@ export const ProjectReportsCenter: React.FC<ProjectReportsCenterProps> = ({
                 </table>
               </div>
               <CostControlDonutChart
-                title="مصرف دستورکار در برابر اعتبار برآوردی موضوعات"
+                title="تعهد دستورکارها در برابر اعتبار برآوردی موضوعات"
                 unit="rial"
                 size="sm"
+                consumedLabel="تعهد دستورکارها"
+                remainingLabel="مانده برآورد پس از تعهد"
+                centerLabel="درصد تعهد به برآورد"
                 initialTotal={summary.totalInitialCost}
                 consumed={summary.totalConsumedCost}
                 remaining={summary.totalRemainingCost}

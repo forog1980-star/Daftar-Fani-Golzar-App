@@ -13,6 +13,7 @@ import {
   compareUnitRatesExact,
   computeProjectCostControlSummary,
   computeProjectExecutionSummary,
+  computeProjectReviewLedgerRows,
   computeReviewDossierExpenseDocsTotal,
   computeWorkOrderAllocationForTopic,
   getEffectiveWorkOrderItemIds,
@@ -283,7 +284,15 @@ export function computeIntegratedProjectWorkflowSummary(params: {
   );
 
   const initialBudgetRial = safeNum(finLedger.approvedCredit);
-  const projectWos = (ledger.workOrders ?? []).filter((w) => w && w.projectId === project.id);
+  const seenProjectWoIds = new Set<string>();
+  const projectWos = (ledger.workOrders ?? []).filter((w) => {
+    if (!w || w.projectId !== project.id) return false;
+    if (w.id) {
+      if (seenProjectWoIds.has(w.id)) return false;
+      seenProjectWoIds.add(w.id);
+    }
+    return true;
+  });
   const projectItems = (ledger.items ?? []).filter((i) => i && i.projectId === project.id);
   const projectReports = (ledger.executionReports ?? []).filter(
     (r) => r && r.projectId === project.id
@@ -1466,3 +1475,118 @@ export function computeTopicActualConsumptionSummary(
     ambiguousTopicsCount,
   };
 }
+
+export interface DashboardLedgerQuantityDiff {
+  unit: string;
+  workflowApprovedQuantity: number;
+  ledgerAcceptedQuantity: number;
+  diffQuantity: number; // ledger - workflow
+}
+
+export interface ProjectDashboardLedgerReconciliation {
+  projectId: string;
+  isFullyReconciled: boolean;
+  workflowApprovedWorkRial: number;
+  ledgerAcceptedWorkRial: number;
+  acceptedWorkDiffRial: number; // ledger - workflow
+  canonicalExpenseDocsRial: number;
+  ledgerExpenseDocsRial: number;
+  expenseDocsDiffRial: number; // ledger - canonical
+  effectiveConsumedCreditRial: number;
+  topicApprovedWorkRial: number;
+  quantityDiffsByUnit: DashboardLedgerQuantityDiff[];
+  hasQuantityDiff: boolean;
+  hasAcceptedWorkDiff: boolean;
+  hasExpenseDocsDiff: boolean;
+}
+
+/**
+ * Explicitly reconciles Dashboard overview metrics (unique approved execution reports
+ * + canonical deduplicated expense ledger) with the General Ledger (`reviewDossiers`
+ * finalized snapshots). Never silently masks or fabricates numbers when snapshots lag
+ * behind execution stages or canonical expense documents.
+ */
+export function reconcileProjectDashboardAndLedger(params: {
+  project: Project;
+  budget?: ProjectBudget;
+  ledger: ProjectCostControlLedger;
+  workflowSummary?: ComputedIntegratedProjectWorkflowSummary;
+  reviewLedgerSummary?: ReturnType<typeof computeProjectReviewLedgerRows>;
+}): ProjectDashboardLedgerReconciliation {
+  const { project, budget, ledger } = params;
+  const workflow =
+    params.workflowSummary ??
+    computeIntegratedProjectWorkflowSummary({
+      project,
+      budget,
+      ledger,
+    });
+  const reviewLedger =
+    params.reviewLedgerSummary ??
+    computeProjectReviewLedgerRows(
+      project.id,
+      ledger.reviewDossiers ?? [],
+      { preset: 'all' },
+      { items: ledger.items, workOrders: ledger.workOrders }
+    );
+  const topicActual = computeTopicActualConsumptionSummary(project.id, ledger);
+
+  const workflowApprovedWorkRial = safeNum(workflow.totalCumulativeApprovedCostRial);
+  const ledgerAcceptedWorkRial = safeNum(reviewLedger.totalAcceptedWorkAmount);
+  const acceptedWorkDiffRial = ledgerAcceptedWorkRial - workflowApprovedWorkRial;
+
+  const canonicalExpenseDocsRial = safeNum(workflow.totalExpenseDocsAmountRial);
+  const ledgerExpenseDocsRial = safeNum(reviewLedger.totalExpenseDocsAmount);
+  const expenseDocsDiffRial = ledgerExpenseDocsRial - canonicalExpenseDocsRial;
+
+  const units = new Set<string>();
+  const wfQtyMap = new Map<string, number>();
+  for (const u of workflow.quantityByUnit ?? []) {
+    const key = String(u.unit || 'عدد').trim() || 'عدد';
+    units.add(key);
+    wfQtyMap.set(key, (wfQtyMap.get(key) ?? 0) + safeNum(u.approvedQuantity));
+  }
+  const ledgerQtyMap = new Map<string, number>();
+  for (const u of reviewLedger.quantityByUnit ?? []) {
+    const key = String(u.unit || 'عدد').trim() || 'عدد';
+    units.add(key);
+    ledgerQtyMap.set(key, (ledgerQtyMap.get(key) ?? 0) + safeNum(u.acceptedQuantity));
+  }
+
+  const quantityDiffsByUnit: DashboardLedgerQuantityDiff[] = [];
+  for (const unit of units) {
+    const workflowApprovedQuantity = wfQtyMap.get(unit) ?? 0;
+    const ledgerAcceptedQuantity = ledgerQtyMap.get(unit) ?? 0;
+    const diffQuantity = ledgerAcceptedQuantity - workflowApprovedQuantity;
+    if (Math.abs(diffQuantity) > 1e-6) {
+      quantityDiffsByUnit.push({
+        unit,
+        workflowApprovedQuantity,
+        ledgerAcceptedQuantity,
+        diffQuantity,
+      });
+    }
+  }
+
+  const hasAcceptedWorkDiff = Math.abs(acceptedWorkDiffRial) > 0.5;
+  const hasExpenseDocsDiff = Math.abs(expenseDocsDiffRial) > 0.5;
+  const hasQuantityDiff = quantityDiffsByUnit.length > 0;
+
+  return {
+    projectId: project.id,
+    isFullyReconciled: !hasAcceptedWorkDiff && !hasExpenseDocsDiff && !hasQuantityDiff,
+    workflowApprovedWorkRial,
+    ledgerAcceptedWorkRial,
+    acceptedWorkDiffRial,
+    canonicalExpenseDocsRial,
+    ledgerExpenseDocsRial,
+    expenseDocsDiffRial,
+    effectiveConsumedCreditRial: safeNum(workflow.effectiveConsumedCreditRial),
+    topicApprovedWorkRial: safeNum(topicActual.totalApprovedAmount),
+    quantityDiffsByUnit,
+    hasQuantityDiff,
+    hasAcceptedWorkDiff,
+    hasExpenseDocsDiff,
+  };
+}
+

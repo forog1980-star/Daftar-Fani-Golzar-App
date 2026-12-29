@@ -730,7 +730,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
 
       {/* Edit Modal */}
       {editingReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
           <form
             onSubmit={handleEditSubmit}
             className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-3"
@@ -871,7 +871,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
 
       {/* Decision Modal */}
       {decisionTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
           <form
             onSubmit={handleDecisionSubmit}
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3"
@@ -917,7 +917,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
 
       {/* History Modal */}
       {historyReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
           <div className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-[#1D3250]">

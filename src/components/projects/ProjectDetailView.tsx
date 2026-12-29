@@ -2004,7 +2004,25 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               >
                 {project.status}
               </span>
-              <span className="text-[#64707D]">{project.type}</span>
+              <span
+                className={`rounded-md border px-2.5 py-0.5 font-semibold ${
+                  project.type === 'فرهنگی'
+                    ? 'border-[#C9B3E6] bg-[#F4EEFD] text-[#6B21A8]'
+                    : project.type === 'عمرانی'
+                      ? 'border-[#F0C896] bg-[#FDF5EA] text-[#9A4E10]'
+                      : project.type === 'بهسازی'
+                        ? 'border-[#A9D6D2] bg-[#EDF9F8] text-[#115E59]'
+                        : project.type === 'مرمت'
+                          ? 'border-[#DFB9A8] bg-[#FBF2EE] text-[#8B3A22]'
+                          : project.type === 'تأسیساتی'
+                            ? 'border-[#B6CBEB] bg-[#EEF5FD] text-[#1E40AF]'
+                            : project.type === 'تجهیزاتی'
+                              ? 'border-[#B7D7C3] bg-[#EFFAF3] text-[#166534]'
+                              : 'border-[#D5CFC2] bg-[#F5F2EC] text-[#475569]'
+                }`}
+              >
+                {project.type}
+              </span>
             </div>
 
             <h2 className="text-xl font-bold text-[#1D3250] leading-8">{project.title}</h2>

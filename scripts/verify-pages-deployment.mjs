@@ -52,7 +52,7 @@ function validateManifestFiles(manifest) {
       typeof relativePath !== 'string' ||
       !relativePath ||
       relativePath.startsWith('/') ||
-      relativePath.includes('\\\\') ||
+      relativePath.includes('\\') ||
       relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
     ) {
       throw new Error(`Native OTA manifest contains an unsafe asset path: ${String(relativePath)}.`);

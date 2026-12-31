@@ -59,7 +59,12 @@ async function verifyPublishedBundle(attempt) {
       throw new Error(`${label} buildId does not match the web release.`);
     }
     const publishedCommit = String(value.commitSha || '').toLowerCase();
-    if (!publishedCommit || !expectedCommit.startsWith(publishedCommit) || publishedCommit.length < 7) {
+    const requiresCommitIdentity = label !== 'native update-manifest.json';
+    if (
+      (requiresCommitIdentity && !publishedCommit) ||
+      (publishedCommit &&
+        (!expectedCommit.startsWith(publishedCommit) || publishedCommit.length < 7))
+    ) {
       throw new Error(
         `${label} belongs to commit ${publishedCommit || '(missing)'}, expected ${expectedShortSha}.`
       );

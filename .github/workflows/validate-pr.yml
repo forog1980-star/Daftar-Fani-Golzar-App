@@ -16,6 +16,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Syntax-check live Pages deployment verifier
+        run: node --check scripts/verify-pages-deployment.mjs
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2

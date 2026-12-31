@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowRight,
   ChevronLeft,
   ClipboardCheck,
@@ -8,7 +9,6 @@ import {
   Edit3,
   FilePlus2,
   FileSpreadsheet,
-  Receipt,
   Search,
   ShieldAlert,
 } from 'lucide-react';
@@ -35,7 +35,7 @@ import { DossierFinancialSummary } from './dossierCalculations';
 import { DossierModalWindow } from './DossierModalWindow';
 import { WorkOrderWorkspace } from './WorkOrderWorkspace';
 
-export type FinanceSubView = 'overview' | 'expenses' | 'statements';
+export type FinanceSubView = 'overview' | 'archive-expenses' | 'statements';
 
 export interface FinancialDossierHomeProps {
   project: Project;
@@ -56,7 +56,7 @@ export interface FinancialDossierHomeProps {
   searchQuery?: string;
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
   onUploadExpenseAttachment: (file: File) => Promise<AttachmentRecord>;
-  onPreviewAttachment: (att: AttachmentRecord) => void;
+  onPreviewAttachment: (att: AttachmentRecord, siblings?: AttachmentRecord[]) => void;
   onOpenDocumentsTab: (filter?: { workOrderId?: string; reportId?: string }) => void;
   onOpenLegacyTopics?: () => void;
 }
@@ -82,6 +82,7 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
   onOpenDocumentsTab,
 }) => {
   const [focusReportId, setFocusReportId] = useState<string | null>(null);
+  const [highlightLegacyDocId, setHighlightLegacyDocId] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
 
@@ -99,6 +100,16 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
   const projectPayments = useMemo(
     () => (store.payments ?? []).filter((p) => p.projectId === project.id),
     [store.payments, project.id]
+  );
+
+  const projectActions = useMemo(
+    () => (store.actions ?? []).filter((a) => a.projectId === project.id),
+    [store.actions, project.id]
+  );
+
+  const projectFormSubmissions = useMemo(
+    () => (store.formSubmissions ?? []).filter((s) => s.projectId === project.id),
+    [store.formSubmissions, project.id]
   );
 
   const selectedWoSummary = useMemo(
@@ -119,6 +130,11 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
           (b.receiptDate || b.createdAt || '').localeCompare(a.receiptDate || a.createdAt || '')
         ),
     [legacyStatements]
+  );
+
+  const totalStatementsAmount = useMemo(
+    () => sortedStatements.reduce((sum, s) => sum + (s.currentStatementAmount || 0), 0),
+    [sortedStatements]
   );
 
   const previousGeneratedStatements = useMemo(
@@ -175,6 +191,9 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
         ledger={ledger}
         projectDocs={projectDocs}
         projectAttachments={projectAttachments}
+        projectActions={projectActions}
+        projectStatements={legacyStatements}
+        projectFormSubmissions={projectFormSubmissions}
         reportStatementRefs={summary.reportStatementRefs}
         initialFocusReportId={focusReportId}
         onClearFocusReport={() => setFocusReportId(null)}
@@ -183,7 +202,9 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
           setFocusReportId(null);
         }}
         onSaveLedger={onSaveLedger}
-        onPreviewAttachment={onPreviewAttachment}
+        onPreviewAttachment={(att, siblings) =>
+          onPreviewAttachment(att, siblings ?? projectAttachments)
+        }
         onOpenDocumentsTab={onOpenDocumentsTab}
       />
     );
@@ -191,11 +212,14 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Sub-navigation strictly inside «پرونده مالی» */}
+      {/* Sub-navigation strictly inside «پرونده مالی» (work-order-only daily workflow) */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E0D5] pb-3">
         <button
           type="button"
-          onClick={() => onSubViewChange('overview')}
+          onClick={() => {
+            setHighlightLegacyDocId(null);
+            onSubViewChange('overview');
+          }}
           className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
             subView === 'overview'
               ? 'bg-[#243B5A] text-white'
@@ -206,19 +230,10 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => onSubViewChange('expenses')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-            subView === 'expenses'
-              ? 'bg-[#243B5A] text-white'
-              : 'border border-[#D4CEBF] bg-white text-[#243B5A] hover:bg-[#F5F3EE]'
-          }`}
-        >
-          <Receipt className="h-3.5 w-3.5" />
-          اسناد هزینه مستقل ({toPersianDigits(summary.independentExpenseDocsCount)})
-        </button>
-        <button
-          type="button"
-          onClick={() => onSubViewChange('statements')}
+          onClick={() => {
+            setHighlightLegacyDocId(null);
+            onSubViewChange('statements');
+          }}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
             subView === 'statements'
               ? 'bg-[#243B5A] text-white'
@@ -243,7 +258,9 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
 
       {newlyCreatedWoId && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#A7C4B5] bg-[#EEF6F1] px-3.5 py-2.5 text-xs text-[#1E4D38]">
-          <span>دستورکار جدید با موفقیت ثبت شد و اکنون در محاسبات مالی و ثبت اسناد هزینه در دسترس است.</span>
+          <span>
+            دستورکار جدید با موفقیت ثبت شد و اکنون در محاسبات مالی و ثبت اعلام‌های کارکرد در دسترس است.
+          </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -396,11 +413,15 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
         </div>
       )}
 
-      {subView === 'expenses' && (
+      {/* READ-ONLY ARCHIVE OF HISTORICAL DIRECT EXPENSE DOCUMENTS */}
+      {subView === 'archive-expenses' && (
         <div className="space-y-3">
           <button
             type="button"
-            onClick={() => onSubViewChange('overview')}
+            onClick={() => {
+              setHighlightLegacyDocId(null);
+              onSubViewChange('overview');
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4CEBF] bg-white px-3 py-1.5 text-xs font-semibold text-[#243B5A] hover:bg-[#F5F3EE] cursor-pointer"
           >
             <ArrowRight className="h-3.5 w-3.5" />
@@ -415,10 +436,15 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
             projectDocuments={projectDocs}
             projectStatements={legacyStatements}
             globalSearchQuery={searchQuery}
+            readOnlyArchive
+            highlightDocId={highlightLegacyDocId}
             onSaveLedger={onSaveLedger}
             onUploadAttachment={onUploadExpenseAttachment}
-            onPreviewAttachment={onPreviewAttachment}
+            onPreviewAttachment={(att, siblings) =>
+              onPreviewAttachment(att, siblings ?? projectAttachments)
+            }
             onOpenWorkOrderDetail={(woId) => {
+              setHighlightLegacyDocId(null);
               onSelectedWoIdChange(woId);
               onSubViewChange('overview');
             }}
@@ -434,91 +460,88 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
 
       {subView === 'overview' && (
         <div className="space-y-4">
-          {/* 10 Authoritative Financial Dossier KPIs */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {/* EXACTLY 4 AUTHORITATIVE PRIMARY KPI CARDS (Work-Order-Only Financial Model) */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
             <KpiCard
-              label="مبلغ قرارداد و الحاقیه‌های معتبر"
-              value={formatRial(summary.modifiedContractAmountRial)}
+              label="بودجه مصوب"
+              value={formatRial(summary.approvedBudgetRial)}
+              sub="اعتبار مصوب ثبت‌شده پروژه"
+            />
+            <KpiCard
+              label="مجموع هزینه‌های انجام‌شده"
+              value={formatRial(summary.effectiveSpentCostRial)}
+              sub={`${toPersianDigits(summary.approvedUniqueWorkCount)} اعلام کارکرد تأیید فنی یکتا`}
+              tone="warn"
+            />
+            <KpiCard
+              label="مانده بودجه پروژه"
+              value={formatRial(summary.calculableRemainingBudgetRial)}
               sub={
-                summary.contractAmendmentsRial !== 0
-                  ? `پایه: ${formatRial(summary.contractBaseRial)} | الحاقیه: ${formatRial(summary.contractAmendmentsRial)}`
-                  : 'بدون الحاقیه ریالی'
+                summary.calculableRemainingBudgetRial < 0
+                  ? 'اضافه‌هزینه نسبت به بودجه مصوب'
+                  : 'بودجه مصوب − مجموع هزینه‌های انجام‌شده'
               }
+              tone={summary.calculableRemainingBudgetRial < 0 ? 'danger' : 'success'}
             />
             <KpiCard
-              label="دستورکارها (باز / پایان‌یافته)"
-              value={`${toPersianDigits(summary.workOrdersCount)} دستورکار`}
-              sub={`باز: ${toPersianDigits(summary.openWorkOrdersCount)} | پایان‌یافته: ${toPersianDigits(summary.closedWorkOrdersCount)}`}
-            />
-            <KpiCard
-              label="اعلام‌های در انتظار رسیدگی"
-              value={formatRial(summary.pendingDeclarationsAmountRial)}
-              sub={`${toPersianDigits(summary.pendingDeclarationsCount)} اعلام در انتظار`}
-              tone={summary.pendingDeclarationsCount > 0 ? 'warn' : 'default'}
-            />
-            <KpiCard
-              label="مجموع کارکرد تأییدشده یکتا"
-              value={formatRial(summary.approvedUniqueWorkAmountRial)}
-              sub={`${toPersianDigits(summary.approvedUniqueWorkCount)} اعلام تأیید فنی`}
-              tone="success"
-            />
-            <KpiCard
-              label="اسناد هزینه مستقل"
-              value={formatRial(summary.independentExpenseDocsAmountRial)}
-              sub={`${toPersianDigits(summary.independentExpenseDocsCount)} سند مستقل`}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <KpiCard
-              label="مجموع صورت‌وضعیت‌های ثبت‌شده"
-              value={formatRial(
-                sortedStatements.reduce((sum, s) => sum + (s.currentStatementAmount || 0), 0)
-              )}
-              sub={`${toPersianDigits(sortedStatements.length)} صورت‌وضعیت در فرم اصلی`}
+              label="تعهد دستورکارها"
+              value={formatRial(summary.workOrderCommitmentRial)}
+              sub={`${toPersianDigits(summary.workOrdersCount)} دستورکار فعال (بدون کسر مجدد از بودجه)`}
               tone="accent"
             />
-            <KpiCard
-              label="مانده قابل محاسبه قرارداد"
-              value={
-                summary.calculableRemainingContractRial !== null
-                  ? formatRial(summary.calculableRemainingContractRial)
-                  : 'نامشخص؛ نیازمند بررسی'
-              }
-              sub={
-                summary.hasAmbiguousOverlap
-                  ? `بازه مصرف احتمالی: ${formatRial(summary.minPossibleConsumedRial)} تا ${formatRial(summary.maxPossibleConsumedRial)}`
-                  : `مصرف قطعی محاسبه‌شده: ${formatRial(summary.confirmedBaseConsumedRial)}`
-              }
-              tone={summary.hasAmbiguousOverlap ? 'danger' : 'accent'}
-            />
-            <KpiCard
-              label="هشدارها و مغایرت‌ها"
-              value={`${toPersianDigits(summary.alerts.length)} مورد`}
-              sub={
-                summary.alerts.length > 0
-                  ? 'جزئیات در کادر هشدار پایین نمایش داده شده است'
-                  : 'مغایرت یا سند بلاتکلیفی شناسایی نشد'
-              }
-              tone={
-                summary.alerts.some((a) => a.severity === 'danger')
-                  ? 'danger'
-                  : summary.alerts.length > 0
-                    ? 'warn'
-                    : 'success'
-              }
-            />
           </div>
 
-          {/* Alerts & Ambiguity Panel */}
-          {summary.alerts.length > 0 && (
+          {/* Compact Secondary Read-Only Context Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E0D5] bg-[#FAF8F3] px-3.5 py-2 text-[11px] text-[#4B5563] tabular-nums">
+            <span>
+              قرارداد و الحاقیه‌ها: <strong className="text-[#1D3250]">{formatRial(summary.modifiedContractAmountRial)}</strong>
+            </span>
+            <span>
+              دستورکارها: <strong className="text-[#1D3250]">{toPersianDigits(summary.openWorkOrdersCount)}</strong> باز /{' '}
+              <strong className="text-[#1D3250]">{toPersianDigits(summary.closedWorkOrdersCount)}</strong> پایان‌یافته
+            </span>
+            <span>
+              اعلام‌های در انتظار: <strong className="text-[#785616]">{toPersianDigits(summary.pendingDeclarationsCount)}</strong> مورد ({formatRial(summary.pendingDeclarationsAmountRial)})
+            </span>
+            <span>
+              صورت‌وضعیت‌ها: <strong className="text-[#1D3250]">{toPersianDigits(sortedStatements.length)}</strong> فقره ({formatRial(totalStatementsAmount)})
+            </span>
+            <span>
+              هشدارها: <strong className={summary.workflowAlerts.length > 0 ? 'text-[#8A2E2E]' : 'text-[#1E4D38]'}>{toPersianDigits(summary.workflowAlerts.length)}</strong> مورد
+            </span>
+          </div>
+
+          {/* Subtle Archive Access Banner when historical expense documents exist */}
+          {summary.legacyExpenseDocsCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D4CEBF] bg-[#F7F5EF] px-3.5 py-2.5 text-xs text-[#374151]">
+              <div className="flex items-center gap-2">
+                <Archive className="h-4 w-4 shrink-0 text-[#5B6573]" />
+                <span>
+                  <strong>{toPersianDigits(summary.legacyExpenseDocsCount)}</strong> سند هزینه قدیمی در بایگانی فقط‌خواندنی حفظ شده است (بدون حذف و بدون احتساب خودکار در مصرف جاری بودجه).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setHighlightLegacyDocId(null);
+                  onSubViewChange('archive-expenses');
+                }}
+                className="shrink-0 rounded-lg border border-[#243B5A]/30 bg-white px-3 py-1 text-[11px] font-semibold text-[#243B5A] hover:bg-[#EEF3F9] cursor-pointer"
+              >
+                مشاهده بایگانی فقط‌خواندنی
+              </button>
+            </div>
+          )}
+
+          {/* Actionable Alerts Panel (work-order-only workflow; exact target jumps) */}
+          {summary.workflowAlerts.length > 0 && (
             <div className="space-y-2 rounded-2xl border border-[#E6D3A7] bg-[#FDF8EC] p-4">
               <div className="flex items-center gap-2 text-xs font-bold text-[#785616]">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                هشدارهای مغایرت و اسناد نیازمند بررسی
+                هشدارها و موارد نیازمند بررسی
               </div>
               <div className="space-y-1.5">
-                {summary.alerts.map((al) => (
+                {summary.workflowAlerts.map((al) => (
                   <div
                     key={al.id}
                     className={`flex flex-wrap items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
@@ -533,18 +556,29 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
                       <strong>{al.title}</strong>
                       <div className="text-[11px] opacity-90">{al.detail}</div>
                     </div>
-                    {al.workOrderId && (
+                    {al.workOrderId ? (
                       <button
                         type="button"
                         onClick={() => {
                           onSelectedWoIdChange(al.workOrderId!);
                           setFocusReportId(al.reportId ?? null);
                         }}
-                        className="shrink-0 rounded-md border border-current px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                        className="shrink-0 rounded-md border border-current px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:bg-white/60"
                       >
                         بررسی
                       </button>
-                    )}
+                    ) : al.legacyExpenseDocId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightLegacyDocId(al.legacyExpenseDocId!);
+                          onSubViewChange('archive-expenses');
+                        }}
+                        className="shrink-0 rounded-md border border-current px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:bg-white/60"
+                      >
+                        بررسی در بایگانی
+                      </button>
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -588,7 +622,7 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
                   فهرست دستورکارها ({toPersianDigits(filteredWos.length)})
                 </h4>
                 <span className="text-[11px] text-[#64707D]">
-                  برای مشاهده و اصلاح اعلام‌ها، روی دستورکار کلیک کنید یا دستورکار جدید صادر نمایید
+                  ثبت هزینه‌ها و اعلام‌های کارکرد صرفاً از داخل دستورکار مربوطه انجام می‌شود
                 </span>
               </div>
               <button
@@ -608,7 +642,7 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
               <div className="rounded-xl border border-dashed border-[#D4CEBF] bg-[#FAF8F3] py-8 px-4 text-center space-y-3">
                 <div className="text-xs text-[#64707D]">
                   {summary.workOrdersCount === 0
-                    ? 'هنوز دستورکاری برای این پروژه ثبت نشده است. برای اعلام کارکرد و ارتباط اسناد هزینه، ابتدا یک دستور کار صادر کنید.'
+                    ? 'هنوز دستورکاری برای این پروژه ثبت نشده است. برای اعلام کارکرد و محاسبه هزینه، ابتدا یک دستور کار صادر کنید.'
                     : 'دستورکاری با این فیلتر یافت نشد.'}
                 </div>
                 <button
@@ -683,12 +717,8 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
                           <td className="py-2.5">
                             {toPersianDigits(w.remainingQuantityVsApproved)} {unit}
                           </td>
-                          <td className="py-2.5 font-semibold text-[#1D3250]">
-                            {w.hasAmbiguousOverlap ? (
-                              <span className="text-[#8A4A10]">نیازمند بررسی</span>
-                            ) : (
-                              formatRial(w.remainingAmountVsApproved)
-                            )}
+                          <td className="py-2.5 font-semibold text-[#1D3250] tabular-nums">
+                            {formatRial(w.remainingAmountVsApproved)}
                           </td>
                           <td className="py-2.5 pl-2 text-left">
                             <button
@@ -719,7 +749,7 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
                 دسترسی مستقیم به همه اعلام‌های کارکرد و هزینه ({toPersianDigits(filteredReports.length)})
               </h4>
               <span className="text-[11px] text-[#64707D]">
-                ویرایش هر اعلام مستقیماً با ثبت تاریخچه در دستورکار مرجع انجام می‌شود
+                ویرایش و پیوست اسناد هر اعلام مستقیماً در دستورکار مرجع انجام می‌شود
               </span>
             </div>
             {filteredReports.length === 0 ? (
@@ -821,7 +851,7 @@ export const FinancialDossierHome: React.FC<FinancialDossierHomeProps> = ({
             }}
             onSaveLedger={onSaveLedger}
             onUploadAttachment={onUploadExpenseAttachment}
-            onPreviewAttachment={onPreviewAttachment}
+            onPreviewAttachment={(att) => onPreviewAttachment(att, projectAttachments)}
           />
         </DossierModalWindow>
       )}

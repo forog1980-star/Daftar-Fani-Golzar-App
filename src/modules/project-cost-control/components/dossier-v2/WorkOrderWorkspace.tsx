@@ -1,20 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Edit3,
   Eye,
   FileText,
   History,
-  Paperclip,
   Plus,
   RotateCcw,
   ShieldAlert,
   X,
   XCircle,
 } from 'lucide-react';
-import { AttachmentRecord, DocumentItem } from '../../../../types';
+import {
+  ActionItem,
+  AttachmentRecord,
+  DocumentItem,
+  FormSubmission,
+  ProgressStatement,
+} from '../../../../types';
 import {
   formatJalaliDate,
   formatJalaliDateTime,
@@ -22,6 +27,7 @@ import {
   todayIsoDate,
   toPersianDigits,
 } from '../../../../utils/format';
+import { useModalLayer } from '../../../../utils/modalStack';
 import {
   ExecutionReportStatus,
   ProjectCostControlLedger,
@@ -36,18 +42,27 @@ import {
   DossierWorkOrderSummary,
   ReportStatementReference,
 } from './dossierCalculations';
+import {
+  ExecutionReportLinkSelection,
+  normalizeExecutionReportLinks,
+} from './dossierRelations';
+import { ExecutionReportDocumentsPanel } from './ExecutionReportDocumentsPanel';
+import { ExecutionReportRelationsPicker } from './ExecutionReportRelationsPicker';
 
 export interface WorkOrderWorkspaceProps {
   woSummary: DossierWorkOrderSummary;
   ledger: ProjectCostControlLedger;
   projectDocs: DocumentItem[];
   projectAttachments: AttachmentRecord[];
+  projectActions: ActionItem[];
+  projectStatements?: ProgressStatement[];
+  projectFormSubmissions?: FormSubmission[];
   reportStatementRefs: Record<string, ReportStatementReference[]>;
   initialFocusReportId?: string | null;
   onClearFocusReport?: () => void;
   onBack: () => void;
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void> | void;
-  onPreviewAttachment: (att: AttachmentRecord) => void;
+  onPreviewAttachment: (att: AttachmentRecord, siblings?: AttachmentRecord[]) => void;
   onOpenDocumentsTab: (filter?: { workOrderId?: string; reportId?: string }) => void;
 }
 
@@ -59,11 +74,62 @@ const REPORT_BADGE: Record<ExecutionReportStatus, string> = {
   'ردشده': 'border-[#DFB8B8] bg-[#FBF1F1] text-[#8A2E2E]',
 };
 
+const EMPTY_LINKS: ExecutionReportLinkSelection = {
+  linkedWorkOrderIds: [],
+  linkedDocumentIds: [],
+  linkedReportIds: [],
+  linkedActionIds: [],
+  linkedAttachmentIds: [],
+  linkedStatementIds: [],
+  linkedProjectStatementIds: [],
+  linkedTopicIds: [],
+  linkedReviewDossierIds: [],
+  linkedFormSubmissionIds: [],
+};
+
+/**
+ * Portal modal registered in global LIFO `modalStack` so pressing Escape closes
+ * strictly the topmost sub-modal before closing the underlying DossierModalWindow,
+ * while AttachmentPreviewModal opened from inside stacks cleanly above.
+ */
+const SubModal: React.FC<{
+  label: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}> = ({ label, onClose, children }) => {
+  const modalRank = useModalLayer(true, onClose, label);
+  const zIndex = 50 + modalRank * 10;
+
+  const content = (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-black/40 p-4"
+      style={{ zIndex }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      dir="rtl"
+      onClick={onClose}
+    >
+      <div className="flex w-full justify-center" onClick={(e) => e.stopPropagation()}>
+        {children}
+      </div>
+    </div>
+  );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(content, document.body);
+  }
+  return content;
+};
+
 export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   woSummary,
   ledger,
   projectDocs,
   projectAttachments,
+  projectActions,
+  projectStatements = [],
+  projectFormSubmissions = [],
   reportStatementRefs,
   initialFocusReportId = null,
   onClearFocusReport,
@@ -78,6 +144,8 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const reportCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
   // Create form state
   const [createOpen, setCreateOpen] = useState(false);
   const [cNum, setCNum] = useState('');
@@ -86,12 +154,11 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   const [cRate, setCRate] = useState(String(workOrder.unitCost || 0));
   const [cDesc, setCDesc] = useState('');
   const [cVarReason, setCVarReason] = useState('');
-  const [cDocIds, setCDocIds] = useState<string[]>([]);
-  const [cAttIds, setCAttIds] = useState<string[]>([]);
+  const [cLinks, setCLinks] = useState<ExecutionReportLinkSelection>(EMPTY_LINKS);
 
   // Edit / view / history / decision states
   const [activeReportId, setActiveReportId] = useState<string | null>(initialFocusReportId);
-  const [editingReportId, setEditingReportId] = useState<string | null>(initialFocusReportId);
+  const [editingReportId, setEditingReportId] = useState<string | null>(null);
   const [historyReportId, setHistoryReportId] = useState<string | null>(null);
   const [decisionTarget, setDecisionTarget] = useState<{
     report: WorkOrderExecutionReport;
@@ -99,19 +166,28 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   } | null>(null);
   const [decisionNote, setDecisionNote] = useState('');
 
+  // Keep focus report expanded & scrolled into view whenever alert jump sets initialFocusReportId
+  useEffect(() => {
+    if (!initialFocusReportId) return;
+    setActiveReportId(initialFocusReportId);
+    const el = reportCardRefs.current[initialFocusReportId];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [initialFocusReportId]);
+
   const editingReport = useMemo(
     () => woSummary.reports.find((r) => r.id === editingReportId) ?? null,
     [woSummary.reports, editingReportId]
   );
 
-  const [eQty, setEQty] = useState(editingReport ? String(editingReport.quantity) : '');
-  const [eRate, setERate] = useState(editingReport ? String(editingReport.unitCost) : '');
-  const [eDate, setEDate] = useState(editingReport ? editingReport.reportDate : todayIsoDate());
-  const [eDesc, setEDesc] = useState(editingReport ? editingReport.description : '');
-  const [eVarReason, setEVarReason] = useState(editingReport?.rateVarianceReason || '');
+  const [eQty, setEQty] = useState('');
+  const [eRate, setERate] = useState('');
+  const [eDate, setEDate] = useState(todayIsoDate());
+  const [eDesc, setEDesc] = useState('');
+  const [eVarReason, setEVarReason] = useState('');
   const [eReason, setEReason] = useState('');
-  const [eDocIds, setEDocIds] = useState<string[]>(editingReport?.linkedDocumentIds ?? []);
-  const [eAttIds, setEAttIds] = useState<string[]>(editingReport?.linkedAttachmentIds ?? []);
+  const [eLinks, setELinks] = useState<ExecutionReportLinkSelection>(EMPTY_LINKS);
   const [eAckIssued, setEAckIssued] = useState(false);
 
   const openEditModal = (r: WorkOrderExecutionReport) => {
@@ -123,20 +199,35 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
     setEDesc(r.description || '');
     setEVarReason(r.rateVarianceReason || '');
     setEReason('');
-    setEDocIds(r.linkedDocumentIds ?? []);
-    setEAttIds(r.linkedAttachmentIds ?? []);
+    setELinks(normalizeExecutionReportLinks(r));
     setEAckIssued(false);
     setFeedback(null);
   };
 
-  const docById = useMemo(() => new Map(projectDocs.map((d) => [d.id, d])), [projectDocs]);
-  const attById = useMemo(() => new Map(projectAttachments.map((a) => [a.id, a])), [projectAttachments]);
-
-  const toggleId = (list: string[], id: string) =>
-    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  const projectWorkOrders = useMemo(
+    () => (ledger.workOrders ?? []).filter((w) => w && w.projectId === workOrder.projectId),
+    [ledger.workOrders, workOrder.projectId]
+  );
+  const projectExecutionReports = useMemo(
+    () => (ledger.executionReports ?? []).filter((r) => r && r.projectId === workOrder.projectId),
+    [ledger.executionReports, workOrder.projectId]
+  );
+  const ledgerProjectStatements = useMemo(
+    () => (ledger.projectStatements ?? []).filter((s) => s && s.projectId === workOrder.projectId),
+    [ledger.projectStatements, workOrder.projectId]
+  );
+  const ledgerTopics = useMemo(
+    () => (ledger.items ?? []).filter((it) => it && it.projectId === workOrder.projectId),
+    [ledger.items, workOrder.projectId]
+  );
+  const ledgerReviewDossiers = useMemo(
+    () => (ledger.reviewDossiers ?? []).filter((rd) => rd && rd.projectId === workOrder.projectId),
+    [ledger.reviewDossiers, workOrder.projectId]
+  );
 
   const handleStatusChange = async (nextStatus: WorkOrderStatus) => {
     setSaving(true);
+    setFeedback(null);
     try {
       const now = new Date().toISOString();
       const updated: ProjectCostControlLedger = {
@@ -166,6 +257,14 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
         ok: true,
         text: `وضعیت دستورکار به «${nextStatus}» تغییر یافت. وضعیت کلی پروژه تغییر نکرد.`,
       });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? `خطا در ذخیره تغییر وضعیت دستورکار: ${err.message}`
+            : 'خطا در ذخیره تغییر وضعیت دستورکار. تغییری ثبت نشد.',
+      });
     } finally {
       setSaving(false);
     }
@@ -182,19 +281,28 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       unitCost: Number(cRate),
       description: cDesc,
       rateVarianceReason: cVarReason,
-      linkedDocumentIds: cDocIds,
-      linkedAttachmentIds: cAttIds,
+      linkedDocumentIds: cLinks.linkedDocumentIds,
+      linkedAttachmentIds: cLinks.linkedAttachmentIds,
+      linkedWorkOrderIds: cLinks.linkedWorkOrderIds,
+      linkedReportIds: cLinks.linkedReportIds,
+      linkedActionIds: cLinks.linkedActionIds,
+      linkedStatementIds: cLinks.linkedStatementIds,
+      linkedProjectStatementIds: cLinks.linkedProjectStatementIds,
+      linkedTopicIds: cLinks.linkedTopicIds,
+      linkedReviewDossierIds: cLinks.linkedReviewDossierIds,
+      linkedFormSubmissionIds: cLinks.linkedFormSubmissionIds,
     });
     if (!out.ok || !out.ledger) {
       setFeedback({ ok: false, text: out.error || 'خطا در ثبت اعلام کارکرد.' });
       return;
     }
     setSaving(true);
+    setFeedback(null);
     try {
       await onSaveLedger(out.ledger);
       setFeedback({
         ok: true,
-        text: `اعلام کارکرد «${cNum}» به‌صورت رکورد مرجع واحد ثبت شد (بدون ثبت تکراری در اسناد هزینه).`,
+        text: `اعلام کارکرد «${cNum}» با تمام ارتباطات و پیوست‌ها ثبت شد.`,
       });
       setCreateOpen(false);
       setCNum('');
@@ -202,8 +310,18 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       setCRate(String(workOrder.unitCost || 0));
       setCDesc('');
       setCVarReason('');
-      setCDocIds([]);
-      setCAttIds([]);
+      setCLinks(EMPTY_LINKS);
+      if (out.report?.id) {
+        setActiveReportId(out.report.id);
+      }
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? `خطا در ذخیره‌سازی اعلام کارکرد: ${err.message}`
+            : 'خطا در ذخیره‌سازی اعلام کارکرد در حافظه محلی. اطلاعات فرم حفظ شد.',
+      });
     } finally {
       setSaving(false);
     }
@@ -221,8 +339,16 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       description: eDesc,
       rateVarianceReason: eVarReason,
       reason: eReason,
-      linkedDocumentIds: eDocIds,
-      linkedAttachmentIds: eAttIds,
+      linkedDocumentIds: eLinks.linkedDocumentIds,
+      linkedAttachmentIds: eLinks.linkedAttachmentIds,
+      linkedWorkOrderIds: eLinks.linkedWorkOrderIds,
+      linkedReportIds: eLinks.linkedReportIds,
+      linkedActionIds: eLinks.linkedActionIds,
+      linkedStatementIds: eLinks.linkedStatementIds,
+      linkedProjectStatementIds: eLinks.linkedProjectStatementIds,
+      linkedTopicIds: eLinks.linkedTopicIds,
+      linkedReviewDossierIds: eLinks.linkedReviewDossierIds,
+      linkedFormSubmissionIds: eLinks.linkedFormSubmissionIds,
       acknowledgeIssuedStatementImpact: eAckIssued,
     });
     if (!out.ok || !out.ledger) {
@@ -230,6 +356,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       return;
     }
     setSaving(true);
+    setFeedback(null);
     try {
       await onSaveLedger(out.ledger);
       setFeedback({
@@ -237,10 +364,18 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
         text:
           (out.affectedIssuedStatements?.length ?? 0) > 0
             ? 'اصلاح اعلام با ثبت تاریخچه کامل انجام شد و وضعیت «نیازمند اصلاحیه صورت‌وضعیت» فعال گردید.'
-            : 'اصلاح اعلام کارکرد با حفظ کامل سابقه قبلی در تاریخچه ثبت شد.',
+            : 'اصلاح اعلام کارکرد و ارتباطات با حفظ کامل سابقه قبلی در تاریخچه ثبت شد.',
       });
       setEditingReportId(null);
       onClearFocusReport?.();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? `خطا در ذخیره اصلاح اعلام کارکرد: ${err.message}`
+            : 'خطا در ذخیره اصلاح اعلام کارکرد در حافظه محلی. تغییرات فرم حفظ شد.',
+      });
     } finally {
       setSaving(false);
     }
@@ -260,6 +395,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       return;
     }
     setSaving(true);
+    setFeedback(null);
     try {
       await onSaveLedger(out.ledger);
       setFeedback({
@@ -268,6 +404,14 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       });
       setDecisionTarget(null);
       setDecisionNote('');
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? `خطا در ثبت تغییر وضعیت اعلام: ${err.message}`
+            : 'خطا در ثبت تغییر وضعیت اعلام در حافظه محلی.',
+      });
     } finally {
       setSaving(false);
     }
@@ -393,16 +537,6 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
             tone="accent"
           />
         </div>
-
-        {woSummary.hasAmbiguousOverlap && (
-          <div className="flex items-start gap-2 rounded-xl border border-[#E6D3A7] bg-[#FDF8EC] px-3.5 py-2.5 text-xs text-[#785616]">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              این دستورکار دارای سند هزینه با وضعیت هم‌پوشانی نامشخص (unknown) است؛ برای جلوگیری از
-              دوباره‌شماری، مبلغ آن در اسناد مستقل جمع زده نشده است.
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Create Canonical Execution Report */}
@@ -413,15 +547,14 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
         >
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-bold text-[#1D3250]">
-              ثبت اعلام کارکرد جدید (رکورد مرجع واحد)
+              ثبت اعلام کارکرد جدید (مرجع واحد هزینه پروژه)
             </h4>
             <button type="button" onClick={() => setCreateOpen(false)} className="cursor-pointer">
               <X className="h-4 w-4 text-[#5B6573]" />
             </button>
           </div>
           <p className="text-[11px] text-[#5B6573]">
-            هر اعلام فقط یک بار در همین جدول ثبت می‌شود و نامه/پیوست آن با شناسه متصل می‌گردد (ممنوعیت
-            ثبت تکراری در اسناد هزینه).
+            هر اعلام فقط یک بار در همین جدول ثبت می‌شود و پس از «تأیید فنی» در مصرف بودجه پروژه محاسبه می‌گردد. تمام نامه‌ها، ابلاغیه‌ها و پیوست‌ها با شناسه اصلی متصل می‌شوند.
           </p>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
@@ -485,13 +618,21 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
             />
           </Field>
 
-          <LinkPicker
-            docs={projectDocs}
-            atts={projectAttachments}
-            selectedDocIds={cDocIds}
-            selectedAttIds={cAttIds}
-            onToggleDoc={(id) => setCDocIds((prev) => toggleId(prev, id))}
-            onToggleAtt={(id) => setCAttIds((prev) => toggleId(prev, id))}
+          <ExecutionReportRelationsPicker
+            projectId={workOrder.projectId}
+            workOrders={projectWorkOrders}
+            executionReports={projectExecutionReports}
+            projectDocs={projectDocs}
+            projectActions={projectActions}
+            projectAttachments={projectAttachments}
+            projectStatements={projectStatements}
+            ledgerProjectStatements={ledgerProjectStatements}
+            ledgerTopics={ledgerTopics}
+            ledgerReviewDossiers={ledgerReviewDossiers}
+            projectFormSubmissions={projectFormSubmissions}
+            selection={cLinks}
+            onChangeSelection={setCLinks}
+            onPreviewAttachment={(att, siblings) => onPreviewAttachment(att, siblings)}
           />
 
           <div className="flex justify-end gap-2">
@@ -505,9 +646,9 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer"
+              className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1D3250] cursor-pointer disabled:opacity-60"
             >
-              ذخیره اعلام کارکرد
+              {saving ? 'در حال ذخیره...' : 'ذخیره اعلام کارکرد'}
             </button>
           </div>
         </form>
@@ -535,22 +676,30 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
             {woSummary.reports.map((rep) => {
               const refs = reportStatementRefs[rep.id] ?? [];
               const issuedRefs = refs.filter((r) => r.isIssuedOrSent);
-              const linkedDocs = (rep.linkedDocumentIds ?? [])
-                .map((id) => docById.get(id))
-                .filter(Boolean) as DocumentItem[];
-              const linkedAtts = (rep.linkedAttachmentIds ?? [])
-                .map((id) => attById.get(id))
-                .filter(Boolean) as AttachmentRecord[];
               const isExpanded = activeReportId === rep.id;
+              const linkCount =
+                (rep.linkedDocumentIds?.length ?? 0) +
+                (rep.linkedAttachmentIds?.length ?? 0) +
+                (rep.linkedWorkOrderIds?.length ?? 0) +
+                (rep.linkedReportIds?.length ?? 0) +
+                (rep.linkedActionIds?.length ?? 0) +
+                (rep.linkedStatementIds?.length ?? 0) +
+                (rep.linkedProjectStatementIds?.length ?? 0) +
+                (rep.linkedTopicIds?.length ?? 0) +
+                (rep.linkedReviewDossierIds?.length ?? 0) +
+                (rep.linkedFormSubmissionIds?.length ?? 0);
 
               return (
                 <div
                   key={rep.id}
+                  ref={(el) => {
+                    reportCardRefs.current[rep.id] = el;
+                  }}
                   className={`rounded-xl border p-4 transition-colors ${
                     rep.needsStatementAmendmentReview
                       ? 'border-[#DFB8B8] bg-[#FBF6F6]'
                       : isExpanded
-                        ? 'border-[#243B5A]/50 bg-[#FAF8F3]'
+                        ? 'border-[#243B5A]/60 bg-[#FAF8F3]'
                         : 'border-[#E5E0D5] bg-white'
                   }`}
                 >
@@ -565,6 +714,11 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                         >
                           {rep.status}
                         </span>
+                        {linkCount > 0 && (
+                          <span className="rounded-full border border-[#D4CEBF] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#243B5A]">
+                            {toPersianDigits(linkCount)} سند / پیوست متصل
+                          </span>
+                        )}
                         {issuedRefs.length > 0 ? (
                           <span className="rounded-full border border-[#C6D5E6] bg-[#EEF4FA] px-2.5 py-0.5 text-[11px] font-semibold text-[#1D4E89]">
                             مصرف‌شده در صورت‌وضعیت: {issuedRefs.map((s) => s.statementNumber).join('، ')}
@@ -612,7 +766,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                         className="inline-flex items-center gap-1 rounded-lg border border-[#D4CEBF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#243B5A] hover:bg-[#F5F3EE] cursor-pointer"
                       >
                         <Eye className="h-3 w-3" />
-                        جزئیات
+                        {isExpanded ? 'بستن جزئیات و اسناد' : 'جزئیات و اسناد'}
                       </button>
                       <button
                         type="button"
@@ -673,50 +827,33 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                   </div>
 
                   {isExpanded && (
-                    <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#E5E0D5] pt-3 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-semibold text-[#243B5A]">
-                          نامه‌های متصل ({toPersianDigits(linkedDocs.length)})
-                        </div>
-                        {linkedDocs.length === 0 ? (
-                          <div className="text-[11px] text-[#64707D]">نامه‌ای متصل نشده است.</div>
-                        ) : (
-                          linkedDocs.map((d) => (
-                            <div
-                              key={d.id}
-                              className="flex items-center gap-1.5 text-[11px] text-[#374151]"
-                            >
-                              <FileText className="h-3 w-3 text-[#243B5A]" />
-                              <span>
-                                {d.subject} {d.documentNumber ? `(شماره ${d.documentNumber})` : ''}
-                              </span>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-semibold text-[#243B5A]">
-                          پیوست‌های متصل ({toPersianDigits(linkedAtts.length)})
-                        </div>
-                        {linkedAtts.length === 0 ? (
-                          <div className="text-[11px] text-[#64707D]">پیوستی متصل نشده است.</div>
-                        ) : (
-                          linkedAtts.map((a) => (
-                            <button
-                              key={a.id}
-                              type="button"
-                              onClick={() => onPreviewAttachment(a)}
-                              className="flex items-center gap-1.5 text-[11px] font-medium text-[#243B5A] hover:underline cursor-pointer"
-                            >
-                              <Paperclip className="h-3 w-3" />
-                              {a.fileName}
-                            </button>
-                          ))
-                        )}
-                      </div>
+                    <div className="mt-3 space-y-3 border-t border-[#E5E0D5] pt-3">
+                      <ExecutionReportDocumentsPanel
+                        linkedDocumentIds={rep.linkedDocumentIds}
+                        linkedAttachmentIds={rep.linkedAttachmentIds}
+                        linkedWorkOrderIds={rep.linkedWorkOrderIds}
+                        linkedReportIds={rep.linkedReportIds}
+                        linkedActionIds={rep.linkedActionIds}
+                        linkedStatementIds={rep.linkedStatementIds}
+                        linkedProjectStatementIds={rep.linkedProjectStatementIds}
+                        linkedTopicIds={rep.linkedTopicIds}
+                        linkedReviewDossierIds={rep.linkedReviewDossierIds}
+                        linkedFormSubmissionIds={rep.linkedFormSubmissionIds}
+                        projectDocs={projectDocs}
+                        projectAttachments={projectAttachments}
+                        workOrders={projectWorkOrders}
+                        executionReports={projectExecutionReports}
+                        projectActions={projectActions}
+                        projectStatements={projectStatements}
+                        ledgerProjectStatements={ledgerProjectStatements}
+                        ledgerTopics={ledgerTopics}
+                        ledgerReviewDossiers={ledgerReviewDossiers}
+                        projectFormSubmissions={projectFormSubmissions}
+                        onPreviewAttachment={(att, siblings) => onPreviewAttachment(att, siblings)}
+                      />
                       {rep.supervisorNote && (
-                        <div className="sm:col-span-2 text-[11px] text-[#4B5563]">
-                          یادداشت بررسی فنی: {rep.supervisorNote}
+                        <div className="rounded-lg border border-[#E5E0D5] bg-white px-3 py-2 text-[11px] text-[#4B5563]">
+                          <strong>یادداشت بررسی فنی:</strong> {rep.supervisorNote}
                         </div>
                       )}
                     </div>
@@ -730,10 +867,16 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
 
       {/* Edit Modal */}
       {editingReport && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
+        <SubModal
+          label={`اصلاح اعلام کارکرد «${editingReport.reportNumber}»`}
+          onClose={() => {
+            setEditingReportId(null);
+            onClearFocusReport?.();
+          }}
+        >
           <form
             onSubmit={handleEditSubmit}
-            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-3"
+            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-3"
           >
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-[#1D3250]">
@@ -750,6 +893,15 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                 <X className="h-4 w-4 text-[#5B6573]" />
               </button>
             </div>
+
+            {feedback && !feedback.ok && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#DFB8B8] bg-[#FBF1F1] px-3 py-2 text-xs text-[#8A2E2E]"
+              >
+                {feedback.text}
+              </div>
+            )}
 
             {editingIssuedRefs.length > 0 && (
               <div className="rounded-xl border border-[#DFB8B8] bg-[#FBF1F1] p-3 text-xs text-[#8A2E2E] space-y-2">
@@ -832,18 +984,117 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                 required
                 value={eReason}
                 onChange={(e) => setEReason(e.target.value)}
-                placeholder="علت دقیق اصلاح مقدار، نرخ یا شرح را بنویسید..."
+                placeholder="علت دقیق اصلاح مقدار، نرخ، شرح یا ارتباطات را بنویسید..."
                 className="w-full rounded-lg border border-[#243B5A]/40 px-3 py-1.5 text-xs"
               />
             </Field>
 
-            <LinkPicker
-              docs={projectDocs}
-              atts={projectAttachments}
-              selectedDocIds={eDocIds}
-              selectedAttIds={eAttIds}
-              onToggleDoc={(id) => setEDocIds((prev) => toggleId(prev, id))}
-              onToggleAtt={(id) => setEAttIds((prev) => toggleId(prev, id))}
+            <div className="rounded-xl border border-[#E5E0D5] bg-[#FAF8F3] p-3 space-y-2">
+              <div className="text-[11px] font-bold text-[#1D3250]">
+                پیش‌نمایش و مدیریت اسناد متصل فعلی (حذف ارتباط، فایل اصلی را حذف نمی‌کند)
+              </div>
+              <ExecutionReportDocumentsPanel
+                linkedDocumentIds={eLinks.linkedDocumentIds}
+                linkedAttachmentIds={eLinks.linkedAttachmentIds}
+                linkedWorkOrderIds={eLinks.linkedWorkOrderIds}
+                linkedReportIds={eLinks.linkedReportIds}
+                linkedActionIds={eLinks.linkedActionIds}
+                linkedStatementIds={eLinks.linkedStatementIds}
+                linkedProjectStatementIds={eLinks.linkedProjectStatementIds}
+                linkedTopicIds={eLinks.linkedTopicIds}
+                linkedReviewDossierIds={eLinks.linkedReviewDossierIds}
+                linkedFormSubmissionIds={eLinks.linkedFormSubmissionIds}
+                projectDocs={projectDocs}
+                projectAttachments={projectAttachments}
+                workOrders={projectWorkOrders}
+                executionReports={projectExecutionReports}
+                projectActions={projectActions}
+                projectStatements={projectStatements}
+                ledgerProjectStatements={ledgerProjectStatements}
+                ledgerTopics={ledgerTopics}
+                ledgerReviewDossiers={ledgerReviewDossiers}
+                projectFormSubmissions={projectFormSubmissions}
+                editable
+                onRemoveDocument={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedDocumentIds: prev.linkedDocumentIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveAttachment={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedAttachmentIds: prev.linkedAttachmentIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveWorkOrder={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedWorkOrderIds: prev.linkedWorkOrderIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveReport={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedReportIds: prev.linkedReportIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveAction={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedActionIds: prev.linkedActionIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveStatement={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedStatementIds: prev.linkedStatementIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveProjectStatement={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedProjectStatementIds: prev.linkedProjectStatementIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveTopic={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedTopicIds: prev.linkedTopicIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveReviewDossier={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedReviewDossierIds: prev.linkedReviewDossierIds.filter((x) => x !== id),
+                  }))
+                }
+                onRemoveFormSubmission={(id) =>
+                  setELinks((prev) => ({
+                    ...prev,
+                    linkedFormSubmissionIds: prev.linkedFormSubmissionIds.filter((x) => x !== id),
+                  }))
+                }
+                onPreviewAttachment={(att, siblings) => onPreviewAttachment(att, siblings)}
+              />
+            </div>
+
+            <ExecutionReportRelationsPicker
+              projectId={workOrder.projectId}
+              workOrders={projectWorkOrders}
+              executionReports={projectExecutionReports}
+              projectDocs={projectDocs}
+              projectActions={projectActions}
+              projectAttachments={projectAttachments}
+              projectStatements={projectStatements}
+              ledgerProjectStatements={ledgerProjectStatements}
+              ledgerTopics={ledgerTopics}
+              ledgerReviewDossiers={ledgerReviewDossiers}
+              projectFormSubmissions={projectFormSubmissions}
+              selection={eLinks}
+              onChangeSelection={setELinks}
+              excludeReportId={editingReport.id}
+              onPreviewAttachment={(att, siblings) => onPreviewAttachment(att, siblings)}
             />
 
             <div className="flex justify-end gap-2 pt-2">
@@ -860,18 +1111,21 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
               >
-                ثبت اصلاح و تاریخچه
+                {saving ? 'در حال ذخیره...' : 'ثبت اصلاح و تاریخچه'}
               </button>
             </div>
           </form>
-        </div>
+        </SubModal>
       )}
 
       {/* Decision Modal */}
       {decisionTarget && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
+        <SubModal
+          label={`تغییر وضعیت اعلام «${decisionTarget.report.reportNumber}»`}
+          onClose={() => setDecisionTarget(null)}
+        >
           <form
             onSubmit={handleDecisionSubmit}
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3"
@@ -906,18 +1160,21 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                className="rounded-lg bg-[#243B5A] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
               >
-                ثبت وضعیت
+                {saving ? 'در حال ثبت...' : 'ثبت وضعیت'}
               </button>
             </div>
           </form>
-        </div>
+        </SubModal>
       )}
 
       {/* History Modal */}
       {historyReport && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4">
+        <SubModal
+          label={`تاریخچه تغییرات اعلام «${historyReport.reportNumber}»`}
+          onClose={() => setHistoryReportId(null)}
+        >
           <div className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-[#1D3250]">
@@ -955,7 +1212,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </SubModal>
       )}
     </div>
   );
@@ -987,60 +1244,4 @@ const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, 
     <span className="text-[11px] font-semibold text-[#374151]">{label}</span>
     {children}
   </label>
-);
-
-const LinkPicker: React.FC<{
-  docs: DocumentItem[];
-  atts: AttachmentRecord[];
-  selectedDocIds: string[];
-  selectedAttIds: string[];
-  onToggleDoc: (id: string) => void;
-  onToggleAtt: (id: string) => void;
-}> = ({ docs, atts, selectedDocIds, selectedAttIds, onToggleDoc, onToggleAtt }) => (
-  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-xl border border-[#E5E0D5] bg-white p-3">
-    <div className="space-y-1.5">
-      <div className="text-[11px] font-semibold text-[#243B5A]">
-        اتصال نامه اعلام کارکرد (فقط ارجاع با شناسه)
-      </div>
-      <div className="max-h-28 overflow-y-auto space-y-1">
-        {docs.length === 0 ? (
-          <div className="text-[11px] text-[#64707D]">نامه‌ای در پروژه ثبت نشده است.</div>
-        ) : (
-          docs.map((d) => (
-            <label key={d.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={selectedDocIds.includes(d.id)}
-                onChange={() => onToggleDoc(d.id)}
-              />
-              <span className="truncate">
-                {d.subject} {d.documentNumber ? `(${d.documentNumber})` : ''}
-              </span>
-            </label>
-          ))
-        )}
-      </div>
-    </div>
-    <div className="space-y-1.5">
-      <div className="text-[11px] font-semibold text-[#243B5A]">
-        اتصال پیوست / فاکتور پشتیبان (بدون ثبت دوباره مبلغ)
-      </div>
-      <div className="max-h-28 overflow-y-auto space-y-1">
-        {atts.length === 0 ? (
-          <div className="text-[11px] text-[#64707D]">پیوستی در پروژه ثبت نشده است.</div>
-        ) : (
-          atts.map((a) => (
-            <label key={a.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={selectedAttIds.includes(a.id)}
-                onChange={() => onToggleAtt(a.id)}
-              />
-              <span className="truncate">{a.fileName}</span>
-            </label>
-          ))
-        )}
-      </div>
-    </div>
-  </div>
 );

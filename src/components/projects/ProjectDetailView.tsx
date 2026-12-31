@@ -1525,7 +1525,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     },
     {
       id: 'expenses',
-      label: 'ثبت هزینه و اسناد',
+      label: 'بایگانی اسناد هزینه قدیمی (فقط‌خواندنی)',
       count: computeProjectExpenseTotals(costLedger).activeDocsCount,
       icon: <Wallet className="h-3.5 w-3.5 shrink-0" />,
     },
@@ -2325,7 +2325,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 documentDate: todayIsoDate(),
               })
             }
-            onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+            onPreviewAttachment={(att, siblings) => openAttachmentPreview(att, siblings ?? projectAttachments)}
             onOpenReports={() => setActiveWindow('reports')}
             onOpenProjectDetails={() => setActiveWindow('details')}
             onOpenLegacyArchive={(target) => {
@@ -2804,6 +2804,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 ledger={costLedger}
                 projectAttachments={projectAttachments}
                 globalSearchQuery={activeDossierQuery}
+                readOnlyArchive
                 onSaveLedger={handleSaveCostLedger}
                 onUploadAttachment={async (file) =>
                   store.addAttachment(file, {
@@ -2812,7 +2813,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     documentDate: todayIsoDate(),
                   })
                 }
-                onPreviewAttachment={(att) => openAttachmentPreview(att, projectAttachments)}
+                onPreviewAttachment={(att, siblings) => openAttachmentPreview(att, siblings ?? projectAttachments)}
                 onOpenWorkOrderDetail={(woId) => {
                   setJumpWoId(woId);
                   handleSelectRegister('work-orders', undefined, {

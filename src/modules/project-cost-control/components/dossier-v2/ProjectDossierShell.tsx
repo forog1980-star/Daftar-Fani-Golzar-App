@@ -48,18 +48,19 @@ export interface ProjectDossierShellProps {
   initialSection?: DossierMainSection;
   onSaveLedger: (next: ProjectCostControlLedger) => Promise<void>;
   onUploadExpenseAttachment: (file: File) => Promise<AttachmentRecord>;
-  onPreviewAttachment: (att: AttachmentRecord) => void;
+  onPreviewAttachment: (att: AttachmentRecord, siblings?: AttachmentRecord[]) => void;
   /** Shared read-only Reports & Exports button (inside اطلاعات / خروجی) */
   onOpenReports: () => void;
   /** Opens existing project metadata editor (inside اطلاعات / خروجی) */
   onOpenProjectDetails: () => void;
   /** Safe read-only / preserved access to archived legacy registers without deleting any data */
   onOpenLegacyArchive: (
-    target: 'dashboard' | 'topics' | 'stages' | 'review-ledger' | 'relations' | 'actions'
+    target: 'dashboard' | 'topics' | 'stages' | 'review-ledger' | 'relations' | 'actions' | 'expenses'
   ) => void;
 }
 
 const LEGACY_ARCHIVE_ITEMS = [
+  { id: 'expenses', label: 'بایگانی اسناد هزینه قدیمی (فقط‌خواندنی)' },
   { id: 'dashboard', label: 'داشبورد کنترل پروژه قدیمی' },
   { id: 'topics', label: 'دفتر موضوعات قدیمی' },
   { id: 'stages', label: 'مراحل ۱۸گانه قدیمی' },
@@ -107,8 +108,10 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
         legacyStatements,
         payments,
         events,
+        projectDocs,
+        projectAttachments,
       }),
-    [project, budget, ledger, legacyStatements, payments, events]
+    [project, budget, ledger, legacyStatements, payments, events, projectDocs, projectAttachments]
   );
 
   const handleFinanceBack = () => {
@@ -134,11 +137,11 @@ export const ProjectDossierShell: React.FC<ProjectDossierShellProps> = ({
 
   const financeSubtitle = selectedWoId
     ? 'دستورکار و اعلام‌های کارکرد'
-    : financeSubView === 'expenses'
-      ? 'اسناد هزینه مستقل'
+    : financeSubView === 'archive-expenses'
+      ? 'بایگانی تاریخی اسناد هزینه قدیمی (فقط‌خواندنی)'
       : financeSubView === 'statements'
         ? 'صورت‌وضعیت‌ها (فرم اصلی)'
-        : 'خلاصه مالی، دستورکارها و اعلام‌ها';
+        : 'خلاصه مالی، دستورکارها و اعلام‌های کارکرد';
 
   return (
     <div className="border-t border-[#E8E5DE] pt-5">

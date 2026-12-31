@@ -301,6 +301,16 @@ export interface WorkOrderExecutionReport {
   /** Optional references to declaration letters / documents in store.documents (by ID only, never duplicated) */
   linkedDocumentIds?: string[];
   linkedAttachmentIds?: string[];
+  /** Optional additive references to related work orders, execution reports, and dossier actions (by ID only; no DB version bump) */
+  linkedWorkOrderIds?: string[];
+  linkedReportIds?: string[];
+  linkedActionIds?: string[];
+  /** Optional additive read-only references to project-scoped statements, topics, review dossiers, and form submissions (by ID only; no DB version bump) */
+  linkedStatementIds?: string[];
+  linkedProjectStatementIds?: string[];
+  linkedTopicIds?: string[];
+  linkedReviewDossierIds?: string[];
+  linkedFormSubmissionIds?: string[];
   /** Additive v4 fields for unified single-entry stage workflow (all optional) */
   workOrderInitialUnitCost?: number;
   rateVarianceReason?: string;

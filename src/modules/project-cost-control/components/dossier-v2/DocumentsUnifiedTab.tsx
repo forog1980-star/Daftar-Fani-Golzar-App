@@ -12,7 +12,7 @@ export interface DocumentsUnifiedTabProps {
   legacyStatements: ProgressStatement[];
   initialFilter?: { workOrderId?: string; reportId?: string } | null;
   onClearFilter?: () => void;
-  onPreviewAttachment: (att: AttachmentRecord) => void;
+  onPreviewAttachment: (att: AttachmentRecord, siblings?: AttachmentRecord[]) => void;
 }
 
 const CATEGORIES: Array<'همه' | UnifiedDocCategory> = [

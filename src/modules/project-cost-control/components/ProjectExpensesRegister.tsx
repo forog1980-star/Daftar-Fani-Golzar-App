@@ -118,12 +118,16 @@ export interface ProjectExpensesRegisterProps {
   globalSearchQuery?: string;
   onSaveLedger: (nextLedger: ProjectCostControlLedger) => Promise<void>;
   onUploadAttachment?: (file: File) => Promise<AttachmentRecord>;
-  onPreviewAttachment?: (att: AttachmentRecord) => void;
+  onPreviewAttachment?: (att: AttachmentRecord, siblings?: AttachmentRecord[]) => void;
   onOpenWorkOrderDetail?: (woId: string) => void;
   onOpenTopicDetail?: (topicId: string) => void;
   onOpenStatement?: (statementId: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveHandlerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  /** When true, hides all create/edit/void/delete controls and displays preserved historical records read-only */
+  readOnlyArchive?: boolean;
+  /** Highlights and scrolls to the specified historical expense document ID */
+  highlightDocId?: string | null;
 }
 
 type LinkScope = 'standalone' | 'work-order' | 'topic';
@@ -154,9 +158,20 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   onOpenStatement,
   onDirtyChange,
   saveHandlerRef,
+  readOnlyArchive = true,
+  highlightDocId = null,
 }) => {
   const savingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+
+  React.useEffect(() => {
+    if (!highlightDocId) return;
+    const el = rowRefs.current[highlightDocId];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightDocId]);
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -248,7 +263,17 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
     return userCategories.filter((c) => c.toLowerCase().includes(q));
   }, [fCategory, userCategories]);
 
+  React.useEffect(() => {
+    if (!readOnlyArchive) return;
+    setShowForm(false);
+    setShowHeadingsManager(false);
+    setVoidTarget(null);
+    setDeleteTarget(null);
+    onDirtyChange?.(false);
+  }, [readOnlyArchive, onDirtyChange]);
+
   const rememberHeading = async (raw: string, alsoSaveToLedger = false) => {
+    if (readOnlyArchive) return;
     const clean = raw.trim();
     if (!clean) return;
     if (!savedHeadings.includes(clean)) {
@@ -266,6 +291,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   };
 
   const forgetHeading = async (raw: string) => {
+    if (readOnlyArchive) return;
     const clean = raw.trim();
     const nextSaved = savedHeadings.filter((h) => h !== clean);
     setSavedHeadings(nextSaved);
@@ -282,16 +308,53 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   const toggleArrId = (arr: string[], id: string) =>
     arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id];
 
+  const scopedWorkOrders = useMemo(() => {
+    const seen = new Set<string>();
+    const list: ProjectCostControlLedger['workOrders'] = [];
+    for (const w of ledger.workOrders ?? []) {
+      if (!w || !w.id || w.projectId !== project.id || seen.has(w.id)) continue;
+      seen.add(w.id);
+      list.push(w);
+    }
+    return list;
+  }, [ledger.workOrders, project.id]);
+
   const budgetSummary = useMemo(() => {
-    const totalCommitmentRial = ledger.workOrders
+    const totalCommitmentRial = scopedWorkOrders
       .filter((w) => getEffectiveWorkOrderStatus(w) !== 'لغوشده')
       .reduce((sum, w) => sum + calculateWorkOrderRowTotal(w.quantity, w.unitCost), 0);
-    const totalApprovedWorkRial = (ledger.executionReports ?? [])
-      .filter((r) => r && r.projectId === project.id && r.status === 'تأیید فنی')
-      .reduce((sum, r) => sum + calculateExecutionReportAmount(r.quantity, r.unitCost), 0);
+    const seenRep = new Set<string>();
+    let totalApprovedWorkRial = 0;
+    for (const r of ledger.executionReports ?? []) {
+      if (!r || !r.id || r.projectId !== project.id || r.status !== 'تأیید فنی' || seenRep.has(r.id)) {
+        continue;
+      }
+      seenRep.add(r.id);
+      const parentWo = scopedWorkOrders.find((w) => w.id === r.workOrderId);
+      if (parentWo && getEffectiveWorkOrderStatus(parentWo) === 'لغوشده') continue;
+      totalApprovedWorkRial += calculateExecutionReportAmount(r.quantity, r.unitCost);
+    }
+    if (readOnlyArchive) {
+      const approvedBudgetRial = Number(budget?.approvedCredit) || 0;
+      return computeProjectBudgetSummary({
+        approvedBudgetRial,
+        totalActualExpenseRial: expenseTotals.totalActualExpenseRial,
+        totalApprovedWorkRial,
+        totalCommitmentRial,
+        effectiveConsumedCreditRial: totalApprovedWorkRial,
+        definiteEffectiveConsumedCreditRial: totalApprovedWorkRial,
+        definiteRemainingBudgetRial: approvedBudgetRial - totalApprovedWorkRial,
+        effectiveConsumptionStatus: 'confirmed',
+        hasAmbiguousOverlap: false,
+        ambiguousExpenseDocsRial: 0,
+        minPossibleConsumedRial: totalApprovedWorkRial,
+        maxPossibleConsumedRial: totalApprovedWorkRial,
+        unlinkedApprovedWorkRial: totalApprovedWorkRial,
+      });
+    }
     const effective = computeEffectiveProjectConsumption({
       projectId: project.id,
-      workOrders: ledger.workOrders,
+      workOrders: scopedWorkOrders,
       executionReports: ledger.executionReports ?? [],
       unifiedExpenses: expenseTotals,
     });
@@ -312,7 +375,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       maxPossibleConsumedRial: effective.maxPossibleConsumedRial,
       unlinkedApprovedWorkRial: effective.unlinkedApprovedWorkRial,
     });
-  }, [budget?.approvedCredit, expenseTotals, ledger.executionReports, ledger.workOrders, project.id]);
+  }, [budget?.approvedCredit, expenseTotals, ledger.executionReports, project.id, readOnlyArchive, scopedWorkOrders]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -339,12 +402,14 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   };
 
   const openCreateForm = () => {
+    if (readOnlyArchive) return;
     resetForm();
     setFeedback(null);
     setShowForm(true);
   };
 
   const openEditForm = (doc: UnifiedExpenseDocView) => {
+    if (readOnlyArchive) return;
     if (doc.source !== 'canonical') return;
     setEditingId(doc.id);
     setFTitle(doc.title);
@@ -390,6 +455,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   };
 
   const executeSave = async (): Promise<boolean> => {
+    if (readOnlyArchive) return false;
     if (savingRef.current) return false;
     const finalCategory = fCategory.trim();
     if (!finalCategory) {
@@ -473,13 +539,17 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
 
   React.useEffect(() => {
     if (!saveHandlerRef) return;
-    saveHandlerRef.current = showForm ? executeSave : null;
+    saveHandlerRef.current = !readOnlyArchive && showForm ? executeSave : null;
     return () => {
       if (saveHandlerRef) saveHandlerRef.current = null;
     };
   });
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (readOnlyArchive) {
+      e.target.value = '';
+      return;
+    }
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !onUploadAttachment) return;
@@ -499,6 +569,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   };
 
   const handleConfirmVoid = async () => {
+    if (readOnlyArchive) return;
     if (!voidTarget) return;
     try {
       const nextLedger = voidOrDeleteExpenseDocument(ledger, voidTarget.id, {
@@ -511,7 +582,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       setVoidReason('');
       setFeedback({
         tone: 'success',
-        text: `سند «${title}» باطل شد و مبلغ آن از مجموع هزینه واقعی و مانده بودجه کسر/بازگردانده شد (سابقه حفظ گردید).`,
+        text: `سند «${title}» باطل شد و مبلغ آن از مجموع هزینه‌های انجام‌شده و مانده بودجه بازگردانده شد (سابقه حفظ گردید).`,
       });
     } catch (err) {
       setFeedback({
@@ -522,6 +593,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   };
 
   const handleRestoreDoc = async (doc: UnifiedExpenseDocView) => {
+    if (readOnlyArchive) return;
     try {
       const nextLedger = voidOrDeleteExpenseDocument(ledger, doc.id, { mode: 'restore' });
       await onSaveLedger(nextLedger);
@@ -538,6 +610,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
   };
 
   const handleConfirmDelete = async () => {
+    if (readOnlyArchive) return;
     if (!deleteTarget) return;
     try {
       const nextLedger = voidOrDeleteExpenseDocument(ledger, deleteTarget.id, { mode: 'delete' });
@@ -606,21 +679,39 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         <div>
           <h3 className="flex items-center gap-2 text-sm font-bold text-[#1D3250]">
             <Receipt className="h-4 w-4 text-[#2D6A4F]" />
-            <span>دفتر یکپارچه ثبت هزینه واقعی و اسناد مالی پروژه</span>
+            <span>
+              {readOnlyArchive
+                ? 'بایگانی اسناد هزینه قدیمی پروژه (فقط‌خواندنی)'
+                : 'دفتر یکپارچه ثبت هزینه و اسناد مالی پروژه'}
+            </span>
           </h3>
           <p className="mt-0.5 text-[11px] text-[#5B6573]">
-            ثبت اسناد هزینه و فاکتورها مستقیماً مانده بودجه پروژه را به‌روز می‌کند و تأثیری بر مقدار کارکرد اجرایی یا تعهد دستورکارها ندارد.
+            {readOnlyArchive
+              ? 'ثبت هزینه مستقیم غیرفعال شده است. اسناد تاریخی این بخش بدون حذف و صرفاً جهت مشاهده حفظ شده‌اند و در مصرف جاری بودجه (مبتنی بر اعلام‌های تأییدشده دستورکارها) لحاظ نمی‌شوند.'
+              : 'مانده بودجه پروژه از تفاضل بودجه مصوب و مجموع هزینه‌های انجام‌شده (مصرف مؤثر بدون دوباره‌شماری) نمایش داده می‌شود و تعهد دستورکارها مستقل از بودجه است.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateForm}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          <span>ثبت سند هزینه جدید</span>
-        </button>
+        {!readOnlyArchive && (
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D6A4F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#245740] cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>ثبت سند هزینه جدید</span>
+          </button>
+        )}
       </div>
+
+      {readOnlyArchive && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-[#C6D5E6] bg-[#EEF4FA] px-3.5 py-2.5 text-xs text-[#1D4E89]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <strong>حالت بایگانی فقط‌خواندنی فعال است.</strong> برای ثبت هر هزینه یا کارکرد جدید، از بخش{' '}
+            <strong>«پرونده مالی ← دستورکارها ← ثبت اعلام کارکرد جدید»</strong> اقدام کنید. هیچ سند قدیمی به‌صورت خودکار حذف یا با دستورکارها ادغام نشده است.
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -680,31 +771,58 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         </div>
       )}
 
-      {/* Separated KPI Cards — Zero Double Deduction */}
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5 tabular-nums">
-        <div className="rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] p-3">
-          <div className="text-[10.5px] text-[#526071]">بودجه مصوب پروژه</div>
-          <div className="mt-1 text-sm font-bold text-[#1D3250]">
+      {/* Four Authoritative Summary Cards — Bound to Canonical Effective Consumption */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
+        <div className="rounded-xl border border-[#CAD6E6] bg-[#EEF3F9] p-3.5">
+          <div className="text-[11px] font-medium text-[#526071]">بودجه مصوب پروژه</div>
+          <div className="mt-1.5 text-sm font-bold text-[#1D3250]">
             {formatRialFaSigned(budgetSummary.approvedBudgetRial)}
           </div>
-          <div className="text-[10px] text-[#64707D]">
+          <div className="mt-0.5 text-[10.5px] text-[#64707D]">
             {formatTomanNumericFromRial(budgetSummary.approvedBudgetRial)}
           </div>
         </div>
-        <div className="rounded-xl border border-[#E6C7A8] bg-[#FDF6EE] p-3">
-          <div className="text-[10.5px] text-[#7A4B16]">مجموع هزینه واقعی (اسناد فعال)</div>
-          <div className="mt-1 text-sm font-bold text-[#7A4B16]">
-            {formatRialFaSigned(budgetSummary.totalActualExpenseRial)}
+
+        <div
+          className={`rounded-xl border p-3.5 ${
+            budgetSummary.hasAmbiguousOverlap
+              ? 'border-[#E6D3A7] bg-[#FDF8EC]'
+              : 'border-[#E6C7A8] bg-[#FDF6EE]'
+          }`}
+        >
+          <div
+            className={`text-[11px] font-medium ${
+              budgetSummary.hasAmbiguousOverlap ? 'text-[#7A520D]' : 'text-[#7A4B16]'
+            }`}
+          >
+            مجموع هزینه‌های انجام‌شده
           </div>
-          <div className="text-[10px] text-[#7A4B16]">
-            {toPersianDigits(expenseTotals.activeDocsCount)} سند فعال
-            {expenseTotals.voidedDocsCount > 0
-              ? ` · ${toPersianDigits(expenseTotals.voidedDocsCount)} باطل‌شده`
-              : ''}
+          <div
+            className={`mt-1.5 text-sm font-bold ${
+              budgetSummary.hasAmbiguousOverlap ? 'text-[#7A520D]' : 'text-[#7A4B16]'
+            }`}
+          >
+            {budgetSummary.hasAmbiguousOverlap
+              ? 'نامشخص؛ نیازمند بررسی'
+              : formatRialFaSigned(
+                  budgetSummary.effectiveConsumedCreditRial ?? budgetSummary.totalActualExpenseRial
+                )}
+          </div>
+          <div
+            className={`mt-0.5 text-[10.5px] ${
+              budgetSummary.hasAmbiguousOverlap ? 'text-[#7A520D]' : 'text-[#7A4B16]'
+            }`}
+          >
+            {budgetSummary.hasAmbiguousOverlap
+              ? `مصرف قطعی: ${formatRialFaSigned(budgetSummary.minPossibleConsumedRial ?? 0)} · مبلغ مبهم: ${formatRialFaSigned(budgetSummary.ambiguousExpenseDocsRial ?? 0)}`
+              : formatTomanNumericFromRial(
+                  budgetSummary.effectiveConsumedCreditRial ?? budgetSummary.totalActualExpenseRial
+                )}
           </div>
         </div>
+
         <div
-          className={`rounded-xl border p-3 ${
+          className={`rounded-xl border p-3.5 ${
             budgetSummary.hasAmbiguousOverlap
               ? 'border-[#E6D3A7] bg-[#FDF8EC]'
               : budgetSummary.remainingBudgetRial < 0
@@ -713,7 +831,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
           }`}
         >
           <div
-            className={`text-[10.5px] ${
+            className={`text-[11px] font-medium ${
               budgetSummary.hasAmbiguousOverlap
                 ? 'text-[#7A520D]'
                 : budgetSummary.remainingBudgetRial < 0
@@ -721,10 +839,10 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                   : 'text-[#1E4D38]'
             }`}
           >
-            مانده بودجه پروژه (مصوب − مصرف مؤثر)
+            مانده بودجه پروژه
           </div>
           <div
-            className={`mt-1 text-sm font-bold ${
+            className={`mt-1.5 text-sm font-bold ${
               budgetSummary.hasAmbiguousOverlap
                 ? 'text-[#7A520D]'
                 : budgetSummary.remainingBudgetRial < 0
@@ -736,30 +854,22 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
               ? 'نامشخص؛ نیازمند بررسی'
               : formatRialFaSigned(budgetSummary.remainingBudgetRial)}
           </div>
-          <div className="text-[10px] text-[#526071]">
+          <div className="mt-0.5 text-[10.5px] text-[#526071]">
             {budgetSummary.hasAmbiguousOverlap
-              ? `مبلغ مبهم: ${formatRialFaSigned(budgetSummary.ambiguousExpenseDocsRial ?? 0)} (مصرف قطعی ثبت‌شده: ${formatRialFaSigned(budgetSummary.minPossibleConsumedRial ?? 0)})`
+              ? `بازه مصرف احتمالی: ${formatRialFaSigned(budgetSummary.minPossibleConsumedRial ?? 0)} تا ${formatRialFaSigned(budgetSummary.maxPossibleConsumedRial ?? 0)}`
               : budgetSummary.remainingBudgetRial < 0
                 ? 'اضافه‌هزینه نسبت به بودجه مصوب'
-                : 'بدون دوباره‌شماری کارکرد و اسناد مرتبط'}
+                : 'بودجه مصوب − مجموع هزینه‌های انجام‌شده'}
           </div>
         </div>
-        <div className="rounded-xl border border-[#E2DDD0] bg-white p-3">
-          <div className="text-[10.5px] text-[#5B6573]">کارکرد تأییدشده (جدا از هزینه)</div>
-          <div className="mt-1 text-sm font-bold text-[#1D3250]">
-            {formatRialFaSigned(budgetSummary.totalApprovedWorkRial)}
-          </div>
-          <div className="text-[10px] text-[#64707D]">
-            مبنای صدور صورت‌وضعیت
-          </div>
-        </div>
-        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3">
-          <div className="text-[10.5px] text-[#5B6573]">تعهد دستورکارها (جدا از هزینه)</div>
-          <div className="mt-1 text-sm font-bold text-[#1D3250]">
+
+        <div className="rounded-xl border border-[#E2DDD0] bg-[#FAF8F3] p-3.5">
+          <div className="text-[11px] font-medium text-[#5B6573]">تعهد دستورکارها</div>
+          <div className="mt-1.5 text-sm font-bold text-[#1D3250]">
             {formatRialFaSigned(budgetSummary.totalCommitmentRial)}
           </div>
-          <div className="text-[10px] text-[#64707D]">
-            هزینه مستقل پروژه: {formatRialFaSigned(expenseTotals.standaloneTotalRial)}
+          <div className="mt-0.5 text-[10.5px] text-[#64707D]">
+            مستقل از هزینه و بدون کسر مجدد از بودجه
           </div>
         </div>
       </div>
@@ -770,17 +880,19 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
           <span className="font-bold text-[#1D3250]">
             سرفصل‌های هزینه تعریف‌شده توسط شما
           </span>
-          <button
-            type="button"
-            onClick={() => setShowHeadingsManager((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#D4CEBF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            <span>{showHeadingsManager ? 'بستن مدیریت سرفصل‌ها' : 'تعریف / مدیریت سرفصل‌ها'}</span>
-          </button>
+          {!readOnlyArchive && (
+            <button
+              type="button"
+              onClick={() => setShowHeadingsManager((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#D4CEBF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#243B5A] hover:bg-[#E5EBF2] cursor-pointer"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              <span>{showHeadingsManager ? 'بستن مدیریت سرفصل‌ها' : 'تعریف / مدیریت سرفصل‌ها'}</span>
+            </button>
+          )}
         </div>
 
-        {showHeadingsManager && (
+        {!readOnlyArchive && showHeadingsManager && (
           <div className="rounded-lg border border-[#CAD6E6] bg-white p-3 space-y-2">
             <div className="flex gap-2">
               <input
@@ -883,7 +995,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       </div>
 
       {/* Create / Edit Form in centered viewport portal */}
-      {showForm &&
+      {!readOnlyArchive && showForm &&
         createPortal(
           <div
             className="fixed inset-0 z-[80] flex items-center justify-center bg-[#1D3250]/40 backdrop-blur-[1px] p-3 sm:p-5"
@@ -1193,7 +1305,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                   className="h-9 w-full rounded-lg border border-[#CEC8BA] bg-[#FAF8F3] px-2 text-xs"
                 >
                   <option value="">انتخاب کنید...</option>
-                  {ledger.workOrders.map((wo) => (
+                  {scopedWorkOrders.map((wo) => (
                     <option key={wo.id} value={wo.id}>
                       {wo.title || wo.internalNumber || wo.id}
                     </option>
@@ -1533,10 +1645,21 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                 const wo = doc.workOrderId ? workOrderById.get(doc.workOrderId) : undefined;
                 const topic = doc.itemId ? topicById.get(doc.itemId) : undefined;
                 const isVoid = doc.status === 'باطل‌شده';
+                const isHighlighted = Boolean(highlightDocId && doc.id === highlightDocId);
                 return (
                   <tr
                     key={`${doc.source}-${doc.id}`}
-                    className={isVoid ? 'bg-[#FBF7F7] opacity-75' : 'hover:bg-[#FAF8F3]'}
+                    ref={(el) => {
+                      rowRefs.current[doc.id] = el;
+                    }}
+                    data-expense-doc-id={doc.id}
+                    className={
+                      isHighlighted
+                        ? 'bg-[#FDF8EC] ring-2 ring-inset ring-[#C58A1E]'
+                        : isVoid
+                          ? 'bg-[#FBF7F7] opacity-75'
+                          : 'hover:bg-[#FAF8F3]'
+                    }
                   >
                     <td className="px-3 py-2.5">
                       <div className={`font-semibold ${isVoid ? 'line-through text-[#788290]' : 'text-[#1D3250]'}`}>
@@ -1556,19 +1679,36 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                             {formatNumberFaSigned(doc.quantity, 2)} {doc.unit || 'عدد'} × {formatRialFaSigned(doc.unitPrice)}
                           </span>
                         )}
-                        {doc.linkedAttachmentIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const first = attById.get(doc.linkedAttachmentIds[0]);
-                              if (first && onPreviewAttachment) onPreviewAttachment(first);
-                            }}
-                            className="inline-flex items-center gap-0.5 text-[#243B5A] hover:underline cursor-pointer"
-                          >
-                            <Paperclip className="h-3 w-3" />
-                            <span>{toPersianDigits(doc.linkedAttachmentIds.length)} پیوست</span>
-                          </button>
-                        )}
+                        {doc.linkedAttachmentIds.length > 0 && (() => {
+                          const docAtts = Array.from(new Set(doc.linkedAttachmentIds))
+                            .map((aid) => attById.get(aid))
+                            .filter(Boolean) as AttachmentRecord[];
+                          const first = docAtts[0];
+                          const hasMissing = docAtts.length < new Set(doc.linkedAttachmentIds).size;
+                          return (
+                            <button
+                              type="button"
+                              disabled={!first || !onPreviewAttachment}
+                              onClick={() => {
+                                if (first && onPreviewAttachment) {
+                                  onPreviewAttachment(first, docAtts);
+                                }
+                              }}
+                              title={
+                                first
+                                  ? `پیش‌نمایش ${toPersianDigits(docAtts.length)} پیوست معتبر این سند`
+                                  : 'فایل پیوست در حافظه پروژه یافت نشد'
+                              }
+                              className="inline-flex items-center gap-0.5 text-[#243B5A] hover:underline cursor-pointer disabled:opacity-60 disabled:cursor-default"
+                            >
+                              <Paperclip className="h-3 w-3" />
+                              <span>
+                                {toPersianDigits(doc.linkedAttachmentIds.length)} پیوست
+                                {hasMissing ? ' (برخی مفقود)' : ''}
+                              </span>
+                            </button>
+                          );
+                        })()}
                       </div>
                       {isVoid && doc.voidReason && (
                         <div className="mt-0.5 text-[10px] text-[#8A2E2E]">
@@ -1664,7 +1804,11 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
                       </span>
                     </td>
                     <td className="px-3 py-2.5">
-                      {doc.source === 'canonical' ? (
+                      {readOnlyArchive ? (
+                        <span className="text-[10.5px] font-medium text-[#5B6573]">
+                          بایگانی فقط‌خواندنی
+                        </span>
+                      ) : doc.source === 'canonical' ? (
                         <div className="flex items-center gap-1">
                           {!isVoid && (
                             <button
@@ -1720,7 +1864,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
       </div>
 
       {/* Void Dialog */}
-      {voidTarget &&
+      {!readOnlyArchive && voidTarget &&
         createPortal(
           <div
             className="fixed inset-0 z-[85] flex items-center justify-center bg-[#1D3250]/40 p-4"
@@ -1769,7 +1913,7 @@ export const ProjectExpensesRegister: React.FC<ProjectExpensesRegisterProps> = (
         )}
 
       {/* Delete Confirm Dialog */}
-      {deleteTarget && (
+      {!readOnlyArchive && deleteTarget && (
         <ConfirmDialog
           open={true}
           title="تأیید حذف سند هزینه"

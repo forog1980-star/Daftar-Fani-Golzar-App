@@ -32,6 +32,11 @@ import {
   WorkOrderExecutionReport,
   WorkOrderStatus,
 } from '../../types';
+import {
+  dedupeIds,
+  findMissingAttachmentIds,
+  findMissingDocumentIds,
+} from './dossierRelations';
 
 export interface ReportStatementReference {
   statementId: string;
@@ -76,10 +81,38 @@ export interface DossierFinancialAlert {
   detail: string;
   workOrderId?: string;
   reportId?: string;
+  legacyExpenseDocId?: string;
+}
+
+export interface LegacyArchivedExpenseRef {
+  id: string;
+  title: string;
+  amount: number;
+  documentDate: string;
+  workOrderId?: string;
+  status: string;
 }
 
 export interface DossierFinancialSummary {
   projectId: string;
+  approvedBudgetRial: number;
+  workOrderCommitmentRial: number;
+  /** Strictly unique approved execution reports on non-cancelled work orders of this project */
+  effectiveSpentCostRial: number;
+  /** approvedBudgetRial - effectiveSpentCostRial (never double-deducts commitments or statements) */
+  calculableRemainingBudgetRial: number;
+  /** modifiedContractAmountRial - effectiveSpentCostRial */
+  workOrderOnlyRemainingContractRial: number;
+  /** Preserved read-only historical expense documents (never auto-added to current spent cost) */
+  legacyExpenseDocsCount: number;
+  legacyUnlinkedExpenseDocsCount: number;
+  legacyExpenseDocsTotalRial: number;
+  legacyExpenseDocs: LegacyArchivedExpenseRef[];
+  missingAttachmentRefsCount: number;
+  missingDocumentRefsCount: number;
+  reportsWithoutCorrespondenceCount: number;
+  /** Actionable alerts strictly for the work-order-only workflow (zero independent-expense overlap noise) */
+  workflowAlerts: DossierFinancialAlert[];
   contractBaseRial: number;
   contractAmendmentsRial: number;
   modifiedContractAmountRial: number;
@@ -98,7 +131,7 @@ export interface DossierFinancialSummary {
   issuedOrSentStatementsTotalRial: number;
   issuedOrSentStatementsCount: number;
   allActiveGeneratedStatementsCount: number;
-  /** Strictly null whenever ambiguous/unknown overlap prevents a definite balance */
+  /** Strictly null whenever ambiguous/unknown overlap prevents a definite balance (legacy overlap compatibility) */
   calculableRemainingContractRial: number | null;
   minPossibleConsumedRial: number;
   maxPossibleConsumedRial: number;
@@ -106,7 +139,6 @@ export interface DossierFinancialSummary {
   hasAmbiguousOverlap: boolean;
   consumptionStatus: EffectiveProjectConsumptionBreakdown['consumptionStatus'];
   needsReviewReason: string | null;
-  /** Definite balance computed against contract (only valid if !hasAmbiguousOverlap) */
   workOrderSummaries: DossierWorkOrderSummary[];
   reportStatementRefs: Record<string, ReportStatementReference[]>;
   allReportsChronological: WorkOrderExecutionReport[];
@@ -156,8 +188,19 @@ export function computeDossierFinancialSummary(params: {
   legacyStatements: ProgressStatement[];
   payments: PaymentRecord[];
   events: FinancialEvent[];
+  projectDocs?: DocumentItem[];
+  projectAttachments?: AttachmentRecord[];
 }): DossierFinancialSummary {
-  const { project, budget, ledger, legacyStatements, payments, events } = params;
+  const {
+    project,
+    budget,
+    ledger,
+    legacyStatements,
+    payments,
+    events,
+    projectDocs,
+    projectAttachments,
+  } = params;
 
   const fin = calculateProjectFinancialLedger(
     project,
@@ -396,8 +439,125 @@ export function computeDossierFinancialSummary(params: {
     ? 'به دلیل وجود اسناد هزینه با وضعیت هم‌پوشانی نامشخص (unknown) یا پوشش بیشتر از کارکرد تأییدشده، مانده قطعی قابل محاسبه نیست؛ بازه احتمالی مصرف نمایش داده شده است.'
     : null;
 
+  const approvedBudgetRial = safeNum(budget?.approvedCredit);
+  const workOrderCommitmentRial = uniqueWorkOrders.reduce((sum, wo) => {
+    if (getEffectiveWorkOrderStatus(wo) === 'لغوشده') return sum;
+    return sum + calculateWorkOrderRowTotal(wo.quantity, wo.unitCost);
+  }, 0);
+  const effectiveSpentCostRial = approvedUniqueWorkAmountRial;
+  const calculableRemainingBudgetRial = approvedBudgetRial - effectiveSpentCostRial;
+  const workOrderOnlyRemainingContractRial = modifiedContractAmountRial - effectiveSpentCostRial;
+
+  // Preserve historical expense documents strictly as read-only archive refs (NEVER added to current spent cost)
+  const legacyExpenseDocs: LegacyArchivedExpenseRef[] = unifiedDocs
+    .filter((d) => d && d.projectId === project.id)
+    .map((d) => ({
+      id: d.id,
+      title: d.title || 'سند هزینه تاریخی',
+      amount: safeNum(d.amount),
+      documentDate: d.documentDate || '',
+      workOrderId: d.workOrderId || undefined,
+      status: d.status,
+    }));
+  const legacyActiveDocs = legacyExpenseDocs.filter((d) => d.status === 'فعال');
+  const legacyUnlinkedDocs = legacyActiveDocs.filter(
+    (d) => !d.workOrderId || !seenWoIds.has(d.workOrderId)
+  );
+  const legacyExpenseDocsTotalRial = legacyActiveDocs.reduce((s, d) => s + d.amount, 0);
+
+  // Build actionable workflowAlerts for the new Work-Order-Only workflow
+  const workflowAlerts: DossierFinancialAlert[] = [];
+  let missingAttachmentRefsCount = 0;
+  let missingDocumentRefsCount = 0;
+  let reportsWithoutCorrespondenceCount = 0;
+
+  for (const r of allReports) {
+    const parentWo = uniqueWorkOrders.find((w) => w.id === r.workOrderId);
+    if (r.needsStatementAmendmentReview) {
+      workflowAlerts.push({
+        id: `wf-amend-${r.id}`,
+        severity: 'danger',
+        title: `نیازمند اصلاحیه صورت‌وضعیت — اعلام «${r.reportNumber}»`,
+        detail:
+          r.statementAmendmentNote ||
+          'این اعلام پس از قرارگرفتن در صورت‌وضعیت صادرشده اصلاح شده است.',
+        workOrderId: r.workOrderId,
+        reportId: r.id,
+      });
+    }
+    if (projectAttachments) {
+      const missingAtts = findMissingAttachmentIds(r.linkedAttachmentIds, projectAttachments);
+      if (missingAtts.length > 0) {
+        missingAttachmentRefsCount += missingAtts.length;
+        workflowAlerts.push({
+          id: `wf-missing-att-${r.id}`,
+          severity: 'danger',
+          title: `پیوست مفقود در اعلام کارکرد «${r.reportNumber}»`,
+          detail: `${missingAtts.length} پیوست متصل (${missingAtts.join('، ')}) در حافظه پروژه یافت نشد.`,
+          workOrderId: r.workOrderId,
+          reportId: r.id,
+        });
+      }
+    }
+    if (projectDocs) {
+      const missingDocs = findMissingDocumentIds(r.linkedDocumentIds, projectDocs);
+      if (missingDocs.length > 0) {
+        missingDocumentRefsCount += missingDocs.length;
+        workflowAlerts.push({
+          id: `wf-missing-doc-${r.id}`,
+          severity: 'warning',
+          title: `ارجاع به نامه نامعتبر در اعلام «${r.reportNumber}»`,
+          detail: `${missingDocs.length} نامه متصل (${missingDocs.join('، ')}) در پروژه یافت نشد.`,
+          workOrderId: r.workOrderId,
+          reportId: r.id,
+        });
+      }
+    }
+    const hasAnyCorr =
+      dedupeIds(r.linkedDocumentIds).length > 0 ||
+      dedupeIds(r.linkedAttachmentIds).length > 0 ||
+      dedupeIds(r.linkedActionIds).length > 0;
+    if (r.status === 'تأیید فنی' && !hasAnyCorr && parentWo && getEffectiveWorkOrderStatus(parentWo) !== 'لغوشده') {
+      reportsWithoutCorrespondenceCount += 1;
+      workflowAlerts.push({
+        id: `wf-nocorr-${r.id}`,
+        severity: 'info',
+        title: `اعلام «${r.reportNumber}» بدون نامه یا پیوست مرتبط`,
+        detail: `این اعلام کارکرد تأییدشده هنوز به هیچ نامه، ابلاغیه یا فایل پیوستی متصل نشده است.`,
+        workOrderId: r.workOrderId,
+        reportId: r.id,
+      });
+    }
+  }
+
+  for (const leg of legacyActiveDocs) {
+    const isUnlinked = !leg.workOrderId || !seenWoIds.has(leg.workOrderId);
+    workflowAlerts.push({
+      id: `wf-legacy-exp-${leg.id}`,
+      severity: isUnlinked ? 'warning' : 'info',
+      title: isUnlinked
+        ? `سند هزینه تاریخی بدون اتصال به دستورکار: «${leg.title}»`
+        : `سند هزینه تاریخی بایگانی‌شده: «${leg.title}»`,
+      detail: `مبلغ: ${leg.amount.toLocaleString('en-US')} ریال${leg.documentDate ? ` | تاریخ: ${leg.documentDate}` : ''} — این رکورد فقط در بایگانی تاریخی نگهداری می‌شود و در مصرف جاری بودجه لحاظ نشده است.`,
+      legacyExpenseDocId: leg.id,
+    });
+  }
+
   return {
     projectId: project.id,
+    approvedBudgetRial,
+    workOrderCommitmentRial,
+    effectiveSpentCostRial,
+    calculableRemainingBudgetRial,
+    workOrderOnlyRemainingContractRial,
+    legacyExpenseDocsCount: legacyExpenseDocs.length,
+    legacyUnlinkedExpenseDocsCount: legacyUnlinkedDocs.length,
+    legacyExpenseDocsTotalRial,
+    legacyExpenseDocs,
+    missingAttachmentRefsCount,
+    missingDocumentRefsCount,
+    reportsWithoutCorrespondenceCount,
+    workflowAlerts,
     contractBaseRial,
     contractAmendmentsRial,
     modifiedContractAmountRial,
@@ -488,6 +648,14 @@ export function createCanonicalExecutionReport(params: {
   rateVarianceReason?: string;
   linkedDocumentIds?: string[];
   linkedAttachmentIds?: string[];
+  linkedWorkOrderIds?: string[];
+  linkedReportIds?: string[];
+  linkedActionIds?: string[];
+  linkedStatementIds?: string[];
+  linkedProjectStatementIds?: string[];
+  linkedTopicIds?: string[];
+  linkedReviewDossierIds?: string[];
+  linkedFormSubmissionIds?: string[];
   actorName?: string;
 }): MutationOutcome {
   const workOrder = (params.ledger.workOrders ?? []).find((w) => w.id === params.workOrderId);
@@ -528,8 +696,16 @@ export function createCanonicalExecutionReport(params: {
     recorderName: actor,
     executorName: workOrder.executorName || '',
     status: 'در انتظار بررسی',
-    linkedDocumentIds: Array.from(new Set(params.linkedDocumentIds ?? [])),
-    linkedAttachmentIds: Array.from(new Set(params.linkedAttachmentIds ?? [])),
+    linkedDocumentIds: dedupeIds(params.linkedDocumentIds),
+    linkedAttachmentIds: dedupeIds(params.linkedAttachmentIds),
+    linkedWorkOrderIds: dedupeIds(params.linkedWorkOrderIds),
+    linkedReportIds: dedupeIds(params.linkedReportIds),
+    linkedActionIds: dedupeIds(params.linkedActionIds),
+    linkedStatementIds: dedupeIds(params.linkedStatementIds),
+    linkedProjectStatementIds: dedupeIds(params.linkedProjectStatementIds),
+    linkedTopicIds: dedupeIds(params.linkedTopicIds),
+    linkedReviewDossierIds: dedupeIds(params.linkedReviewDossierIds),
+    linkedFormSubmissionIds: dedupeIds(params.linkedFormSubmissionIds),
     workOrderInitialUnitCost: safeNum(workOrder.unitCost),
     rateVarianceReason: params.rateVarianceReason?.trim() || undefined,
     hasRealExecutionReport: true,
@@ -580,6 +756,14 @@ export function applyExecutionReportEdit(params: {
   reason: string;
   linkedDocumentIds?: string[];
   linkedAttachmentIds?: string[];
+  linkedWorkOrderIds?: string[];
+  linkedReportIds?: string[];
+  linkedActionIds?: string[];
+  linkedStatementIds?: string[];
+  linkedProjectStatementIds?: string[];
+  linkedTopicIds?: string[];
+  linkedReviewDossierIds?: string[];
+  linkedFormSubmissionIds?: string[];
   actorName?: string;
   acknowledgeIssuedStatementImpact?: boolean;
 }): MutationOutcome {
@@ -651,12 +835,44 @@ export function applyExecutionReportEdit(params: {
     rateVarianceReason: params.rateVarianceReason?.trim() || existing.rateVarianceReason,
     linkedDocumentIds:
       params.linkedDocumentIds !== undefined
-        ? Array.from(new Set(params.linkedDocumentIds))
+        ? dedupeIds(params.linkedDocumentIds)
         : existing.linkedDocumentIds,
     linkedAttachmentIds:
       params.linkedAttachmentIds !== undefined
-        ? Array.from(new Set(params.linkedAttachmentIds))
+        ? dedupeIds(params.linkedAttachmentIds)
         : existing.linkedAttachmentIds,
+    linkedWorkOrderIds:
+      params.linkedWorkOrderIds !== undefined
+        ? dedupeIds(params.linkedWorkOrderIds)
+        : existing.linkedWorkOrderIds,
+    linkedReportIds:
+      params.linkedReportIds !== undefined
+        ? dedupeIds(params.linkedReportIds).filter((id) => id !== existing.id)
+        : existing.linkedReportIds,
+    linkedActionIds:
+      params.linkedActionIds !== undefined
+        ? dedupeIds(params.linkedActionIds)
+        : existing.linkedActionIds,
+    linkedStatementIds:
+      params.linkedStatementIds !== undefined
+        ? dedupeIds(params.linkedStatementIds)
+        : existing.linkedStatementIds,
+    linkedProjectStatementIds:
+      params.linkedProjectStatementIds !== undefined
+        ? dedupeIds(params.linkedProjectStatementIds)
+        : existing.linkedProjectStatementIds,
+    linkedTopicIds:
+      params.linkedTopicIds !== undefined
+        ? dedupeIds(params.linkedTopicIds)
+        : existing.linkedTopicIds,
+    linkedReviewDossierIds:
+      params.linkedReviewDossierIds !== undefined
+        ? dedupeIds(params.linkedReviewDossierIds)
+        : existing.linkedReviewDossierIds,
+    linkedFormSubmissionIds:
+      params.linkedFormSubmissionIds !== undefined
+        ? dedupeIds(params.linkedFormSubmissionIds)
+        : existing.linkedFormSubmissionIds,
     needsStatementAmendmentReview:
       issuedRefs.length > 0 ? true : existing.needsStatementAmendmentReview,
     statementAmendmentNote:

@@ -44,7 +44,6 @@ import {
   EXECUTION_REPORT_STATUSES,
   ExecutionReportStatus,
   ExecutionStageExpenseDoc,
-  ExecutionStageExpenseDocKind,
   ProjectCostControlLedger,
   WorkOrderExecutionReport,
 } from '../types';
@@ -152,10 +151,6 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
   const [fRateVarianceReason, setFRateVarianceReason] = useState('');
   const [fHasRealExecutionReport, setFHasRealExecutionReport] = useState(true);
   const [fExpenseDocs, setFExpenseDocs] = useState<ExecutionStageExpenseDoc[]>([]);
-  const [expDocKind, setExpDocKind] = useState<ExecutionStageExpenseDocKind>('فاکتور');
-  const [expDocTitle, setExpDocTitle] = useState('');
-  const [expDocNumber, setExpDocNumber] = useState('');
-  const [expDocAmount, setExpDocAmount] = useState('');
   const [fLinkedStatementId, setFLinkedStatementId] = useState('');
   const [fLinkedStageIds, setFLinkedStageIds] = useState<string[]>([]);
   const [fLinkedItemIds, setFLinkedItemIds] = useState<string[]>([]);
@@ -193,9 +188,6 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFRateVarianceReason('');
     setFHasRealExecutionReport(true);
     setFExpenseDocs([]);
-    setExpDocTitle('');
-    setExpDocNumber('');
-    setExpDocAmount('');
     setFLinkedStatementId('');
     setFLinkedStageIds(getEffectiveWorkOrderStageIds(workOrder));
     setFLinkedItemIds(getEffectiveWorkOrderItemIds(workOrder));
@@ -290,9 +282,6 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
     setFRateVarianceReason(rep.rateVarianceReason || '');
     setFHasRealExecutionReport(rep.hasRealExecutionReport !== false);
     setFExpenseDocs(rep.expenseDocs ?? []);
-    setExpDocTitle('');
-    setExpDocNumber('');
-    setExpDocAmount('');
     setFLinkedStatementId(rep.linkedStatementId || '');
     setFLinkedStageIds(rep.linkedStageIds ?? []);
     setFLinkedItemIds(rep.linkedItemIds ?? []);
@@ -405,7 +394,11 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
       supervisorNote: fSupervisorNote.trim() || undefined,
       workOrderInitialUnitCost: existing?.workOrderInitialUnitCost ?? workOrder.unitCost,
       rateVarianceReason: stageCheck.rateVariance.hasVariance ? fRateVarianceReason.trim() : undefined,
-      expenseDocs: fExpenseDocs.length > 0 ? fExpenseDocs : undefined,
+      // Standalone amount-bearing expenseDocs creation is disabled; preserve pre-existing historical records strictly read-only.
+      expenseDocs:
+        existing?.expenseDocs && existing.expenseDocs.length > 0
+          ? existing.expenseDocs
+          : undefined,
       hasRealExecutionReport: fHasRealExecutionReport,
       recordedBy: existing?.recordedBy ?? recorderClean,
       recordedAt: existing?.recordedAt ?? now,
@@ -861,7 +854,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
 
             <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-[#CAD6E6] bg-white p-3 space-y-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-[#1D3250]">اسناد هزینه و فاکتورهای مرتبط با این مرحله (بدون نیاز به ورود مجدد)</div>
+                <div className="font-bold text-[#1D3250]">مستندات هزینه و اعتبار گزارش اجرای واقعی</div>
                 <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1E4D38] cursor-pointer">
                   <input
                     type="checkbox"
@@ -869,95 +862,27 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
                     onChange={(e) => setFHasRealExecutionReport(e.target.checked)}
                     className="h-3.5 w-3.5 accent-[#1E4D38]"
                   />
-                  <span>دارای گزارش اجرای واقعی (سند هزینه جایگزین آن نمی‌شود)</span>
+                  <span>دارای گزارش اجرای واقعی (پیوست فاکتور جایگزین آن نمی‌شود)</span>
                 </label>
               </div>
-              <div className="text-[10.5px] text-[#7A520D]">
-                توجه: فاکتور یا سند هزینه به‌تنهایی گزارش اجرای واقعی محسوب نمی‌شود؛ این اسناد صرفاً برای مستندسازی هزینه به همین مرحله متصل می‌شوند.
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
-                <select
-                  value={expDocKind}
-                  onChange={(e) => setExpDocKind(e.target.value as ExecutionStageExpenseDocKind)}
-                  className="h-8 rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px] sm:col-span-2"
-                >
-                  <option value="فاکتور">فاکتور</option>
-                  <option value="سند هزینه">سند هزینه</option>
-                  <option value="رسید">رسید</option>
-                  <option value="سایر">سایر</option>
-                </select>
-                <input
-                  type="text"
-                  value={expDocTitle}
-                  onChange={(e) => setExpDocTitle(e.target.value)}
-                  placeholder="عنوان سند / فاکتور..."
-                  className="h-8 rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px] sm:col-span-4"
-                />
-                <input
-                  type="text"
-                  value={expDocNumber}
-                  onChange={(e) => setExpDocNumber(e.target.value)}
-                  placeholder="شماره سند"
-                  className="h-8 rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px] sm:col-span-2"
-                />
-                <div className="sm:col-span-3">
-                  <MoneyInput
-                    unit="ریال"
-                    compact
-                    showWords={false}
-                    value={expDocAmount}
-                    onValueChange={(_, clean) => setExpDocAmount(clean)}
-                    placeholder="مبلغ (ریال)"
-                    ariaLabel="مبلغ سند هزینه"
-                    className="h-8 w-full rounded-lg border border-[#CEC8BA] bg-white px-2 text-[11px]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const cleanTitle = expDocTitle.trim();
-                    const amt = parseLocaleNum(expDocAmount);
-                    if (!cleanTitle || amt < 0) return;
-                    setFExpenseDocs((prev) => [
-                      ...prev,
-                      {
-                        id: generateId('stage_doc'),
-                        kind: expDocKind,
-                        title: cleanTitle,
-                        documentNumber: expDocNumber.trim() || undefined,
-                        documentDate: fDate || todayIsoDate(),
-                        amount: amt,
-                        isFieldExecutionReport: false,
-                        addedAt: new Date().toISOString(),
-                      },
-                    ]);
-                    setExpDocTitle('');
-                    setExpDocNumber('');
-                    setExpDocAmount('');
-                  }}
-                  className="h-8 rounded-lg bg-[#243B5A] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1D3250] cursor-pointer sm:col-span-1"
-                >
-                  افزودن
-                </button>
+              <div className="rounded-lg border border-[#C6D5E6] bg-[#EEF4FA] px-3 py-2 text-[11px] text-[#1D4E89]">
+                ثبت سند هزینه مستقل یا دارای مبلغ در این بخش غیرفعال شده است. برای مستندسازی فاکتور، رسید یا نامه مربوط به این کارکرد، فایل آن را از بخش <strong>«پیوست‌ها و تصاویر»</strong> همین فرم بارگذاری یا متصل کنید (مبالغ پیوست‌ها مستقل از کارکرد در بودجه محاسبه نمی‌شوند).
               </div>
               {fExpenseDocs.length > 0 && (
-                <div className="space-y-1">
+                <div className="space-y-1.5 rounded-lg border border-[#E2DDD2] bg-[#FAF8F3] p-2.5">
+                  <div className="text-[11px] font-semibold text-[#5B6573]">
+                    سوابق اسناد هزینه قدیمی این مرحله (فقط‌خواندنی — بدون حذف و بدون امکان افزودن مورد جدید):
+                  </div>
                   {fExpenseDocs.map((ed) => (
                     <div
                       key={ed.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2DDD2] bg-[#FAF8F3] px-2.5 py-1.5 text-[11px] tabular-nums"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2DDD2] bg-white px-2.5 py-1.5 text-[11px] tabular-nums text-[#334155]"
                     >
                       <span>
                         <strong>{ed.kind}</strong>: {ed.title}
                         {ed.documentNumber ? ` (شماره ${toPersianDigits(ed.documentNumber)})` : ''} — {formatRialFaSigned(ed.amount)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setFExpenseDocs((prev) => prev.filter((x) => x.id !== ed.id))}
-                        className="text-[#8E2C2C] hover:underline cursor-pointer"
-                      >
-                        حذف
-                      </button>
+                      <span className="text-[10px] text-[#64707D]">بایگانی فقط‌خواندنی</span>
                     </div>
                   ))}
                 </div>
@@ -1212,7 +1137,7 @@ export const WorkOrderExecutionReportsPanel: React.FC<WorkOrderExecutionReportsP
                 {(rep.expenseDocs ?? []).length > 0 && (
                   <div className="rounded-lg border border-[#CAD6E6] bg-white px-2.5 py-2 space-y-1 text-[11px] tabular-nums">
                     <div className="font-semibold text-[#1D3250]">
-                      اسناد هزینه و فاکتورهای ثبت‌شده در این مرحله ({toPersianDigits((rep.expenseDocs ?? []).length)}):
+                      سوابق اسناد هزینه قدیمی این مرحله — فقط‌خواندنی ({toPersianDigits((rep.expenseDocs ?? []).length)}):
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-[#263448]">
                       {(rep.expenseDocs ?? []).map((ed) => (

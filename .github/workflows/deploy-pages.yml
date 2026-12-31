@@ -80,6 +80,15 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
+      - name: Checkout source for post-deploy verification
+        uses: actions/checkout@v4
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verify live Pages version and native OTA bundle
+        env:
+          PAGES_BASE_URL: ${{ steps.deployment.outputs.page_url }}
+          EXPECTED_COMMIT_SHA: ${{ github.sha }}
+        run: node scripts/verify-pages-deployment.mjs
